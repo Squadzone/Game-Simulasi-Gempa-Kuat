@@ -1,0 +1,1132 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import GameScene, {
+  type AssetLoadProgress,
+  type HousePrepController,
+  type HudSnapshot,
+  type QuizController,
+  type TouchInputState,
+  type WorkSessionController,
+} from './components/GameScene';
+import HUD from './components/HUD';
+import SplashScreen from './components/SplashScreen';
+import HouseScene, { type HouseRunResult } from './components/HouseScene';
+import TsunamiScene, { type TsunamiController } from './components/TsunamiScene';
+import { getTsunamiPreset, type TsunamiRunResult } from './game/tsunamiEngine';
+import {
+  EMERGENCY_BAG_MAX_SLOTS,
+  HOUSE_PREP_DURATION_SEC,
+  loadEmergencyBagSelection,
+  loadHouseLighting,
+  saveEmergencyBagSelection,
+  saveHouseLighting,
+  type HouseLightingMode,
+} from './game/houseEngine';
+import {
+  DEFAULT_MAGNITUDE,
+  FLOOR_LABELS,
+  WORK_SESSION_DURATION,
+  buildDecisionLog,
+  getFloorObjectiveSteps,
+  getMagnitudePreset,
+  getSchoolObjectiveSteps,
+  getStudentGradeConfig,
+  loadCampaignProgress,
+  loadStudentGrade,
+  saveCampaignProgress,
+  saveStudentGrade,
+  type CampaignProgress,
+  type ChallengeMode,
+  type FloorId,
+  type GameMode,
+  type PuzzleFlags,
+  type RunStats,
+  type ScenarioId,
+  type SplitTimePoint,
+  type StudentGrade,
+} from './game/earthquakeEngine';
+import {
+  appendRunHistory,
+  buildRecordKey,
+  evaluateEarnedBadges,
+  loadModeRecords,
+  loadRunHistory,
+  loadUnlockedBadges,
+  mergeAndSaveBadges,
+  recordRunResult,
+  saveModeRecords,
+  saveRunHistory,
+  type BadgeDef,
+  type ModeRecordMap,
+  type RunHistoryEntry,
+} from './game/progression';
+import type { RadioSubtitle } from './utils/radioAlert';
+import { isMobileTouchLayout } from './utils/deviceMode';
+import menuBgBuilding from './assets/images/menu_bg_building_1798722270709.jpg';
+import menuBgSchool from './assets/images/menu_bg_school_1798722269349.jpg';
+import menuBgTsunami from './assets/images/menu_bg_tsunami_1798722270586.jpg';
+import menuBgHouse from './assets/images/menu_bg_house_1798722270693.jpg';
+
+const MENU_BACKDROPS = [
+  { key: 'building', src: menuBgBuilding },
+  { key: 'school', src: menuBgSchool },
+  { key: 'tsunami', src: menuBgTsunami },
+  { key: 'house', src: menuBgHouse },
+] as const;
+
+type MenuBackdropKey = (typeof MENU_BACKDROPS)[number]['key'];
+
+function getMenuBackdropKey(challengeMode: ChallengeMode): MenuBackdropKey {
+  if (challengeMode === 'student') return 'school';
+  if (challengeMode === 'tsunami') return 'tsunami';
+  if (challengeMode === 'house') return 'house';
+  return 'building';
+}
+
+const MAGNITUDE_KEY = 'simulasi_gempa_kuat_magnitude';
+const CHALLENGE_KEY = 'simulasi_gempa_kuat_challenge';
+const FULL_SCENARIO_ID: ScenarioId = 'campaign';
+
+function getInitialUrlParams() {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const modeParam = params.get('mode');
+    const gradeParam = params.get('grade');
+    return {
+      modeParam:
+        modeParam === 'student' ||
+        modeParam === 'normal' ||
+        modeParam === 'time_attack' ||
+        modeParam === 'blackout' ||
+        modeParam === 'night_aftershock' ||
+        modeParam === 'random_start' ||
+        modeParam === 'tsunami' ||
+        modeParam === 'house'
+          ? (modeParam as ChallengeMode)
+          : null,
+      gradeParam:
+        gradeParam === 'sd' || gradeParam === 'smp' || gradeParam === 'sma'
+          ? (gradeParam as StudentGrade)
+          : null,
+    };
+  } catch {
+    return { modeParam: null, gradeParam: null };
+  }
+}
+
+function createInitialHud(
+  challengeMode: ChallengeMode = 'normal',
+  studentGrade: StudentGrade = 'sd',
+): HudSnapshot {
+  const isStudent = challengeMode === 'student';
+  const isHouse = challengeMode === 'house';
+  const isTsunami = challengeMode === 'tsunami';
+  const startFloor: FloorId = isStudent || isHouse || isTsunami ? 'floor1' : 'floor5';
+  const evacuationOpen = false;
+  const doorBreached = false;
+  const flags: PuzzleFlags = {
+    evacuationOpen,
+    gasValveClosed: isStudent,
+    powerF5Off: false,
+    liftLockF5: isStudent,
+    breakerF4Off: isStudent,
+    upsF4Off: isStudent,
+    alarmF4Pulled: false,
+    stoveF3Off: isStudent,
+    valveF3Closed: isStudent,
+    spillMarkF3: isStudent,
+    hasExtinguisher: isStudent,
+    fireExtinguished: isStudent,
+    mcbShutOff: isStudent,
+    doorLatchF2Opened: isStudent,
+    doorReleased: isStudent,
+    hasGoBag: false,
+    mainDoorOpened: false,
+    wireBarrierF1: isStudent,
+  };
+  const objectiveSteps = isStudent
+    ? getSchoolObjectiveSteps(
+        flags,
+        doorBreached,
+        [],
+        false,
+        { inspectedDesk: false, inspectedWindow: false, inspectedDoor: false },
+        'calm',
+      )
+    : getFloorObjectiveSteps(
+        startFloor,
+        FULL_SCENARIO_ID,
+        flags,
+        doorBreached,
+        [],
+        false,
+        { inspectedDesk: false, inspectedWindow: false, inspectedDoor: false },
+        'seated_work',
+      );
+
+  return {
+    phase: isStudent || isHouse || isTsunami ? 'calm' : 'seated_work',
+    phaseLabel: isHouse
+      ? 'Rakit Tas Siaga!'
+      : isTsunami
+        ? 'Siaga Pesisir'
+        : isStudent
+          ? 'Kelas Siaga'
+          : 'Jam Kerja',
+    hint: isHouse
+      ? isMobileTouchLayout()
+        ? 'Kumpulkan 6 barang penting dari dalam rumah ke Tas Siaga dekat pintu'
+        : 'Kumpulkan 6 barang penting dari dalam rumah ke Tas Siaga dekat pintu [E]'
+      : isTsunami
+        ? 'Waspadai tanda tsunami dan bersiap evakuasi menuju bukit aman'
+        : isStudent
+          ? 'Kenali meja kokoh, jendela kaca & pintu Kelas 1 sebelum gempa mulai'
+          : 'Selesaikan checklist kesiapsiagaan di komputer kerja',
+    activeFloor: startFloor,
+    objectiveSummary: isHouse
+      ? 'Ruang Tamu · Rakit Tas Siaga (0/6)'
+      : isTsunami
+        ? 'Pesisir · Menunggu tanda bahaya'
+        : isStudent
+          ? `Kelas 1 · ${objectiveSteps[0]?.label ?? 'Kenali meja belajar kokoh'}`
+          : `${FLOOR_LABELS.floor5} · ${objectiveSteps[0]?.label ?? 'Selesaikan checklist kerja'}`,
+    objectiveSteps: isHouse || isTsunami ? [] : objectiveSteps,
+    waypointScreen: null,
+    compassHeadingDeg: 0,
+    compassMarkers: [],
+    magnitude: 0.0,
+    intensity: 0,
+    health: 100,
+    focus: 100,
+    focusBlur: 0,
+    elapsed: 0,
+    progress: 0,
+    inShelter: false,
+    isCrouching: false,
+    isHoldingOn: false,
+    isProtectingHead: false,
+    evacuationOpen,
+    playerArea: isStudent || isHouse || isTsunami ? 'hall' : 'office',
+    stumbling: false,
+    dangerZoneLabel: null,
+    elevatorWarningActive: false,
+    nearJammedDoor: false,
+    doorBreachProgress: 0,
+    doorBreached,
+    hasExtinguisher: false,
+    doorReleased: isStudent || isHouse || isTsunami,
+    npcsSaved: 0,
+    npcsTotal: isHouse ? 4 : 6,
+    hazardsCleared: 0,
+    hazardsTotal: isStudent || isHouse ? 3 : 15,
+    contextualPrompt: null,
+    medkitHealedAt: 0,
+    steamBlur: 0,
+    smokeLevel: 0,
+    electricFlash: 0,
+    chromaticIntensity: 0,
+    damageFlash: 0,
+    pointerLocked: false,
+    assetSource: 'procedural',
+    seismographSignal: 0,
+    distanceToAssembly: isHouse ? 14 : isTsunami ? 260 : isStudent ? 22 : 68,
+    workSession: {
+      active: !isStudent && !isHouse && !isTsunami,
+      elapsed: 0,
+      duration: WORK_SESSION_DURATION,
+      tasksCompleted: [false, false, false],
+      warningTriggered: false,
+    },
+    zoneLesson: null,
+    challengeMode,
+    studentGrade,
+    activeRoomLabel: isHouse
+      ? 'Ruang Tamu'
+      : isTsunami
+        ? 'Area Pesisir'
+        : isStudent
+          ? 'Kelas 1'
+          : undefined,
+    timeRemaining: isHouse
+      ? HOUSE_PREP_DURATION_SEC
+      : challengeMode === 'time_attack'
+        ? 240
+        : null,
+    quizCorrect: 0,
+    quizTotal: 0,
+    hazardsSpotted: 0,
+    hazardsSpotTotal: 3,
+    obstacleCue: null,
+    minimap: null,
+  };
+}
+
+const INITIAL_SUBTITLE: RadioSubtitle = {
+  active: false,
+  text: '',
+  tone: 'info',
+};
+
+function createInitialLoadProgress(challengeMode: ChallengeMode): AssetLoadProgress {
+  return {
+    modeGroup:
+      challengeMode === 'tsunami'
+        ? 'tsunami'
+        : challengeMode === 'house'
+          ? 'house'
+          : challengeMode === 'student'
+            ? 'school'
+            : 'building',
+    loaded: 0,
+    total: 1,
+    ratio: 0,
+    stages: {
+      structure: false,
+      environment: false,
+      props: false,
+      characters: false,
+    },
+    allLoaded: false,
+  };
+}
+
+export default function App() {
+  const [urlOverrides] = useState(getInitialUrlParams);
+  const [mode, setMode] = useState<GameMode>(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (import.meta.env.DEV && params.get('previewResults') === '1') return 'victory';
+    return params.get('autostart') === '1' ? 'playing' : 'title';
+  });
+  const [splashVisible, setSplashVisible] = useState<boolean>(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (import.meta.env.DEV && (params.get('previewResults') === '1' || params.get('nosplash') === '1')) {
+      return false;
+    }
+    return params.get('autostart') === '1';
+  });
+  const [studentGrade, setStudentGrade] = useState<StudentGrade>(() => {
+    return urlOverrides.gradeParam ?? loadStudentGrade();
+  });
+  const [challengeMode, setChallengeMode] = useState<ChallengeMode>(() => {
+    if (urlOverrides.modeParam) return urlOverrides.modeParam;
+    try {
+      const saved = localStorage.getItem(CHALLENGE_KEY) as ChallengeMode | null;
+      if (
+        saved === 'normal' ||
+        saved === 'time_attack' ||
+        saved === 'blackout' ||
+        saved === 'night_aftershock' ||
+        saved === 'random_start' ||
+        saved === 'student' ||
+        saved === 'tsunami' ||
+        saved === 'house'
+      ) {
+        return saved;
+      }
+    } catch {
+      // ignore
+    }
+    return 'normal';
+  });
+  const [loadProgress, setLoadProgress] = useState<AssetLoadProgress>(() =>
+    createInitialLoadProgress(challengeMode),
+  );
+  const loadProgressRef = useRef<AssetLoadProgress>(loadProgress);
+  const nosplashParam =
+    import.meta.env.DEV &&
+    new URLSearchParams(window.location.search).get('nosplash') === '1';
+  const [briefingOpen, setBriefingOpen] = useState<boolean>(false);
+  const [muted, setMuted] = useState(false);
+  const [restartToken, setRestartToken] = useState(0);
+  const [hud, setHud] = useState<HudSnapshot>(() =>
+    createInitialHud(challengeMode, studentGrade),
+  );
+  const [subtitle, setSubtitle] = useState<RadioSubtitle>(INITIAL_SUBTITLE);
+  const [stats, setStats] = useState<RunStats | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (!import.meta.env.DEV || params.get('previewResults') !== '1') return null;
+    return {
+      scenarioId: FULL_SCENARIO_ID,
+      survivedTime: 210,
+      peakMagnitude: 6.0,
+      shelterAccuracy: 28,
+      damageTaken: 12,
+      hitsTaken: 1,
+      finalHealth: 88,
+      finalFocus: 10,
+      minFocus: 10,
+      completed: true,
+      safetyScore: 88,
+      safetyRank: 'A',
+      safetyGrade: 'Tanggap Darurat',
+      npcsSaved: 5,
+      npcsTotal: 6,
+      hazardsCleared: 15,
+      hazardsTotal: 15,
+      workTasksCompleted: 0,
+      reachedFloor: 'floor1',
+      checklist: {
+        dropCoverHold: true,
+        stayedInsideDuringPeak: true,
+        protectedDuringAftershock: true,
+        avoidedElevator: true,
+        neutralizedHazards: true,
+        rescuedSurvivors: true,
+        reachedAssemblyPoint: true,
+      },
+      decisionLog: buildDecisionLog({
+        workTasksDoneCount: 0,
+        dropCoverHold: true,
+        stayedInsideDuringPeak: true,
+        avoidedElevator: true,
+        npc1Saved: true,
+        hazardsCleared: 15,
+        hazardsTotal: 15,
+        protectedDuringAftershock: true,
+        aftershockOccurred: true,
+        hasGoBag: true,
+        npcsSaved: 4,
+        npcsTotal: 6,
+        completed: true,
+      }),
+      distanceTraveled: 84,
+      splitTimes: [
+        { distanceM: 10, elapsedSec: 28 },
+        { distanceM: 20, elapsedSec: 54 },
+        { distanceM: 30, elapsedSec: 78 },
+        { distanceM: 40, elapsedSec: 101 },
+        { distanceM: 50, elapsedSec: 127 },
+        { distanceM: 60, elapsedSec: 152 },
+        { distanceM: 70, elapsedSec: 179 },
+        { distanceM: 80, elapsedSec: 204 },
+      ],
+    };
+  });
+  const [cameraMode, setCameraMode] = useState<'third' | 'first'>('third');
+  const [colorblindMode, setColorblindMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('sgk_colorblind_mode') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [startFloorOverride, setStartFloorOverride] = useState<FloorId | null>(null);
+  const [campaignProgress, setCampaignProgress] = useState<CampaignProgress>(() =>
+    loadCampaignProgress(),
+  );
+  const [modeRecords, setModeRecords] = useState<ModeRecordMap>(() => loadModeRecords());
+  const [runHistory, setRunHistory] = useState<RunHistoryEntry[]>(() => loadRunHistory());
+  const [unlockedBadges, setUnlockedBadges] = useState<BadgeDef['id'][]>(() =>
+    loadUnlockedBadges(),
+  );
+  const [lastRunBadges, setLastRunBadges] = useState<BadgeDef['id'][]>([]);
+  const [recordFlags, setRecordFlags] = useState<{
+    isNewBestScore: boolean;
+    isNewBestTime: boolean;
+  }>({ isNewBestScore: false, isNewBestTime: false });
+  const [prevBestSplits, setPrevBestSplits] = useState<SplitTimePoint[] | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (!import.meta.env.DEV || params.get('previewResults') !== '1') return null;
+    return [
+      { distanceM: 10, elapsedSec: 32 },
+      { distanceM: 20, elapsedSec: 58 },
+      { distanceM: 30, elapsedSec: 81 },
+      { distanceM: 40, elapsedSec: 109 },
+      { distanceM: 50, elapsedSec: 132 },
+      { distanceM: 60, elapsedSec: 150 },
+      { distanceM: 70, elapsedSec: 176 },
+      { distanceM: 80, elapsedSec: 212 },
+    ];
+  });
+  const [quizSeed, setQuizSeed] = useState<number>(() => (Date.now() ^ Math.floor(Math.random() * 0xffff)) >>> 0);
+
+  const [targetMagnitude, setTargetMagnitude] = useState<number>(() => {
+    if (
+      challengeMode === 'student' ||
+      urlOverrides.modeParam === 'student' ||
+      urlOverrides.gradeParam
+    ) {
+      return getStudentGradeConfig(urlOverrides.gradeParam ?? studentGrade).defaultMagnitude;
+    }
+    try {
+      const saved = Number(localStorage.getItem(MAGNITUDE_KEY));
+      return saved ? getMagnitudePreset(saved).value : DEFAULT_MAGNITUDE;
+    } catch {
+      return DEFAULT_MAGNITUDE;
+    }
+  });
+  const [activeQuizFloor, setActiveQuizFloor] = useState<FloorId | null>(null);
+  const [houseBagIds, setHouseBagIds] = useState<string[]>(() =>
+    loadEmergencyBagSelection(),
+  );
+  const [houseLighting, setHouseLighting] = useState<HouseLightingMode>(() =>
+    loadHouseLighting(),
+  );
+
+  const workControlRef = useRef<WorkSessionController | null>(null);
+  const quizControlRef = useRef<QuizController | null>(null);
+  const tsunamiControlRef = useRef<TsunamiController | null>(null);
+  const housePrepControlRef = useRef<HousePrepController | null>(null);
+  const seismographValueRef = useRef<number>(0);
+  const healthBarRef = useRef<HTMLDivElement | null>(null);
+  const damageVignetteRef = useRef<HTMLDivElement | null>(null);
+  const touchInputRef = useRef<TouchInputState>({
+    moveX: 0,
+    moveY: 0,
+    lookDeltaX: 0,
+    lookDeltaY: 0,
+    crouching: false,
+    holdAction: false,
+    breachDoor: false,
+    jumpRequested: false,
+  });
+
+  useEffect(() => {
+    const attr =
+      mode === 'victory' || mode === 'gameover' ? 'gameover' : mode;
+    document.body.dataset.state = attr;
+  }, [mode]);
+
+  const resetTouchInputs = useCallback(() => {
+    touchInputRef.current.crouching = false;
+    touchInputRef.current.holdAction = false;
+    touchInputRef.current.breachDoor = false;
+    touchInputRef.current.jumpRequested = false;
+    touchInputRef.current.moveX = 0;
+    touchInputRef.current.moveY = 0;
+  }, []);
+
+  const handleAssetLoadProgress = useCallback((next: AssetLoadProgress) => {
+    loadProgressRef.current = next;
+    setLoadProgress(next);
+  }, []);
+
+  const ensureSplashIfLoading = useCallback(
+    (targetChallengeMode: ChallengeMode = challengeMode) => {
+      const neededGroup: 'building' | 'school' | 'tsunami' | 'house' =
+        targetChallengeMode === 'tsunami'
+          ? 'tsunami'
+          : targetChallengeMode === 'house'
+            ? 'house'
+            : targetChallengeMode === 'student'
+              ? 'school'
+              : 'building';
+      const cur = loadProgressRef.current;
+      if (!cur.allLoaded || cur.modeGroup !== neededGroup) {
+        if (cur.modeGroup !== neededGroup) {
+          const resetProgress: AssetLoadProgress = {
+            ...cur,
+            modeGroup: neededGroup,
+            allLoaded: false,
+            ratio: Math.min(cur.ratio, 0.25),
+            stages: {
+              ...cur.stages,
+              characters: false,
+              props: false,
+            },
+          };
+          loadProgressRef.current = resetProgress;
+          setLoadProgress(resetProgress);
+        }
+        if (!nosplashParam) {
+          setSplashVisible(true);
+        }
+      }
+    },
+    [challengeMode, nosplashParam],
+  );
+
+  const handleStart = useCallback(() => {
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    resetTouchInputs();
+    setStartFloorOverride(null);
+    setStats(null);
+    setLastRunBadges([]);
+    setRecordFlags({ isNewBestScore: false, isNewBestTime: false });
+    setPrevBestSplits(null);
+    setQuizSeed((s) => (s * 1664525 + 1013904223 + (Date.now() & 0xff)) >>> 0);
+    setSubtitle(INITIAL_SUBTITLE);
+    setActiveQuizFloor(null);
+    setHud(createInitialHud(challengeMode, studentGrade));
+    setBriefingOpen(false);
+    ensureSplashIfLoading(challengeMode);
+    setRestartToken((n) => n + 1);
+    setMode('playing');
+  }, [resetTouchInputs, challengeMode, studentGrade, ensureSplashIfLoading]);
+
+  const handleDismissBriefing = useCallback(() => {
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    setBriefingOpen(false);
+  }, []);
+
+  const handleSplashComplete = useCallback(() => {
+    setSplashVisible(false);
+  }, []);
+
+  useEffect(() => {
+    if (mode !== 'title' || splashVisible) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code === 'Enter' || e.code === 'Space') {
+        e.preventDefault();
+        handleStart();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [mode, splashVisible, handleStart]);
+
+  useEffect(() => {
+    if (mode !== 'playing' || !briefingOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code === 'Enter' || e.code === 'Space' || e.code === 'Escape') {
+        e.preventDefault();
+        handleDismissBriefing();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [mode, briefingOpen, handleDismissBriefing]);
+
+  const handleResume = useCallback(() => {
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    setMode('playing');
+  }, []);
+
+  const handleRestart = useCallback(() => {
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    resetTouchInputs();
+    setBriefingOpen(false);
+    setStartFloorOverride(null);
+    setStats(null);
+    setLastRunBadges([]);
+    setRecordFlags({ isNewBestScore: false, isNewBestTime: false });
+    setPrevBestSplits(null);
+    setQuizSeed((s) => (s * 1664525 + 1013904223 + (Date.now() & 0xff)) >>> 0);
+    setSubtitle(INITIAL_SUBTITLE);
+    setActiveQuizFloor(null);
+    setHud(createInitialHud(challengeMode, studentGrade));
+    ensureSplashIfLoading(challengeMode);
+    setRestartToken((n) => n + 1);
+    setMode('playing');
+  }, [resetTouchInputs, challengeMode, studentGrade, ensureSplashIfLoading]);
+
+  const handleBackToTitle = useCallback(() => {
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    resetTouchInputs();
+    setBriefingOpen(false);
+    setActiveQuizFloor(null);
+    setStartFloorOverride(null);
+    setStats(null);
+    setSubtitle(INITIAL_SUBTITLE);
+    setSplashVisible(false);
+    const resetProgress = createInitialLoadProgress(challengeMode);
+    loadProgressRef.current = resetProgress;
+    setLoadProgress(resetProgress);
+    setRestartToken((n) => n + 1);
+    setMode('title');
+  }, [resetTouchInputs, challengeMode]);
+
+  const handleTogglePause = useCallback(() => {
+    setMode((prev) =>
+      prev === 'playing' ? 'paused' : prev === 'paused' ? 'playing' : prev,
+    );
+  }, []);
+
+  const handleToggleMute = useCallback(() => {
+    setMuted((m) => !m);
+  }, []);
+
+  const handleToggleCameraMode = useCallback(() => {
+    setCameraMode((prev) => (prev === 'third' ? 'first' : 'third'));
+  }, []);
+
+  const handleToggleTsunamiSeaView = useCallback(() => {
+    tsunamiControlRef.current?.toggleSeaView();
+  }, []);
+
+  const handleToggleHouseBagItem = useCallback((id: string) => {
+    setHouseBagIds((prev) => {
+      const next = prev.includes(id)
+        ? prev.filter((x) => x !== id)
+        : prev.length < EMERGENCY_BAG_MAX_SLOTS
+          ? [...prev, id]
+          : prev;
+      saveEmergencyBagSelection(next);
+      return next;
+    });
+  }, []);
+
+  const handleSelectHouseLighting = useCallback((next: HouseLightingMode) => {
+    setHouseLighting(next);
+    saveHouseLighting(next);
+  }, []);
+
+  const handleHouseFinishPrep = useCallback(() => {
+    housePrepControlRef.current?.finishPrep();
+  }, []);
+
+  const handleHouseDropItem = useCallback(() => {
+    housePrepControlRef.current?.dropCarriedItem();
+  }, []);
+
+  const handleHouseRemoveBagItem = useCallback((id: string) => {
+    housePrepControlRef.current?.removePackedItem(id);
+  }, []);
+
+  const handleHouseInteractPrep = useCallback(() => {
+    housePrepControlRef.current?.interactPrep();
+  }, []);
+
+  const handleToggleColorblindMode = useCallback(() => {
+    setColorblindMode((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('sgk_colorblind_mode', next ? '1' : '0');
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
+  const handleCompleteWorkTask = useCallback((index: 0 | 1 | 2) => {
+    workControlRef.current?.completeTask(index);
+  }, []);
+
+  const handleSkipWork = useCallback(() => {
+    workControlRef.current?.skipWork();
+  }, []);
+
+  const handleSelectMagnitude = useCallback((mag: number) => {
+    const preset = getMagnitudePreset(mag);
+    setTargetMagnitude(preset.value);
+    try {
+      localStorage.setItem(MAGNITUDE_KEY, String(preset.value));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleSelectChallengeMode = useCallback(
+    (nextMode: ChallengeMode) => {
+      const nextGroup: 'building' | 'school' | 'tsunami' | 'house' =
+        nextMode === 'tsunami'
+          ? 'tsunami'
+          : nextMode === 'house'
+            ? 'house'
+            : nextMode === 'student'
+              ? 'school'
+              : 'building';
+      if (loadProgressRef.current.modeGroup !== nextGroup) {
+        const nextProgress: AssetLoadProgress = {
+          ...loadProgressRef.current,
+          modeGroup: nextGroup,
+          allLoaded: false,
+          ratio: Math.min(loadProgressRef.current.ratio, 0.25),
+          stages: {
+            ...loadProgressRef.current.stages,
+            characters: false,
+            props: false,
+          },
+        };
+        loadProgressRef.current = nextProgress;
+        setLoadProgress(nextProgress);
+      }
+      setChallengeMode(nextMode);
+      if (nextMode === 'tsunami') {
+        const preset = getTsunamiPreset(targetMagnitude);
+        setTargetMagnitude(preset.magnitude);
+      }
+      try {
+        localStorage.setItem(CHALLENGE_KEY, nextMode);
+      } catch {
+        // ignore
+      }
+    },
+    [targetMagnitude],
+  );
+
+  const handleSelectStudentGrade = useCallback((nextGrade: StudentGrade) => {
+    setStudentGrade(nextGrade);
+    saveStudentGrade(nextGrade);
+  }, []);
+
+  const handleQuizTrigger = useCallback((floor: FloorId) => {
+    setActiveQuizFloor(floor);
+  }, []);
+
+  const handleQuizAnswer = useCallback((isCorrect: boolean) => {
+    quizControlRef.current?.recordAnswer(isCorrect);
+  }, []);
+
+  const handleQuizClose = useCallback(() => {
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    setActiveQuizFloor(null);
+  }, []);
+
+  const handleGameEnd = useCallback(
+    (finalStats: RunStats) => {
+      setBriefingOpen(false);
+      setActiveQuizFloor(null);
+      setStats(finalStats);
+      const recordKey = buildRecordKey(challengeMode, targetMagnitude, studentGrade);
+      setModeRecords((prevRecords) => {
+        const res = recordRunResult(
+          prevRecords,
+          recordKey,
+          finalStats.safetyScore,
+          finalStats.survivedTime,
+          finalStats.completed,
+          finalStats.splitTimes,
+        );
+        saveModeRecords(res.next);
+        setRecordFlags({
+          isNewBestScore: res.isNewBestScore,
+          isNewBestTime: res.isNewBestTime,
+        });
+        setPrevBestSplits(res.prevBestSplits);
+        return res.next;
+      });
+      const earned = evaluateEarnedBadges(finalStats, challengeMode, targetMagnitude);
+      setLastRunBadges(earned);
+      setUnlockedBadges(mergeAndSaveBadges(earned));
+      setRunHistory((prevHistory) => {
+        const entry: RunHistoryEntry = {
+          id: `run-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+          timestamp: Date.now(),
+          challengeMode,
+          studentGrade: challengeMode === 'student' ? studentGrade : undefined,
+          magnitude: targetMagnitude,
+          score: finalStats.safetyScore,
+          rank: finalStats.safetyRank,
+          survivedTime: Math.round(finalStats.survivedTime),
+          npcsSaved: finalStats.npcsSaved,
+          npcsTotal: finalStats.npcsTotal,
+          completed: finalStats.completed,
+        };
+        const nextHistory = appendRunHistory(prevHistory, entry, 15);
+        saveRunHistory(nextHistory);
+        return nextHistory;
+      });
+      setCampaignProgress((prev) => {
+        const next: CampaignProgress = {
+          unlockedChapter: 3,
+          bestScore: Math.max(prev.bestScore, finalStats.safetyScore),
+          bestTime: Math.max(prev.bestTime, Math.floor(finalStats.survivedTime)),
+        };
+        saveCampaignProgress(next);
+        return next;
+      });
+      setMode(finalStats.completed ? 'victory' : 'gameover');
+    },
+    [challengeMode, targetMagnitude, studentGrade],
+  );
+
+  const handleTsunamiFinish = useCallback(
+    (res: TsunamiRunResult) => {
+      const mappedRank: RunStats['safetyRank'] =
+        res.safetyRank === 'S' ? 'S' : res.safetyRank === 'C' ? 'C' : 'A';
+      const statsObj: RunStats = {
+        scenarioId: FULL_SCENARIO_ID,
+        survivedTime: res.elapsedSimSec,
+        peakMagnitude: res.magnitude,
+        shelterAccuracy: res.completed ? 100 : 40,
+        damageTaken: Math.max(0, 100 - res.healthLeft),
+        hitsTaken: Math.max(0, Math.round((100 - res.healthLeft) / 20)),
+        finalHealth: res.healthLeft,
+        finalFocus: 100,
+        minFocus: 100,
+        completed: res.completed,
+        safetyScore: res.score,
+        safetyRank: mappedRank,
+        safetyGrade:
+          mappedRank === 'S'
+            ? 'Sangat Aman'
+            : mappedRank === 'A'
+              ? 'Aman & Sigap'
+              : 'Perlu Latihan',
+        npcsSaved: res.taskNpcsSaved,
+        npcsTotal: res.taskNpcsTotal,
+        hazardsCleared: res.quizCorrect,
+        hazardsTotal: res.quizTotal,
+        workTasksCompleted: 0,
+        reachedFloor: 'floor1',
+        checklist: {
+          dropCoverHold: true,
+          stayedInsideDuringPeak: true,
+          protectedDuringAftershock: true,
+          avoidedElevator: true,
+          neutralizedHazards: res.quizCorrect > 0,
+          rescuedSurvivors: res.taskNpcsSaved >= res.taskNpcsTotal,
+          reachedAssemblyPoint: res.completed,
+        },
+        decisionLog: [
+          {
+            id: 'tsunami_outcome',
+            floor: 'floor1',
+            title: 'Evakuasi Tsunami Pesisir',
+            choiceLabel: res.completed
+              ? `Mencapai Titik Kumpul Bukit (${res.maxElevationM} m dpl)`
+              : `Tertahan arus di elevasi ${res.maxElevationM} m dpl`,
+            isSafe: res.completed,
+            impactText: `Warga didampingi: ${res.taskNpcsSaved}/${res.taskNpcsTotal} · Warga lain selamat: ${res.crowdNpcsSafe}/${res.crowdNpcsTotal}`,
+            lesson: 'Segera menuju elevasi ≥ 20 m begitu gempa kuat berhenti atau air laut terlihat surut.',
+          },
+        ],
+        challengeMode: 'tsunami',
+        quizCorrect: res.quizCorrect,
+        quizTotal: res.quizTotal,
+      };
+      handleGameEnd(statsObj);
+    },
+    [handleGameEnd],
+  );
+
+  const handleHouseFinish = useCallback(
+    (res: HouseRunResult) => {
+      const mappedRank: RunStats['safetyRank'] =
+        res.safetyRank === 'S'
+          ? 'S'
+          : res.safetyRank === 'C'
+            ? 'C'
+            : 'A';
+      const hazardsCleared =
+        (res.gasClosed ? 1 : 0) +
+        (res.mcbTripped ? 1 : 0) +
+        (res.bagPicked ? 1 : 0);
+      if (res.bagItemIds.length > 0) {
+        setHouseBagIds(res.bagItemIds);
+      }
+      const statsObj: RunStats = {
+        scenarioId: FULL_SCENARIO_ID,
+        survivedTime: res.elapsedSec,
+        peakMagnitude: res.peakMagnitude,
+        shelterAccuracy: res.dropCoverHeld ? 100 : 35,
+        damageTaken: Math.max(0, 100 - res.healthLeft),
+        hitsTaken: Math.max(0, Math.round((100 - res.healthLeft) / 20)),
+        finalHealth: res.healthLeft,
+        finalFocus: 100,
+        minFocus: 100,
+        completed: res.completed,
+        safetyScore: res.safetyScore,
+        safetyRank: mappedRank,
+        safetyGrade: res.safetyGrade,
+        npcsSaved: res.familySaved,
+        npcsTotal: res.familyTotal,
+        hazardsCleared,
+        hazardsTotal: 3,
+        workTasksCompleted: 0,
+        reachedFloor: 'floor1',
+        checklist: {
+          dropCoverHold: res.dropCoverHeld,
+          stayedInsideDuringPeak: res.dropCoverHeld,
+          protectedDuringAftershock: res.completed,
+          avoidedElevator: true,
+          neutralizedHazards: res.gasClosed && res.mcbTripped,
+          rescuedSurvivors: res.familySaved >= res.familyTotal,
+          reachedAssemblyPoint: res.completed,
+        },
+        decisionLog: [
+          {
+            id: 'house_mitigation',
+            floor: 'floor1',
+            title: 'Mitigasi Rumah Tangga',
+            choiceLabel: `LPG: ${res.gasClosed ? 'Ditutup' : 'Terbuka'} · MCB: ${res.mcbTripped ? 'Dimatikan' : 'Menyala'}`,
+            isSafe: res.gasClosed && res.mcbTripped,
+            impactText: `Tas Siaga: ${res.bagPicked ? `${res.bagEssentialCount}/6 esensial (${res.bagReadinessScore}%)` : 'Belum diambil'}`,
+            lesson: 'Tutup regulator LPG dan matikan MCB setelah guncangan utama sebelum keluar rumah untuk mencegah kebakaran.',
+          },
+          {
+            id: 'house_family',
+            floor: 'floor1',
+            title: 'Evakuasi Keluarga',
+            choiceLabel: `${res.familySaved}/${res.familyTotal} anggota keluarga tiba di halaman`,
+            isSafe: res.familySaved >= res.familyTotal,
+            impactText: res.completed
+              ? 'Berhasil keluar menuju titik kumpul halaman.'
+              : 'Belum selesai mengevakuasi seluruh keluarga.',
+            lesson: 'Dampingi anggota keluarga rentan (kakek, nenek, anak) melalui jalur bebas kaca pecah menuju halaman terbuka.',
+          },
+        ],
+        challengeMode: 'house',
+        quizCorrect: res.quizCorrect,
+        quizTotal: res.quizTotal,
+      };
+      handleGameEnd(statsObj);
+    },
+    [handleGameEnd],
+  );
+
+  const is3DSceneActive = mode === 'playing' || mode === 'paused';
+  const isTsunamiActive = is3DSceneActive && challengeMode === 'tsunami';
+  const isHouseActive = is3DSceneActive && challengeMode === 'house';
+  const isGameSceneActive = is3DSceneActive && !isTsunamiActive && !isHouseActive;
+  const activeMenuBackdropKey = getMenuBackdropKey(challengeMode);
+
+  const activeRecordKey = buildRecordKey(challengeMode, targetMagnitude, studentGrade);
+  const activeModeRecord = modeRecords[activeRecordKey] ?? null;
+
+  return (
+    <main className="relative w-full h-full overflow-hidden bg-[#0a1220]">
+      {!is3DSceneActive && (
+        <div
+          aria-hidden="true"
+          data-testid="static-menu-bg"
+          data-backdrop={activeMenuBackdropKey}
+          className="fixed inset-0 z-0 overflow-hidden bg-[#0a1220] pointer-events-none select-none"
+        >
+          {MENU_BACKDROPS.map(({ key, src }) => (
+            <img
+              key={key}
+              src={src}
+              alt=""
+              decoding="async"
+              className={`absolute inset-0 w-full h-full object-cover object-center transition-opacity duration-300 ${
+                activeMenuBackdropKey === key ? 'opacity-100' : 'opacity-0'
+              }`}
+            />
+          ))}
+          <div className="absolute inset-0 bg-gradient-to-b from-[#071222]/65 via-[#071222]/45 to-[#071222]/75" />
+        </div>
+      )}
+
+      {isTsunamiActive ? (
+        <TsunamiScene
+          key={`tsunami-${restartToken}`}
+          mode={mode}
+          restartToken={restartToken}
+          magnitude={getTsunamiPreset(targetMagnitude).magnitude}
+          isPlaying={!splashVisible && mode === 'playing'}
+          muted={muted}
+          colorblindMode={colorblindMode}
+          touchInputRef={touchInputRef}
+          seismographValueRef={seismographValueRef}
+          healthBarRef={healthBarRef}
+          damageVignetteRef={damageVignetteRef}
+          tsunamiControlRef={tsunamiControlRef}
+          onHudUpdate={setHud}
+          onSubtitle={setSubtitle}
+          onTogglePause={handleTogglePause}
+          onToggleMute={handleToggleMute}
+          onLoadProgress={handleAssetLoadProgress}
+          onFinishRun={handleTsunamiFinish}
+        />
+      ) : isHouseActive ? (
+        <HouseScene
+          key={`house-${restartToken}`}
+          mode={mode}
+          restartToken={restartToken}
+          isPlaying={!splashVisible && mode === 'playing'}
+          muted={muted}
+          cameraMode={cameraMode}
+          targetMagnitude={targetMagnitude}
+          lightingMode={houseLighting}
+          bagItemIds={houseBagIds}
+          housePrepControlRef={housePrepControlRef}
+          touchInputRef={touchInputRef}
+          seismographValueRef={seismographValueRef}
+          healthBarRef={healthBarRef}
+          damageVignetteRef={damageVignetteRef}
+          onHudUpdate={setHud}
+          onSubtitle={setSubtitle}
+          onTogglePause={handleTogglePause}
+          onToggleMute={handleToggleMute}
+          onToggleCameraMode={handleToggleCameraMode}
+          onLoadProgress={handleAssetLoadProgress}
+          onFinishRun={handleHouseFinish}
+        />
+      ) : isGameSceneActive ? (
+        <GameScene
+        mode={mode}
+        briefingPaused={briefingOpen || splashVisible}
+        restartToken={restartToken}
+        muted={muted}
+        cameraMode={cameraMode}
+        targetMagnitude={targetMagnitude}
+        scenarioId={FULL_SCENARIO_ID}
+        challengeMode={challengeMode}
+        studentGrade={studentGrade}
+        quizPaused={activeQuizFloor !== null}
+        colorblindMode={colorblindMode}
+        startFloorOverride={startFloorOverride}
+        touchInputRef={touchInputRef}
+        workControlRef={workControlRef}
+        quizControlRef={quizControlRef}
+        seismographValueRef={seismographValueRef}
+        healthBarRef={healthBarRef}
+        damageVignetteRef={damageVignetteRef}
+        onHudUpdate={setHud}
+        onAssetLoadProgress={handleAssetLoadProgress}
+        onSubtitle={setSubtitle}
+        onQuizTrigger={handleQuizTrigger}
+        onGameEnd={handleGameEnd}
+        onTogglePause={handleTogglePause}
+        onToggleMute={handleToggleMute}
+        onToggleCameraMode={handleToggleCameraMode}
+        onRequestRestart={handleRestart}
+      />
+      ) : null}
+
+      <HUD
+        mode={mode}
+        briefingOpen={briefingOpen}
+        hud={hud}
+        subtitle={subtitle}
+        muted={muted}
+        cameraMode={cameraMode}
+        colorblindMode={colorblindMode}
+        targetMagnitude={targetMagnitude}
+        challengeMode={challengeMode}
+        studentGrade={studentGrade}
+        activeQuizFloor={activeQuizFloor}
+        quizSeed={quizSeed}
+        campaignProgress={campaignProgress}
+        modeRecord={activeModeRecord}
+        modeRecords={modeRecords}
+        runHistory={runHistory}
+        recordFlags={recordFlags}
+        bestSplits={prevBestSplits ?? activeModeRecord?.bestSplits ?? null}
+        lastRunBadges={lastRunBadges}
+        unlockedBadges={unlockedBadges}
+        stats={stats}
+        houseBagIds={houseBagIds}
+        houseLighting={houseLighting}
+        seismographValueRef={seismographValueRef}
+        healthBarRef={healthBarRef}
+        damageVignetteRef={damageVignetteRef}
+        touchInputRef={touchInputRef}
+        onStart={handleStart}
+        onDismissBriefing={handleDismissBriefing}
+        onResume={handleResume}
+        onRestart={handleRestart}
+        onBackToTitle={handleBackToTitle}
+        onToggleMute={handleToggleMute}
+        onTogglePause={handleTogglePause}
+        onToggleCameraMode={handleToggleCameraMode}
+        onToggleColorblindMode={handleToggleColorblindMode}
+        onSelectMagnitude={handleSelectMagnitude}
+        onSelectChallengeMode={handleSelectChallengeMode}
+        onSelectStudentGrade={handleSelectStudentGrade}
+        onToggleHouseBagItem={handleToggleHouseBagItem}
+        onSelectHouseLighting={handleSelectHouseLighting}
+        onHouseFinishPrep={handleHouseFinishPrep}
+        onHouseDropItem={handleHouseDropItem}
+        onHouseRemoveBagItem={handleHouseRemoveBagItem}
+        onHouseInteractPrep={handleHouseInteractPrep}
+        onToggleTsunamiSeaView={handleToggleTsunamiSeaView}
+        onQuizAnswer={handleQuizAnswer}
+        onQuizClose={handleQuizClose}
+        onCompleteWorkTask={handleCompleteWorkTask}
+        onSkipWork={handleSkipWork}
+      />
+
+      {splashVisible && mode === 'playing' && (
+        <SplashScreen
+          loadProgress={loadProgress}
+          challengeMode={challengeMode}
+          studentGrade={studentGrade}
+          onComplete={handleSplashComplete}
+        />
+      )}
+    </main>
+  );
+}

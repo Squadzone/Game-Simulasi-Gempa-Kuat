@@ -1,0 +1,316 @@
+export type ActionPose =
+  | 'push_door'
+  | 'turn_valve'
+  | 'flip_switch'
+  | 'pull_lever'
+  | 'turn_knob'
+  | 'spray_apar'
+  | 'help_npc'
+  | 'pickup_low';
+
+export interface Vec3Euler {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface ActionPoseOutput {
+  hipY: number;
+  pelvisPitch: number;
+  pelvisYaw: number;
+  pelvisRoll: number;
+  spine: Vec3Euler;
+  chest: Vec3Euler;
+  neck: Vec3Euler;
+  head: Vec3Euler;
+  leftShoulder: Vec3Euler;
+  leftElbow: number;
+  rightShoulder: Vec3Euler;
+  rightElbow: number;
+  leftHip: Vec3Euler;
+  leftKnee: number;
+  rightHip: Vec3Euler;
+  rightKnee: number;
+  leftAnkleOverride?: number;
+  rightAnkleOverride?: number;
+  ankleOverrideBlend: number;
+}
+
+export interface ActionPoseInput {
+  pose: ActionPose;
+  /** Continuous oscillation clock in cycles (e.g., totalTime * 2.1). */
+  breachPulse: number;
+  /** Optional interaction progress [0..1] when holding F on an interactive node. */
+  progress?: number;
+}
+
+const clamp01 = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v);
+
+const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
+
+const smoothstep = (edge0: number, edge1: number, x: number): number => {
+  const t = clamp01((x - edge0) / (edge1 - edge0));
+  return t * t * (3 - 2 * t);
+};
+
+/**
+ * Pure biomechanical keyframes for the 8 interactive emergency actions.
+ *
+ * Coordinate conventions (Three.js Euler 'XYZ', character faces -Z, +Y up, +X right):
+ * - Shoulder: +X raises arm forward (-Z); Z swings horizontally (left -Z outward, right +Z outward).
+ *   IMPORTANT: when arm is raised near horizontal (x ≈ 1.57), keep y = 0 unless intentional axial
+ *   twist is desired, because Ry rotates the elbow hinge axis sideways in 'XYZ' order.
+ * - Elbow: +X bends forearm forward/upward (range [0, 2.45]).
+ * - Hip: +X swings thigh forward (-Z), -X swings backward (+Z); leftHip -Z outward, rightHip +Z outward.
+ * - Knee: -X bends shin backward (+Z) (range [-2.35, 0]).
+ * - Neck/Head X: +X looks UP (chin up), -X looks DOWN (chin down).
+ * - pelvisPitch: negative leans torso forward cleanly from the hips with a neutral spine.
+ */
+export function computeActionPose(input: ActionPoseInput): ActionPoseOutput {
+  const { pose, breachPulse } = input;
+  const cycle = breachPulse * Math.PI * 2;
+  const s = Math.sin(cycle);
+  const c = Math.cos(cycle);
+  const hasProgress = typeof input.progress === 'number' && Number.isFinite(input.progress);
+  const phase01 = hasProgress
+    ? clamp01(input.progress!)
+    : ((breachPulse * 0.55) % 1 + 1) % 1;
+
+  if (pose === 'flip_switch') {
+    // Arc-flash safety stance: stand slightly angled off-center to the left of the panel,
+    // neutral spine, right arm executes: reach (0..0.30) -> contact pause (0.30..0.52)
+    // -> decisive downward snap (0.52..0.76) -> confirm hold (0.76..1.0).
+    const reach = smoothstep(0.0, 0.30, phase01);
+    const snap = smoothstep(0.52, 0.76, phase01);
+    const shoulderX = lerp(lerp(0.88, 1.66, reach), 1.18, snap);
+    const elbowX = lerp(lerp(0.92, 0.30, reach), 0.74, snap);
+    const bodyDip = snap * 0.04;
+    // Brief gaze aversion right as the breaker snaps down
+    const avert = Math.sin(smoothstep(0.50, 0.80, phase01) * Math.PI) * 0.14;
+
+    return {
+      hipY: 0.93 - bodyDip,
+      pelvisPitch: -0.05 - snap * 0.03,
+      pelvisYaw: -0.28,
+      pelvisRoll: 0,
+      spine: { x: -0.04 - snap * 0.03, y: 0.06, z: 0 },
+      chest: { x: -0.02, y: 0.10 - snap * 0.06, z: 0 },
+      neck: { x: lerp(0.04, -0.08, snap), y: 0.14 + avert, z: 0 },
+      head: { x: lerp(0.02, -0.10, snap), y: 0.08 + avert * 0.6, z: 0 },
+      leftShoulder: { x: 0.14, y: 0, z: -0.18 },
+      leftElbow: 0.42,
+      rightShoulder: { x: shoulderX, y: 0, z: 0.08 },
+      rightElbow: elbowX,
+      leftHip: { x: 0.18 + snap * 0.04, y: -0.06, z: -0.10 },
+      leftKnee: -0.22 - snap * 0.08,
+      rightHip: { x: -0.16, y: 0.08, z: 0.10 },
+      rightKnee: -0.16 - snap * 0.08,
+      ankleOverrideBlend: 0,
+    };
+  }
+
+  if (pose === 'pull_lever') {
+    // Square braced stance: reach high -> grip pause -> firm downward pull driven by hips/legs
+    // and right lat/elbow (NO backward hyperextension past vertical!).
+    const reach = smoothstep(0.0, 0.28, phase01);
+    const pull = smoothstep(0.42, 0.84, phase01);
+    const shoulderX = lerp(lerp(1.05, 1.98, reach), 1.02, pull);
+    const elbowX = lerp(lerp(0.75, 0.22, reach), 1.44, pull);
+
+    return {
+      hipY: 0.90 - pull * 0.10,
+      pelvisPitch: lerp(-0.08, -0.18, pull),
+      pelvisYaw: -0.10,
+      pelvisRoll: 0,
+      spine: { x: lerp(-0.06, -0.04, pull), y: -0.06 + pull * 0.10, z: 0 },
+      chest: { x: lerp(-0.02, 0.04, pull), y: -0.04 + pull * 0.08, z: 0 },
+      neck: { x: lerp(0.14, -0.10, pull), y: 0.08, z: 0 },
+      head: { x: lerp(0.08, -0.08, pull), y: 0.04, z: 0 },
+      leftShoulder: { x: 0.34 - pull * 0.08, y: 0, z: -0.24 },
+      leftElbow: 0.56 + pull * 0.16,
+      rightShoulder: { x: shoulderX, y: 0, z: 0.08 },
+      rightElbow: elbowX,
+      leftHip: { x: 0.34 + pull * 0.12, y: -0.06, z: -0.12 },
+      leftKnee: -0.44 - pull * 0.22,
+      rightHip: { x: -0.14 + pull * 0.10, y: 0.06, z: 0.12 },
+      rightKnee: -0.32 - pull * 0.24,
+      ankleOverrideBlend: 0,
+    };
+  }
+
+  if (pose === 'turn_valve') {
+    // Two-handed opposing rim grip (9 & 3 o'clock) turning industrial handwheel in a TRUE
+    // vertical plane using X + Z (sy = 0 so elbows stay natural!), driven by torso torque.
+    const wheelS = Math.sin(cycle * 0.92);
+    const wheelC = Math.cos(cycle * 0.92);
+
+    return {
+      hipY: 0.87,
+      pelvisPitch: -0.14,
+      pelvisYaw: -wheelS * 0.08,
+      pelvisRoll: 0,
+      spine: { x: -0.06, y: -wheelS * 0.10, z: -wheelC * 0.04 },
+      chest: { x: -0.04, y: -wheelS * 0.12, z: -wheelC * 0.04 },
+      neck: { x: -0.06, y: wheelS * 0.14, z: 0 },
+      head: { x: -0.04, y: wheelS * 0.08, z: 0 },
+      leftShoulder: {
+        x: 1.50 + wheelS * 0.26,
+        y: 0,
+        z: -0.22 + wheelC * 0.14,
+      },
+      leftElbow: 0.72 - wheelS * 0.18,
+      rightShoulder: {
+        x: 1.50 - wheelS * 0.26,
+        y: 0,
+        z: 0.22 - wheelC * 0.14,
+      },
+      rightElbow: 0.72 + wheelS * 0.18,
+      leftHip: { x: 0.30, y: -0.08, z: -0.12 },
+      leftKnee: -0.38,
+      rightHip: { x: -0.20, y: 0.08, z: 0.12 },
+      rightKnee: -0.26,
+      ankleOverrideBlend: 0,
+    };
+  }
+
+  if (pose === 'turn_knob') {
+    // Lean slightly over stove counter, gaze clearly DOWN at knob, left hand braces counter edge,
+    // right forearm steady (NO arm swirling) performing crisp push-in + subtle axial wrist twist.
+    const press = smoothstep(0.08, 0.32, phase01);
+    const twist = smoothstep(0.32, 0.82, phase01);
+    const pushOffset = press * 0.08 + Math.sin(cycle * 0.6) * 0.015;
+
+    return {
+      hipY: 0.89,
+      pelvisPitch: -0.18,
+      pelvisYaw: -0.06,
+      pelvisRoll: 0,
+      spine: { x: -0.08, y: -0.04, z: 0 },
+      chest: { x: -0.04, y: -0.06, z: 0 },
+      neck: { x: -0.20, y: 0.04, z: 0 },
+      head: { x: -0.18, y: 0.02, z: 0 },
+      leftShoulder: { x: 0.74, y: 0, z: -0.14 },
+      leftElbow: 0.80,
+      rightShoulder: { x: 1.06 + pushOffset, y: lerp(0, 0.24, twist), z: 0.06 },
+      rightElbow: 0.86 - press * 0.12,
+      leftHip: { x: 0.30, y: -0.05, z: -0.08 },
+      leftKnee: -0.34,
+      rightHip: { x: 0.06, y: 0.05, z: 0.08 },
+      rightKnee: -0.22,
+      ankleOverrideBlend: 0,
+    };
+  }
+
+  if (pose === 'help_npc') {
+    // Grounded half-kneeling stance beside survivor, neutral flat back hinged at hips,
+    // gaze DOWN toward survivor, steady two-handed supportive brace (no arm waving).
+    const cue = 0.5 - 0.5 * Math.cos(cycle * 0.55);
+
+    return {
+      hipY: 0.50 + cue * 0.04,
+      pelvisPitch: -0.22,
+      pelvisYaw: -0.12,
+      pelvisRoll: -0.03,
+      spine: { x: -0.08, y: -0.08, z: 0 },
+      chest: { x: -0.04, y: -0.06, z: 0 },
+      neck: { x: -0.16, y: 0.08, z: 0 },
+      head: { x: -0.12, y: 0.05, z: 0 },
+      leftShoulder: { x: 1.24 + cue * 0.08, y: 0, z: -0.24 },
+      leftElbow: 0.88 - cue * 0.08,
+      rightShoulder: { x: 1.18 + cue * 0.10, y: 0, z: 0.22 },
+      rightElbow: 0.84 - cue * 0.06,
+      leftHip: { x: 1.32, y: -0.08, z: -0.14 },
+      leftKnee: -1.52,
+      rightHip: { x: 0.20, y: 0.08, z: 0.14 },
+      rightKnee: -1.24,
+      leftAnkleOverride: 0.18,
+      rightAnkleOverride: -0.56,
+      ankleOverrideBlend: 0.85,
+    };
+  }
+
+  if (pose === 'pickup_low') {
+    // Safe ergonomic squat pickup: wide slightly staggered stance, neutral flat back hinged from
+    // pelvis (never rounded!), head looks DOWN at object on reach then levels up during leg lift.
+    const lift = hasProgress
+      ? smoothstep(0.32, 0.92, phase01)
+      : 0.5 - 0.5 * Math.cos(cycle * 0.55);
+
+    return {
+      hipY: lerp(0.48, 0.78, lift),
+      pelvisPitch: lerp(-0.44, -0.12, lift),
+      pelvisYaw: 0,
+      pelvisRoll: 0,
+      spine: { x: lerp(-0.10, -0.04, lift), y: 0, z: 0 },
+      chest: { x: 0.04, y: 0, z: 0 },
+      neck: { x: lerp(-0.22, -0.02, lift), y: 0, z: 0 },
+      head: { x: lerp(-0.16, 0.0, lift), y: 0, z: 0 },
+      leftShoulder: { x: lerp(0.92, 0.68, lift), y: 0, z: -0.10 },
+      leftElbow: lerp(0.26, 1.04, lift),
+      rightShoulder: { x: lerp(0.92, 0.68, lift), y: 0, z: 0.10 },
+      rightElbow: lerp(0.26, 1.04, lift),
+      leftHip: { x: lerp(1.42, 0.68, lift), y: -0.12, z: -0.20 },
+      leftKnee: lerp(-1.62, -0.82, lift),
+      rightHip: { x: lerp(1.30, 0.56, lift), y: 0.12, z: 0.20 },
+      rightKnee: lerp(-1.48, -0.68, lift),
+      leftAnkleOverride: lerp(0.28, 0.08, lift),
+      rightAnkleOverride: lerp(0.24, 0.06, lift),
+      ankleOverrideBlend: lerp(0.85, 0.25, lift),
+    };
+  }
+
+  if (pose === 'spray_apar') {
+    // PASS technique: low bladed staggered athletic stance, right hand holds carry/squeeze handle
+    // snug near right hip, left hand aims nozzle LOW at base of fire, smooth ~45° horizontal sweep
+    // driven from core/shoulders (spine.y + chest.y) + true Rz (sy = 0), head locked on fire base.
+    const sweep = Math.sin(cycle * 0.95);
+
+    return {
+      hipY: 0.80,
+      pelvisPitch: -0.12,
+      pelvisYaw: 0.18,
+      pelvisRoll: 0,
+      spine: { x: -0.06, y: 0.14 + sweep * 0.12, z: 0 },
+      chest: { x: -0.04, y: 0.12 + sweep * 0.14, z: 0 },
+      neck: { x: -0.08, y: -0.16 - sweep * 0.14, z: 0 },
+      head: { x: -0.06, y: -0.10 - sweep * 0.10, z: 0 },
+      rightShoulder: { x: 0.64, y: 0, z: 0.14 },
+      rightElbow: 1.32,
+      leftShoulder: { x: 1.04, y: 0, z: -0.06 + sweep * 0.24 },
+      leftElbow: 0.56,
+      leftHip: { x: 0.44, y: -0.10, z: -0.14 },
+      leftKnee: -0.52,
+      rightHip: { x: -0.30, y: 0.10, z: 0.14 },
+      rightKnee: -0.28,
+      ankleOverrideBlend: 0,
+    };
+  }
+
+  // push_door: athletic staggered lunge pushing jammed door straight ahead at chest height.
+  // Counteract negative torso lean (pelvis+spine+chest ≈ -0.32..-0.40) so worldArmPitch stays
+  // near horizontal chest level (≈ 1.50..1.56 rad), coil elbows (0.68) -> drive firm (0.28),
+  // keep eyes level on the door, and brace back foot on ball of foot.
+  const drive = 0.5 - 0.5 * Math.cos(cycle * 0.85);
+
+  return {
+    hipY: 0.85 - drive * 0.04,
+    pelvisPitch: -0.22 - drive * 0.08,
+    pelvisYaw: -0.04,
+    pelvisRoll: 0,
+    spine: { x: -0.06, y: 0.02, z: 0 },
+    chest: { x: -0.04, y: 0.04, z: 0 },
+    neck: { x: 0.24 + drive * 0.08, y: -0.04, z: 0 },
+    head: { x: 0.06, y: -0.02, z: 0 },
+    leftShoulder: { x: 1.82 + drive * 0.14, y: 0, z: -0.14 },
+    leftElbow: 0.68 - drive * 0.40,
+    rightShoulder: { x: 1.82 + drive * 0.14, y: 0, z: 0.14 },
+    rightElbow: 0.68 - drive * 0.40,
+    leftHip: { x: 0.54 + drive * 0.08, y: 0, z: -0.09 },
+    leftKnee: -0.62 - drive * 0.10,
+    rightHip: { x: -0.44 - drive * 0.08, y: 0, z: 0.09 },
+    rightKnee: -0.14 + drive * 0.04,
+    leftAnkleOverride: 0.12,
+    rightAnkleOverride: -0.24,
+    ankleOverrideBlend: 0.65,
+  };
+}

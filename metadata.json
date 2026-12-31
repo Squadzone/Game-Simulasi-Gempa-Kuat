@@ -1,0 +1,8 @@
+{
+  "name": "Simulasi Gempa Kuat",
+  "description": "Simulasi evakuasi gempa kuat M 9.1 lintas lantai dengan teka-teki darurat, penyelamatan penyintas, dan Titik Kumpul.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

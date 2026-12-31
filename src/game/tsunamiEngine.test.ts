@@ -1,0 +1,262 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  ALL_TSUNAMI_NPCS,
+  TSUNAMI_COASTAL_BREAKER,
+  TSUNAMI_CROWD_NPCS,
+  TSUNAMI_MAGNITUDE_PRESETS,
+  TSUNAMI_MEDKITS,
+  TSUNAMI_OBSTACLES,
+  TSUNAMI_QUIZ_BANK,
+  TSUNAMI_TASK_NPCS,
+  TSUNAMI_WORLD,
+  buildTsunamiCompassMarkers,
+  buildTsunamiObjectives,
+  computeTsunamiScore,
+  evaluateTsunamiState,
+  getEvacRoadCenterX,
+  getTsunamiHouseColliders,
+  getTsunamiTerrainHeight,
+  getTsunamiWaterSurfaceY,
+  resolveTsunamiCollision,
+} from './tsunamiEngine';
+
+test('tsunami presets follow real-world magnitude ordering', () => {
+  const p74 = TSUNAMI_MAGNITUDE_PRESETS[7.4];
+  const p82 = TSUNAMI_MAGNITUDE_PRESETS[8.2];
+  const p91 = TSUNAMI_MAGNITUDE_PRESETS[9.1];
+
+  assert.ok(p74.quakeDurationSec < p82.quakeDurationSec);
+  assert.ok(p82.quakeDurationSec < p91.quakeDurationSec);
+  assert.ok(p74.waveArrivalSec < p82.waveArrivalSec);
+  assert.ok(p82.waveArrivalSec < p91.waveArrivalSec);
+  assert.ok(p74.peakWaveHeightM < p82.peakWaveHeightM);
+  assert.ok(p82.peakWaveHeightM < p91.peakWaveHeightM);
+  assert.equal(p91.safeElevationM, 20);
+  // Real-world bounds checks
+  assert.ok(p74.waveArrivalSec >= 240 && p74.waveArrivalSec <= 420); // ~4-7 min near-field Palu pattern
+  assert.ok(p82.waveArrivalSec >= 600 && p82.waveArrivalSec <= 1200); // 10-20 min
+  assert.ok(p91.waveArrivalSec >= 900 && p91.waveArrivalSec <= 1800); // 15-30 min Aceh pattern
+});
+
+test('terrain height rises continuously from seafloor to >= 20m hilltop safe zone', () => {
+  const sea = getTsunamiTerrainHeight(0, -100);
+  const shore = getTsunamiTerrainHeight(0, 0);
+  const beach = getTsunamiTerrainHeight(0, 14);
+  const road = getTsunamiTerrainHeight(0, 29);
+  const village = getTsunamiTerrainHeight(0, 56);
+  const hillMid = getTsunamiTerrainHeight(getEvacRoadCenterX(110), 110);
+  const safeTop = getTsunamiTerrainHeight(
+    TSUNAMI_WORLD.safeZoneCenter.x,
+    TSUNAMI_WORLD.safeZoneCenter.z,
+  );
+
+  assert.ok(sea < shore);
+  assert.ok(shore < beach);
+  assert.ok(beach < road);
+  assert.ok(road < village);
+  assert.ok(village < hillMid);
+  assert.ok(hillMid < safeTop);
+  assert.ok(safeTop >= 20, `expected hilltop >= 20m, got ${safeTop}`);
+});
+
+test('tsunami state transitions cover normal, quake, receding, approaching, inundation', () => {
+  const p = TSUNAMI_MAGNITUDE_PRESETS[7.4];
+
+  const sNormal = evaluateTsunamiState(2, p);
+  assert.equal(sNormal.phase, 'normal_waves');
+  assert.equal(sNormal.crowdEvacuating, false);
+
+  const sQuake = evaluateTsunamiState(p.normalEndSec + 10, p);
+  assert.equal(sQuake.phase, 'quake_alert');
+  assert.ok(sQuake.quakeIntensity > 0.3);
+
+  const sRecede = evaluateTsunamiState(p.normalEndSec + p.quakeDurationSec + 25, p);
+  assert.equal(sRecede.phase, 'receding');
+  assert.ok(sRecede.shorelineZ < -10, `expected negative receding shoreline, got ${sRecede.shorelineZ}`);
+  assert.equal(sRecede.crowdEvacuating, true);
+  assert.equal(sRecede.sirenActive, true);
+
+  const sApproach = evaluateTsunamiState(p.normalEndSec + p.waveArrivalSec - 20, p);
+  assert.equal(sApproach.phase, 'approaching');
+  assert.ok(sApproach.waveHeightM > 2.5);
+
+  const sInundate = evaluateTsunamiState(p.normalEndSec + p.waveArrivalSec + 40, p);
+  assert.equal(sInundate.phase, 'inundation');
+  assert.ok(sInundate.waveFrontZ > 25);
+
+  // Water reaches coastal beach during inundation, hilltop stays dry
+  assert.ok(getTsunamiWaterSurfaceY(0, 14, sInundate, 350) !== null);
+  assert.equal(
+    getTsunamiWaterSurfaceY(
+      TSUNAMI_WORLD.safeZoneCenter.x,
+      TSUNAMI_WORLD.safeZoneCenter.z,
+      sInundate,
+      350,
+    ),
+    null,
+  );
+});
+
+test('uses all 15 unique Rocketbox NPCs split cleanly into 6 task and 9 crowd', () => {
+  assert.equal(TSUNAMI_TASK_NPCS.length, 6);
+  assert.equal(TSUNAMI_CROWD_NPCS.length, 9);
+  assert.equal(ALL_TSUNAMI_NPCS.length, 15);
+  const uniqueUrls = new Set(ALL_TSUNAMI_NPCS.map((n) => n.url));
+  assert.equal(uniqueUrls.size, 15);
+  assert.ok(TSUNAMI_TASK_NPCS.every((n) => n.isTaskNpc));
+  assert.ok(TSUNAMI_CROWD_NPCS.every((n) => !n.isTaskNpc));
+});
+
+test('evacuation road centerline stays unobstructed by house colliders', () => {
+  const colliders = getTsunamiHouseColliders();
+  for (let z = 34; z <= 105; z += 4) {
+    const cx = getEvacRoadCenterX(z);
+    const resolved = resolveTsunamiCollision(cx, z, 0.8, colliders);
+    assert.ok(Math.abs(resolved.x - cx) < 0.01, `road blocked at z=${z}`);
+  }
+});
+
+test('tsunami quiz bank and scoring logic are consistent', () => {
+  assert.equal(TSUNAMI_QUIZ_BANK.length, 3);
+  for (const q of TSUNAMI_QUIZ_BANK) {
+    assert.equal(q.options.length, 3);
+    assert.ok(q.correctIndex >= 0 && q.correctIndex <= 2);
+    assert.ok(q.explanation.length > 10);
+  }
+  const perfect = computeTsunamiScore({
+    completed: true,
+    magnitude: 9.1,
+    healthLeft: 100,
+    taskNpcsSaved: 6,
+    quizCorrect: 3,
+    quizTotal: 3,
+    elapsedSimSec: 400,
+  });
+  const fail = computeTsunamiScore({
+    completed: false,
+    magnitude: 7.4,
+    healthLeft: 0,
+    taskNpcsSaved: 1,
+    quizCorrect: 0,
+    quizTotal: 3,
+    elapsedSimSec: 320,
+  });
+  assert.equal(perfect.safetyRank, 'S');
+  assert.ok(perfect.score > fail.score);
+  assert.equal(fail.safetyRank, 'C');
+});
+
+test('tsunami houses and all 15 NPCs have zero overlaps and clean spacing', () => {
+  const colliders = getTsunamiHouseColliders();
+  for (let i = 0; i < colliders.length; i++) {
+    for (let j = i + 1; j < colliders.length; j++) {
+      const a = colliders[i];
+      const b = colliders[j];
+      const overlapX = a.minX < b.maxX && a.maxX > b.minX;
+      const overlapZ = a.minZ < b.maxZ && a.maxZ > b.minZ;
+      assert.ok(!(overlapX && overlapZ), `house colliders ${i} and ${j} overlap`);
+    }
+  }
+
+  for (let i = 0; i < ALL_TSUNAMI_NPCS.length; i++) {
+    const npc = ALL_TSUNAMI_NPCS[i];
+    const resolved = resolveTsunamiCollision(npc.startX, npc.startZ, 0.5, colliders);
+    assert.ok(
+      Math.hypot(resolved.x - npc.startX, resolved.z - npc.startZ) < 0.05,
+      `NPC ${npc.id} spawns inside house collider`,
+    );
+    for (let j = i + 1; j < ALL_TSUNAMI_NPCS.length; j++) {
+      const other = ALL_TSUNAMI_NPCS[j];
+      assert.ok(
+        Math.hypot(npc.startX - other.startX, npc.startZ - other.startZ) >= 1.8,
+        `NPC ${npc.id} and ${other.id} spawn too close`,
+      );
+      const sx1 = TSUNAMI_WORLD.safeZoneCenter.x + npc.safeOffsetX;
+      const sz1 = TSUNAMI_WORLD.safeZoneCenter.z + npc.safeOffsetZ;
+      const sx2 = TSUNAMI_WORLD.safeZoneCenter.x + other.safeOffsetX;
+      const sz2 = TSUNAMI_WORLD.safeZoneCenter.z + other.safeOffsetZ;
+      assert.ok(
+        Math.hypot(sx1 - sx2, sz1 - sz2) >= 1.6,
+        `NPC ${npc.id} and ${other.id} overlap at hilltop safe zone`,
+      );
+    }
+
+    const coastalProps: Array<[number, number, string]> = [
+      [6, 22.8, 'sign_1'],
+      [-8.4, 36.8, 'sign_2'],
+      [-5.8, 35.0, 'barrier_L'],
+      [5.8, 34.8, 'barrier_R'],
+      [12, 16, 'kiosk'],
+      [8.8, 19.5, 'lamp_R'],
+      [-8.8, 19.5, 'lamp_L'],
+      [15, 19, 'palm_R'],
+    ];
+    for (const [px, pz, label] of coastalProps) {
+      assert.ok(
+        Math.hypot(npc.startX - px, npc.startZ - pz) >= 2.0,
+        `NPC ${npc.id} spawns too close to ${label}`,
+      );
+    }
+  }
+});
+
+test('tsunami compass aligns straight ahead toward hilltop safe zone at camYaw=0 and populates objectives', () => {
+  const obj = buildTsunamiObjectives({
+    phase: 'receding',
+    taskSaved: 2,
+    taskTotal: 6,
+    elevationM: 5.5,
+    safeElevationM: 20,
+    distToHillM: 90,
+  });
+  assert.equal(obj.length, 3);
+  assert.equal(obj[0].status, 'done');
+  assert.equal(obj[1].status, 'active');
+  assert.equal(obj[2].status, 'active');
+
+  const nav = buildTsunamiCompassMarkers({
+    playerX: 0,
+    playerZ: 14,
+    camYaw: 0,
+    pendingTaskNpcs: [
+      { id: 'n1', name: 'Pak Budi', x: 6, z: 30 },
+      { id: 'n2', name: 'Bu Sari', x: -6, z: 50 },
+    ],
+  });
+  assert.equal(nav.markers[0].id, 'ts_hill_safe');
+  assert.equal(nav.markers[0].isPrimary, true);
+  assert.ok(Math.abs(nav.markers[0].relativeAngleDeg) <= 3);
+  assert.equal(nav.markers[1].id, 'n1');
+});
+
+test('tsunami post-quake obstacles, breaker, and medkits sit clear of houses and cover jump/crouch/danger', () => {
+  const colliders = getTsunamiHouseColliders();
+  assert.ok(TSUNAMI_OBSTACLES.length >= 8);
+  assert.ok(TSUNAMI_OBSTACLES.some((o) => o.kind === 'jump'));
+  assert.ok(TSUNAMI_OBSTACLES.some((o) => o.kind === 'crouch'));
+  assert.ok(TSUNAMI_OBSTACLES.some((o) => o.kind === 'danger'));
+
+  for (const obs of TSUNAMI_OBSTACLES) {
+    const resolved = resolveTsunamiCollision(obs.x, obs.z, 0.4, colliders);
+    assert.ok(
+      Math.hypot(resolved.x - obs.x, resolved.z - obs.z) < 0.1,
+      `obstacle ${obs.id} overlaps a house collider`,
+    );
+    assert.ok(obs.z > TSUNAMI_WORLD.playerStart.z + 10, `obstacle ${obs.id} too close to player start`);
+    assert.ok(obs.z < TSUNAMI_WORLD.hillTopStartZ, `obstacle ${obs.id} should be below hilltop safe zone`);
+  }
+
+  for (const mk of TSUNAMI_MEDKITS) {
+    const resolved = resolveTsunamiCollision(mk.x, mk.z, 0.5, colliders);
+    assert.ok(
+      Math.hypot(resolved.x - mk.x, resolved.z - mk.z) < 0.1,
+      `medkit ${mk.id} overlaps a house collider`,
+    );
+  }
+  const brkRes = resolveTsunamiCollision(TSUNAMI_COASTAL_BREAKER.x, TSUNAMI_COASTAL_BREAKER.z, 0.5, colliders);
+  assert.ok(
+    Math.hypot(brkRes.x - TSUNAMI_COASTAL_BREAKER.x, brkRes.z - TSUNAMI_COASTAL_BREAKER.z) < 0.1,
+    'coastal breaker overlaps a house collider',
+  );
+});
