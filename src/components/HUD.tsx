@@ -2055,6 +2055,30 @@ export default function HUD({
                               : '1P'}
                       </span>
                     </button>
+                    {isTsunamiMode && (
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        data-testid="tsunami-pov-toggle"
+                        onClick={(e) => {
+                          e.currentTarget.blur();
+                          onToggleCameraMode();
+                        }}
+                        aria-label={
+                          cameraMode === 'third'
+                            ? 'Ubah ke kamera First-Person'
+                            : 'Ubah ke kamera Third-Person'
+                        }
+                        className="k3-btn k3-btn-slate h-6 px-1.5 flex items-center gap-0.5 rounded-md text-[10px] font-bold font-mono-num whitespace-nowrap cursor-pointer"
+                      >
+                        {cameraMode === 'first' ? (
+                          <Eye className="w-3 h-3 text-[#73eba9]" />
+                        ) : (
+                          <User className="w-3 h-3 text-[#F5A623]" />
+                        )}
+                        <span>{cameraMode === 'first' ? '1P' : '3P'}</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       tabIndex={-1}
@@ -2485,6 +2509,38 @@ export default function HUD({
                             : '1P'}
                     </span>
                   </button>
+                  {isTsunamiMode && (
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      data-testid="tsunami-pov-toggle"
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        onToggleCameraMode();
+                      }}
+                      aria-label={
+                        cameraMode === 'third'
+                          ? 'Ubah ke kamera First-Person (V)'
+                          : 'Ubah ke kamera Third-Person (V)'
+                      }
+                      className="k3-btn k3-btn-blue h-9 px-2.5 flex items-center gap-1 rounded-lg text-xs font-bold font-mono-num whitespace-nowrap cursor-pointer"
+                    >
+                      {cameraMode === 'first' ? (
+                        <Eye className="w-3.5 h-3.5 text-[#73eba9]" />
+                      ) : (
+                        <User className="w-3.5 h-3.5 text-[#F5A623]" />
+                      )}
+                      <span>
+                        {isTouchDevice
+                          ? cameraMode === 'first'
+                            ? '1P'
+                            : '3P'
+                          : cameraMode === 'first'
+                            ? '1P [V]'
+                            : '3P [V]'}
+                      </span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     tabIndex={-1}

@@ -13,11 +13,13 @@ import {
   buildTsunamiCompassMarkers,
   buildTsunamiObjectives,
   computeTsunamiScore,
+  computeTsunamiPathWaypoints,
   evaluateTsunamiState,
   getEvacRoadCenterX,
   getTsunamiHouseColliders,
   getTsunamiTerrainHeight,
   getTsunamiWaterSurfaceY,
+  getTsunamiZoneLesson,
   resolveTsunamiCollision,
 } from './tsunamiEngine';
 
@@ -260,3 +262,38 @@ test('tsunami post-quake obstacles, breaker, and medkits sit clear of houses and
     'coastal breaker overlaps a house collider',
   );
 });
+
+test('getTsunamiZoneLesson provides non-empty educational content with target safe elevation', () => {
+  const keys = ['pantai_rawan', 'jalan_evakuasi', 'lereng_menanjak', 'bukit_aman'] as const;
+  for (const key of keys) {
+    const lesson = getTsunamiZoneLesson(key, 20);
+    assert.ok(lesson.title.length >= 5, `empty title for ${key}`);
+    assert.ok(lesson.body.length >= 20, `empty body for ${key}`);
+    assert.ok(['info', 'warning', 'safe'].includes(lesson.tone));
+  }
+  assert.ok(getTsunamiZoneLesson('lereng_menanjak', 20).body.includes('20'));
+});
+
+test('computeTsunamiPathWaypoints generates clean waypoints winding along evacuation road to Bukit Aman', () => {
+  // 1. Nearby target: returns direct point
+  const direct = computeTsunamiPathWaypoints(0, 5, 0, 5.5);
+  assert.equal(direct.length, 1);
+  assert.equal(direct[0].z, 5.5);
+
+  // 2. Off-road to Bukit Aman (z: 156): blends onto road and follows winding path uphill
+  const evacWaypoints = computeTsunamiPathWaypoints(10, 20, 0, 156);
+  assert.ok(evacWaypoints.length >= 8, `expected >= 8 waypoints, got ${evacWaypoints.length}`);
+  // First waypoint brings player closer to road centerline
+  assert.ok(Math.abs(evacWaypoints[0].x - getEvacRoadCenterX(evacWaypoints[0].z)) < 0.1);
+  // Last waypoint reaches Bukit Aman safe center
+  const last = evacWaypoints[evacWaypoints.length - 1];
+  assert.equal(last.x, 0);
+  assert.equal(last.z, 156);
+  // Intermediate points follow getEvacRoadCenterX
+  for (let i = 1; i < evacWaypoints.length - 1; i++) {
+    const wp = evacWaypoints[i];
+    const expectedX = getEvacRoadCenterX(wp.z);
+    assert.ok(Math.abs(wp.x - expectedX) < 0.1, `waypoint ${i} off road center`);
+  }
+});
+

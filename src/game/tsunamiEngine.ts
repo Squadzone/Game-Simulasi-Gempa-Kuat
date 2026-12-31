@@ -905,6 +905,13 @@ export interface TsunamiRunResult {
   quizCorrect: number;
   quizTotal: number;
   healthLeft: number;
+  minFocus?: number;
+  finalFocus?: number;
+  breakerCut?: boolean;
+  medkitsUsed?: number;
+  protectedDuringQuake?: boolean;
+  distanceTraveled?: number;
+  splitTimes?: Array<{ distanceM: number; elapsedSec: number }>;
 }
 
 export function computeTsunamiScore(params: {
@@ -917,24 +924,25 @@ export function computeTsunamiScore(params: {
   elapsedSimSec: number;
 }): { score: number; safetyRank: 'S' | 'A' | 'B' | 'C' } {
   const preset = getTsunamiPreset(params.magnitude);
-  const npcPts = params.taskNpcsSaved * 110;
-  const quizPts = params.quizCorrect * 90;
-  const hpPts = Math.round(Math.max(0, Math.min(100, params.healthLeft)) * 2);
+  let score = 0;
+  if (params.completed) score += 34;
+  score += Math.round((Math.max(0, Math.min(100, params.healthLeft)) / 100) * 18);
+  score += Math.round((Math.max(0, Math.min(6, params.taskNpcsSaved)) / 6) * 20);
+  if (params.quizTotal > 0) {
+    score += Math.round((params.quizCorrect / params.quizTotal) * 12);
+  } else if (params.completed) {
+    score += 12;
+  }
   const speedRatio = Math.max(0, 1 - params.elapsedSimSec / Math.max(1, preset.waveArrivalSec * 1.15));
-  const speedPts = params.completed ? Math.round(speedRatio * 180) : 0;
-  const completePts = params.completed ? 240 : 0;
+  if (params.completed) {
+    score += Math.round(speedRatio * 16);
+  }
 
-  const score = Math.max(0, completePts + npcPts + quizPts + hpPts + speedPts);
+  const safetyScore = Math.max(0, Math.min(100, score));
   const safetyRank: 'S' | 'A' | 'B' | 'C' =
-    params.completed && score >= 1150
-      ? 'S'
-      : params.completed && score >= 880
-        ? 'A'
-        : params.completed && score >= 620
-          ? 'B'
-          : 'C';
+    safetyScore >= 90 ? 'S' : safetyScore >= 75 ? 'A' : safetyScore >= 58 ? 'B' : 'C';
 
-  return { score, safetyRank };
+  return { score: safetyScore, safetyRank };
 }
 
 export function buildTsunamiObjectives(params: {
@@ -1016,3 +1024,76 @@ export function buildTsunamiCompassMarkers(params: {
     markers: [hillMarker, ...npcMarkers],
   };
 }
+
+export type TsunamiZoneLessonKey = 'pantai_rawan' | 'jalan_evakuasi' | 'lereng_menanjak' | 'bukit_aman';
+
+export function getTsunamiZoneLesson(
+  key: TsunamiZoneLessonKey,
+  safeElevationM = 20,
+): { title: string; body: string; tone: 'info' | 'warning' | 'safe' } {
+  switch (key) {
+    case 'pantai_rawan':
+      return {
+        title: 'Zona Pesisir Rawan',
+        body: 'Bila gempa kuat terasa lama atau air laut surut drastis, segera jauhi garis pantai tanpa menunggu sirine resmi.',
+        tone: 'warning',
+      };
+    case 'jalan_evakuasi':
+      return {
+        title: 'Jalur Evakuasi Pesisir',
+        body: 'Ikuti rambu hijau menuju dataran tinggi dengan berjalan kaki; hindari kendaraan yang berpotensi macet.',
+        tone: 'info',
+      };
+    case 'lereng_menanjak':
+      return {
+        title: 'Lereng Menuju Zona Aman',
+        body: `Terus mendaki hingga melampaui ketinggian aman sekitar ${safeElevationM} meter dan waspadai kabel listrik atau puing.`,
+        tone: 'info',
+      };
+    case 'bukit_aman':
+      return {
+        title: 'Zona Aman Perbukitan',
+        body: 'Tetap berada di atas bukit sampai ada pengumuman resmi karena tsunami dapat datang dalam beberapa gelombang.',
+        tone: 'safe',
+      };
+  }
+}
+
+export function computeTsunamiPathWaypoints(
+  startX: number,
+  startZ: number,
+  targetX: number,
+  targetZ: number,
+): Array<{ x: number; z: number }> {
+  const dist = Math.hypot(targetX - startX, targetZ - startZ);
+  if (dist < 1.0) {
+    return [{ x: targetX, z: targetZ }];
+  }
+
+  // Jika tujuan berada di atas lereng bukit evakuasi (z menuju perbukitan)
+  const isEvacRoute = targetZ > startZ + 6;
+  if (!isEvacRoute) {
+    return [{ x: targetX, z: targetZ }];
+  }
+
+  const waypoints: Array<{ x: number; z: number }> = [];
+  const startRoadX = getEvacRoadCenterX(startZ);
+  const isOffRoad = Math.abs(startX - startRoadX) > 3.0;
+
+  let currentZ = startZ;
+  if (isOffRoad) {
+    const entryZ = Math.min(targetZ - 2, startZ + 6);
+    waypoints.push({ x: getEvacRoadCenterX(entryZ), z: entryZ });
+    currentZ = entryZ;
+  }
+
+  // Langkah sepanjang jalan evakuasi setiap 12 meter
+  const step = 12;
+  for (let z = currentZ + step; z < targetZ - 4; z += step) {
+    waypoints.push({ x: getEvacRoadCenterX(z), z });
+  }
+
+  waypoints.push({ x: targetX, z: targetZ });
+  return waypoints;
+}
+

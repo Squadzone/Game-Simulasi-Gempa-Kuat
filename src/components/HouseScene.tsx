@@ -18,27 +18,34 @@ import {
   buildHouseCompassMarkers,
   buildHouseObjectives,
   computeHouseScore,
+  computeHousePathWaypoints,
   evaluateEmergencyBag,
   evaluateHousePhaseState,
   getEmergencyBagItem,
   getHouseRoomAt,
+  getHouseZoneLesson,
   isInsideHouseShelter,
   resolveHouseCollision,
   saveEmergencyBagSelection,
   type HouseFamilyNpcDef,
   type HouseLightingMode,
   type HousePhase,
+  type HouseZoneLessonKey,
 } from '../game/houseEngine';
 import { HOUSE_WORLD_PROP_TOTAL, buildHouseWorld } from '../game/houseWorldBuilder';
 import { buildPlayerCharacter, type CharacterRig } from '../game/playerCharacter';
 import type { OfficeMaterials } from '../game/sceneBuilders';
 import {
+  computeFloorChevronAngle,
   sampleSeismicNoise,
   type FloorQuizQuestion,
   type GameMode,
   type MinimapNpcPin,
   type QuakePhase,
+  type SplitTimePoint,
+  type ZoneLessonToast,
 } from '../game/earthquakeEngine';
+import { recordSplitPoint } from '../game/progression';
 import { ROCKETBOX_PLAYER_URL } from '../game/rocketboxLoader';
 import { createProceduralPBR, disposePBRSet } from '../utils/polyHavenLoader';
 import { RadioAlertSystem, type RadioSubtitle } from '../utils/radioAlert';
@@ -70,6 +77,13 @@ export interface HouseRunResult {
   safetyScore: number;
   safetyRank: 'S' | 'A' | 'B' | 'C';
   safetyGrade: string;
+  minFocus?: number;
+  finalFocus?: number;
+  aftershockProtected?: boolean;
+  stoveFireOut?: boolean;
+  medkitsUsed?: number;
+  distanceTraveled?: number;
+  splitTimes?: Array<{ distanceM: number; elapsedSec: number }>;
 }
 
 interface HouseSceneProps {
@@ -78,6 +92,7 @@ interface HouseSceneProps {
   isPlaying: boolean;
   muted: boolean;
   cameraMode: 'third' | 'first';
+  colorblindMode?: boolean;
   targetMagnitude: number;
   lightingMode: HouseLightingMode;
   bagItemIds: readonly string[];
@@ -152,6 +167,7 @@ export default function HouseScene({
   isPlaying,
   muted,
   cameraMode,
+  colorblindMode = false,
   targetMagnitude,
   lightingMode,
   bagItemIds,
@@ -177,6 +193,8 @@ export default function HouseScene({
   mutedRef.current = muted;
   const cameraModeRef = useRef(cameraMode);
   cameraModeRef.current = cameraMode;
+  const colorblindModeRef = useRef(colorblindMode);
+  colorblindModeRef.current = colorblindMode;
   const targetMagnitudeRef = useRef(targetMagnitude);
   targetMagnitudeRef.current = targetMagnitude;
   const lightingModeRef = useRef(lightingMode);
@@ -481,6 +499,106 @@ export default function HouseScene({
 
     emitLoad();
 
+    // Reusable diegetic 3D ground ring directly under the active objective target
+    const objBeaconGeo = new THREE.RingGeometry(0.36, 0.48, 28);
+    const objBeaconMat = new THREE.MeshBasicMaterial({
+      color: 0xf5a623,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+    });
+    const objBeaconMesh = new THREE.Mesh(objBeaconGeo, objBeaconMat);
+    objBeaconMesh.rotation.x = -Math.PI / 2;
+    objBeaconMesh.visible = false;
+    scene.add(objBeaconMesh);
+
+    // Luminous 3D Floor Direction Chevrons + Additive Halo + Connecting Floor Ribbon Trail
+    const CHEVRON_COUNT = 12;
+    const chevronShape = new THREE.Shape();
+    chevronShape.moveTo(0, 0.25);
+    chevronShape.lineTo(0.25, -0.14);
+    chevronShape.lineTo(0.11, -0.14);
+    chevronShape.lineTo(0, 0.05);
+    chevronShape.lineTo(-0.11, -0.14);
+    chevronShape.lineTo(-0.25, -0.14);
+    chevronShape.closePath();
+    const chevronGeo = new THREE.ShapeGeometry(chevronShape);
+    chevronGeo.rotateX(Math.PI / 2);
+
+    const chevronHaloShape = new THREE.Shape();
+    chevronHaloShape.moveTo(0, 0.38);
+    chevronHaloShape.lineTo(0.38, -0.22);
+    chevronHaloShape.lineTo(0.14, -0.22);
+    chevronHaloShape.lineTo(0, 0.01);
+    chevronHaloShape.lineTo(-0.14, -0.22);
+    chevronHaloShape.lineTo(-0.38, -0.22);
+    chevronHaloShape.closePath();
+    const chevronHaloGeo = new THREE.ShapeGeometry(chevronHaloShape);
+    chevronHaloGeo.rotateX(Math.PI / 2);
+
+    const chevronMeshes: Array<{
+      mesh: THREE.Mesh;
+      mat: THREE.MeshBasicMaterial;
+      halo: THREE.Mesh;
+      haloMat: THREE.MeshBasicMaterial;
+    }> = [];
+    for (let i = 0; i < CHEVRON_COUNT; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xf5a623,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      });
+      const mesh = new THREE.Mesh(chevronGeo, mat);
+      mesh.visible = false;
+      scene.add(mesh);
+
+      const haloMat = new THREE.MeshBasicMaterial({
+        color: 0xf5a623,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      });
+      const halo = new THREE.Mesh(chevronHaloGeo, haloMat);
+      halo.visible = false;
+      scene.add(halo);
+
+      chevronMeshes.push({ mesh, mat, halo, haloMat });
+    }
+
+    const trailRibbonGeo = new THREE.PlaneGeometry(0.14, 1);
+    trailRibbonGeo.rotateX(-Math.PI / 2);
+    const trailRibbons: Array<{ mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial }> = [];
+    for (let i = 0; i < CHEVRON_COUNT + 1; i++) {
+      const rMat = new THREE.MeshBasicMaterial({
+        color: 0x00ff88,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      });
+      const rMesh = new THREE.Mesh(trailRibbonGeo, rMat);
+      rMesh.visible = false;
+      scene.add(rMesh);
+      trailRibbons.push({ mesh: rMesh, mat: rMat });
+    }
+
+
     // Runtime simulation state
     let px: number = HOUSE_WORLD.playerSpawn.x;
     let pz: number = HOUSE_WORLD.playerSpawn.z;
@@ -511,6 +629,23 @@ export default function HouseScene({
     let electricFlash = 0;
     let damageFlash = 0;
     let smokeLevel = 0;
+    let minFocus = 100;
+    let aftershockProtected = false;
+    let distanceTraveled = 0;
+    let splitTimes: SplitTimePoint[] = [];
+    let zoneLesson: ZoneLessonToast | null = null;
+    let zoneLessonTimer = 0;
+    const seenZoneLessons = new Set<HouseZoneLessonKey>();
+    const triggerZoneLesson = (key: HouseZoneLessonKey) => {
+      if (seenZoneLessons.has(key)) return;
+      seenZoneLessons.add(key);
+      const lesson = getHouseZoneLesson(key);
+      zoneLesson = {
+        title: lesson.title,
+        lesson: lesson.body,
+      };
+      zoneLessonTimer = 5.4;
+    };
     let stumbling = false;
     let obstacleHitCooldown = 0;
     let jumpY = 0;
@@ -925,6 +1060,8 @@ export default function HouseScene({
           // Forward is (-sinY, -cosY), right is (cosY, -sinY)
           const wx = moveX * cosY + moveZ * sinY;
           const wz = -moveX * sinY + moveZ * cosY;
+          const prevPx = px;
+          const prevPz = pz;
           const next = resolveHouseCollision(
             px + wx * speed * rawDt,
             pz + wz * speed * rawDt,
@@ -933,6 +1070,18 @@ export default function HouseScene({
           );
           px = next.x;
           pz = next.z;
+          const stepDist = Math.hypot(px - prevPx, pz - prevPz);
+          if (stepDist > 0.001 && stepDist < 3) {
+            const nextDist = distanceTraveled + stepDist;
+            splitTimes = recordSplitPoint(
+              splitTimes,
+              distanceTraveled,
+              nextDist,
+              Math.max(0, elapsedSec - (prepDone ? quakeStartSec : 0)),
+              10,
+            );
+            distanceTraveled = nextDist;
+          }
           const targetYaw = Math.atan2(-wx, -wz);
           let diff = targetYaw - pYaw;
           while (diff > Math.PI) diff -= Math.PI * 2;
@@ -1099,14 +1248,39 @@ export default function HouseScene({
         const inShelter = Boolean(shelterSpot) && effectiveCrouching;
         const isHoldingOn = inShelter && holdKeyPressed;
         const isProtectingHead = holdKeyPressed && !inShelter && pz < 8.0;
+        if (zoneLessonTimer > 0) {
+          zoneLessonTimer = Math.max(0, zoneLessonTimer - rawDt);
+          if (zoneLessonTimer <= 0) zoneLesson = null;
+        }
+        if (shelterSpot) {
+          triggerZoneLesson('ruang_makan_shelter');
+        }
+        if (!isPrepPhase && Math.hypot(px - HOUSE_TASKS[0].x, pz - HOUSE_TASKS[0].z) <= 2.6) {
+          triggerZoneLesson('dapur_lpg');
+        }
+        if (!isPrepPhase && Math.hypot(px - HOUSE_TASKS[1].x, pz - HOUSE_TASKS[1].z) <= 2.6) {
+          triggerZoneLesson('panel_mcb');
+        }
+        if (pz >= 8.0) {
+          triggerZoneLesson('halaman_aman');
+        }
+
         if (phState.phase === 'shaking' || phState.phase === 'aftershock') {
           if (isHoldingOn) {
             shelterHoldSec += rawDt;
             if (shelterHoldSec >= 1.2) {
               dropCoverHeld = true;
+              if (phState.phase === 'aftershock') aftershockProtected = true;
             }
-            focus = Math.min(100, focus + rawDt * 8);
+            focus = Math.min(100, focus + rawDt * 9);
           } else if (pz < 5.6) {
+            if (phState.phase === 'aftershock' && (inShelter || isProtectingHead)) {
+              aftershockProtected = true;
+            }
+            // Focus drains under intense shaking when exposed indoors
+            const drainScale = activeMag >= 9.0 ? 8.5 : activeMag >= 8.0 ? 6.5 : 4.5;
+            const drainRate = isProtectingHead ? drainScale * 0.45 : drainScale;
+            focus = Math.max(8, focus - rawDt * drainRate);
             // Exposure damage scales with chosen magnitude, halved while shielding head
             const rawMagDmg = activeMag >= 9.0 ? 9 : activeMag >= 8.0 ? 7 : activeMag >= 7.0 ? 6 : 4;
             const magDmg = isProtectingHead ? Math.max(2, Math.round(rawMagDmg * 0.5)) : rawMagDmg;
@@ -1115,8 +1289,15 @@ export default function HouseScene({
               aftershockDamageAccum = 0;
               health = Math.max(25, health - magDmg);
             }
+          } else {
+            focus = Math.min(100, focus + rawDt * 12);
           }
+        } else {
+          // Recover focus calmly outside shaking (slower when thick indoor smoke lingers)
+          const smokePenalty = smokeLevel * 5;
+          focus = Math.min(100, Math.max(8, focus + rawDt * (9 - smokePenalty)));
         }
+        if (focus < minFocus) minFocus = focus;
 
         // Post-prep mitigation tasks (LPG, MCB, Grab packed Tas Siaga)
         const holdingInteract = rawInteractDown;
@@ -1525,9 +1706,32 @@ export default function HouseScene({
             familyTotal: familyNpcs.length,
             quizCorrect: quizStatsRef.current.correct,
             quizTotal: quizStatsRef.current.total,
+            minFocus: Math.round(minFocus),
+            finalFocus: Math.round(focus),
+            aftershockProtected,
+            stoveFireOut,
+            medkitsUsed: usedMedkitIds.size,
+            distanceTraveled: Math.round(distanceTraveled),
+            splitTimes,
             ...scored,
           });
         }
+
+        // Colorblind-safe NPC marker tint sync
+        const pendingHex = colorblindModeRef.current ? 0xe69f00 : 0xf59e0b;
+        const joinedHex = colorblindModeRef.current ? 0x56b4e9 : 0x22c55e;
+        if (markerMatPending.color.getHex() !== pendingHex) {
+          markerMatPending.color.setHex(pendingHex);
+          markerMatPending.emissive.setHex(pendingHex);
+        }
+        if (markerMatJoined.color.getHex() !== joinedHex) {
+          markerMatJoined.color.setHex(joinedHex);
+          markerMatJoined.emissive.setHex(joinedHex);
+        }
+
+        const focusBlur = focus < 40 ? THREE.MathUtils.clamp((40 - focus) / 40, 0, 1) : 0;
+        const panicRoll = focusBlur > 0.02 ? Math.sin(visualTimeSec * 2.8) * 0.018 * focusBlur : 0;
+        const panicPitch = focusBlur > 0.02 ? Math.cos(visualTimeSec * 2.1) * 0.01 * focusBlur : 0;
 
         // Camera update (third-person elevated cutaway or first-person indoor)
         const quakeShake = phState.quakeIntensity * 0.14;
@@ -1536,7 +1740,9 @@ export default function HouseScene({
 
         camZoom = THREE.MathUtils.damp(camZoom, targetCamZoom, 10, rawDt);
         const targetFov = THREE.MathUtils.clamp(
-          (cameraModeRef.current === 'first' ? 70 : isMobile ? 64 : 58) + (camZoom - 1.0) * 16,
+          (cameraModeRef.current === 'first' ? 70 : isMobile ? 64 : 58) +
+            (camZoom - 1.0) * 16 -
+            focusBlur * 4,
           46,
           88,
         );
@@ -1549,7 +1755,7 @@ export default function HouseScene({
           camera.position.set(px + shX, (isCrouching ? 0.72 : 1.54) + shY, pz);
           camera.lookAt(
             px - Math.sin(camYaw) * 4,
-            (isCrouching ? 0.65 : 1.4) - Math.sin(camPitch - 0.3) * 2.2,
+            (isCrouching ? 0.65 : 1.4) - Math.sin(camPitch - 0.3) * 2.2 + panicPitch * 2.5,
             pz - Math.cos(camYaw) * 4,
           );
           playerRig.setVisible(false);
@@ -1563,13 +1769,17 @@ export default function HouseScene({
           camera.position.set(cx + shX, cy + shY, cz);
           camera.lookAt(px, 1.0, pz);
         }
+        if (panicRoll !== 0) {
+          camera.rotation.z += panicRoll;
+        }
 
         // Direct DOM micro-updates (use scaleX to match HUD transform bar)
         if (healthBarRef.current) {
           healthBarRef.current.style.transform = `scaleX(${Math.max(0, Math.min(1, health / 100))})`;
         }
         if (damageVignetteRef.current) {
-          damageVignetteRef.current.style.opacity = `${phState.quakeIntensity * 0.25}`;
+          const lowHpVig = health < 35 ? (35 - health) / 50 : 0;
+          damageVignetteRef.current.style.opacity = `${Math.min(0.65, Math.max(phState.quakeIntensity * 0.25, lowHpVig, damageFlash * 0.45))}`;
         }
 
         // Emit HUD snapshot ~10Hz
@@ -1697,6 +1907,107 @@ export default function HouseScene({
             relativeAngleDeg: markers[0]?.relativeAngleDeg ?? 0,
           };
 
+          const showBeacon = mode === 'playing' && phState.phase !== 'resolved' && !quizUi.activeQuiz;
+          objBeaconMesh.visible = showBeacon;
+          if (showBeacon) {
+            const pulseScale = 1 + Math.sin(visualTimeSec * 4.2) * 0.12;
+            objBeaconMesh.position.set(wpX, 0.034, wpZ);
+            objBeaconMesh.scale.setScalar(pulseScale);
+            objBeaconMat.color.setHex(
+              wpKind === 'exit' ? 0x00a859 : wpKind === 'npc' ? 0x38bdf8 : 0xf5a623,
+            );
+            objBeaconMat.opacity = 0.56 + Math.sin(visualTimeSec * 4.2) * 0.22;
+          }
+
+          if (mode === 'playing' && phState.phase !== 'resolved' && !quizUi.activeQuiz) {
+            const waypoints = computeHousePathWaypoints(px, pz, wpX, wpZ);
+            const pulseSpeed = 5.2;
+            const targetHex =
+              wpKind === 'exit'
+                ? 0x00ff88
+                : wpKind === 'npc'
+                  ? 0x38bdf8
+                  : 0xf5a623;
+            const chevY = 0.04;
+            const ribbonY = 0.032;
+            let placed = 0;
+            let prevX = px;
+            let prevZ = pz;
+            const stepMeters = 1.1;
+            const trailPoints: Array<{ x: number; z: number }> = [{ x: px, z: pz }];
+
+            for (const wp of waypoints) {
+              const segDx = wp.x - prevX;
+              const segDz = wp.z - prevZ;
+              const segLen = Math.hypot(segDx, segDz);
+              if (segLen > 0.85) {
+                const dirAngle = computeFloorChevronAngle(segDx, segDz);
+                const startD = placed === 0 ? 0.95 : 0.35;
+                for (let d = startD; d < segLen - 0.45 && placed < CHEVRON_COUNT; d += stepMeters) {
+                  const t = d / segLen;
+                  const cx = prevX + segDx * t;
+                  const cz = prevZ + segDz * t;
+                  const slot = chevronMeshes[placed];
+                  const wave = 0.5 + 0.5 * Math.sin(visualTimeSec * pulseSpeed - placed * 0.72);
+                  const coreOpacity = Math.min(1, 0.36 + wave * 0.58);
+                  const haloOpacity = Math.min(0.88, 0.18 + wave * 0.34);
+                  const haloScale = 1 + wave * 0.12;
+
+                  slot.mesh.visible = true;
+                  slot.mesh.position.set(cx, chevY, cz);
+                  slot.mesh.rotation.y = dirAngle;
+                  slot.mat.color.setHex(targetHex);
+                  slot.mat.opacity = coreOpacity;
+
+                  slot.halo.visible = true;
+                  slot.halo.position.set(cx, chevY - 0.004, cz);
+                  slot.halo.rotation.y = dirAngle;
+                  slot.halo.scale.setScalar(haloScale);
+                  slot.haloMat.color.setHex(targetHex);
+                  slot.haloMat.opacity = haloOpacity;
+
+                  trailPoints.push({ x: cx, z: cz });
+                  placed += 1;
+                }
+              }
+              prevX = wp.x;
+              prevZ = wp.z;
+              if (placed >= CHEVRON_COUNT) break;
+            }
+            for (let i = placed; i < CHEVRON_COUNT; i++) {
+              chevronMeshes[i].mesh.visible = false;
+              chevronMeshes[i].halo.visible = false;
+            }
+
+            let ribbonIdx = 0;
+            for (let i = 0; i < trailPoints.length - 1 && ribbonIdx < trailRibbons.length; i++) {
+              const a = trailPoints[i];
+              const b = trailPoints[i + 1];
+              const rdx = b.x - a.x;
+              const rdz = b.z - a.z;
+              const rLen = Math.hypot(rdx, rdz);
+              if (rLen < 0.2 || rLen > 4.5) continue;
+              const r = trailRibbons[ribbonIdx];
+              const rWave = 0.5 + 0.5 * Math.sin(visualTimeSec * pulseSpeed - i * 0.72);
+              r.mesh.visible = true;
+              r.mesh.position.set((a.x + b.x) * 0.5, ribbonY, (a.z + b.z) * 0.5);
+              r.mesh.rotation.y = Math.atan2(rdx, rdz);
+              r.mesh.scale.set(1, 1, rLen);
+              r.mat.color.setHex(targetHex);
+              r.mat.opacity = Math.min(0.62, 0.14 + rWave * 0.2);
+              ribbonIdx += 1;
+            }
+            for (let i = ribbonIdx; i < trailRibbons.length; i++) {
+              trailRibbons[i].mesh.visible = false;
+            }
+          } else {
+            for (const c of chevronMeshes) {
+              c.mesh.visible = false;
+              c.halo.visible = false;
+            }
+            for (const r of trailRibbons) r.mesh.visible = false;
+          }
+
           const minimapNpcs: MinimapNpcPin[] = familyNpcs.map((n) => ({
             x: n.x,
             z: n.z,
@@ -1780,7 +2091,7 @@ export default function HouseScene({
             intensity: phState.quakeIntensity,
             health: Math.round(health),
             focus: Math.round(focus),
-            focusBlur: 0,
+            focusBlur,
             elapsed: elapsedSec,
             progress: isPrepPhase
               ? packedIds.length / EMERGENCY_BAG_MAX_SLOTS
@@ -1825,7 +2136,7 @@ export default function HouseScene({
               tasksCompleted: [true, true, true],
               warningTriggered: false,
             },
-            zoneLesson: null,
+            zoneLesson,
             challengeMode: 'house',
             activeRoomLabel: room.label,
             timeRemaining: isPrepPhase ? Math.ceil(phState.prepTimeRemaining ?? 0) : null,
@@ -1976,6 +2287,22 @@ export default function HouseScene({
       markerGeo.dispose();
       markerMatPending.dispose();
       markerMatJoined.dispose();
+      objBeaconGeo.dispose();
+      objBeaconMat.dispose();
+      scene.remove(objBeaconMesh);
+      chevronGeo.dispose();
+      chevronHaloGeo.dispose();
+      trailRibbonGeo.dispose();
+      for (const c of chevronMeshes) {
+        scene.remove(c.mesh);
+        scene.remove(c.halo);
+        c.mat.dispose();
+        c.haloMat.dispose();
+      }
+      for (const r of trailRibbons) {
+        scene.remove(r.mesh);
+        r.mat.dispose();
+      }
       disposePBRSet(fabMaps);
       disposePBRSet(metMaps);
       envTarget?.dispose();

@@ -833,8 +833,8 @@ export default function App() {
         damageTaken: Math.max(0, 100 - res.healthLeft),
         hitsTaken: Math.max(0, Math.round((100 - res.healthLeft) / 20)),
         finalHealth: res.healthLeft,
-        finalFocus: 100,
-        minFocus: 100,
+        finalFocus: res.finalFocus ?? 100,
+        minFocus: res.minFocus ?? res.finalFocus ?? 100,
         completed: res.completed,
         safetyScore: res.score,
         safetyRank: mappedRank,
@@ -846,20 +846,33 @@ export default function App() {
               : 'Perlu Latihan',
         npcsSaved: res.taskNpcsSaved,
         npcsTotal: res.taskNpcsTotal,
-        hazardsCleared: res.quizCorrect,
-        hazardsTotal: res.quizTotal,
+        hazardsCleared: res.quizCorrect + (res.breakerCut ? 1 : 0),
+        hazardsTotal: Math.max(1, res.quizTotal) + 1,
         workTasksCompleted: 0,
         reachedFloor: 'floor1',
         checklist: {
-          dropCoverHold: true,
-          stayedInsideDuringPeak: true,
-          protectedDuringAftershock: true,
+          dropCoverHold: Boolean(res.protectedDuringQuake),
+          stayedInsideDuringPeak: Boolean(res.protectedDuringQuake),
+          protectedDuringAftershock: res.completed,
           avoidedElevator: true,
-          neutralizedHazards: res.quizCorrect > 0,
+          neutralizedHazards: Boolean(res.breakerCut) || res.quizCorrect > 0,
           rescuedSurvivors: res.taskNpcsSaved >= res.taskNpcsTotal,
           reachedAssemblyPoint: res.completed,
         },
         decisionLog: [
+          {
+            id: 'tsunami_quake_response',
+            floor: 'floor1',
+            title: 'Respons Saat Gempa Pesisir',
+            choiceLabel: res.protectedDuringQuake
+              ? 'Berlindung / merunduk saat guncangan awal'
+              : 'Langsung bergerak tanpa merunduk saat gempa puncak',
+            isSafe: Boolean(res.protectedDuringQuake),
+            impactText: res.breakerCut
+              ? 'Panel listrik pantai diputus untuk mencegah bahaya kabel.'
+              : 'Panel listrik pantai belum diputus.',
+            lesson: 'Lindungi kepala saat gempa masih kuat, lalu segera menjauh dari pantai ketika guncangan mereda.',
+          },
           {
             id: 'tsunami_outcome',
             floor: 'floor1',
@@ -868,10 +881,28 @@ export default function App() {
               ? `Mencapai Titik Kumpul Bukit (${res.maxElevationM} m dpl)`
               : `Tertahan arus di elevasi ${res.maxElevationM} m dpl`,
             isSafe: res.completed,
-            impactText: `Warga didampingi: ${res.taskNpcsSaved}/${res.taskNpcsTotal} · Warga lain selamat: ${res.crowdNpcsSafe}/${res.crowdNpcsTotal}`,
+            impactText: `Warga didampingi: ${res.taskNpcsSaved}/${res.taskNpcsTotal} · Warga lain selamat: ${res.crowdNpcsSafe}/${res.crowdNpcsTotal} · P3K dipakai: ${res.medkitsUsed ?? 0}`,
             lesson: 'Segera menuju elevasi ≥ 20 m begitu gempa kuat berhenti atau air laut terlihat surut.',
           },
+          ...(res.quizTotal > 0
+            ? [
+                {
+                  id: 'tsunami_quiz',
+                  floor: 'floor1' as FloorId,
+                  title: 'Kuis Kesiapsiagaan Tsunami',
+                  choiceLabel: `${res.quizCorrect}/${res.quizTotal} jawaban benar`,
+                  isSafe: res.quizCorrect >= res.quizTotal,
+                  impactText:
+                    res.quizCorrect >= res.quizTotal
+                      ? 'Seluruh pos kuis pantai & bukit dijawab tepat.'
+                      : 'Beberapa langkah evakuasi tsunami masih perlu ditinjau.',
+                  lesson: 'Tsunami datang dalam rangkaian gelombang; tunggu pengumuman resmi sebelum kembali ke pesisir.',
+                },
+              ]
+            : []),
         ],
+        distanceTraveled: res.distanceTraveled,
+        splitTimes: res.splitTimes,
         challengeMode: 'tsunami',
         quizCorrect: res.quizCorrect,
         quizTotal: res.quizTotal,
@@ -892,7 +923,8 @@ export default function App() {
       const hazardsCleared =
         (res.gasClosed ? 1 : 0) +
         (res.mcbTripped ? 1 : 0) +
-        (res.bagPicked ? 1 : 0);
+        (res.bagPicked ? 1 : 0) +
+        (res.stoveFireOut ? 1 : 0);
       if (res.bagItemIds.length > 0) {
         setHouseBagIds(res.bagItemIds);
       }
@@ -904,8 +936,8 @@ export default function App() {
         damageTaken: Math.max(0, 100 - res.healthLeft),
         hitsTaken: Math.max(0, Math.round((100 - res.healthLeft) / 20)),
         finalHealth: res.healthLeft,
-        finalFocus: 100,
-        minFocus: 100,
+        finalFocus: res.finalFocus ?? 100,
+        minFocus: res.minFocus ?? res.finalFocus ?? 100,
         completed: res.completed,
         safetyScore: res.safetyScore,
         safetyRank: mappedRank,
@@ -913,13 +945,13 @@ export default function App() {
         npcsSaved: res.familySaved,
         npcsTotal: res.familyTotal,
         hazardsCleared,
-        hazardsTotal: 3,
-        workTasksCompleted: 0,
+        hazardsTotal: 4,
+        workTasksCompleted: res.bagEssentialCount,
         reachedFloor: 'floor1',
         checklist: {
           dropCoverHold: res.dropCoverHeld,
           stayedInsideDuringPeak: res.dropCoverHeld,
-          protectedDuringAftershock: res.completed,
+          protectedDuringAftershock: Boolean(res.aftershockProtected ?? res.completed),
           avoidedElevator: true,
           neutralizedHazards: res.gasClosed && res.mcbTripped,
           rescuedSurvivors: res.familySaved >= res.familyTotal,
@@ -927,10 +959,21 @@ export default function App() {
         },
         decisionLog: [
           {
+            id: 'house_shelter',
+            floor: 'floor1',
+            title: 'Perlindungan Saat Guncangan',
+            choiceLabel: res.dropCoverHeld
+              ? 'Berlindung di kolong meja kokoh & bertahan'
+              : 'Kurang berlindung di kolong meja saat guncangan',
+            isSafe: res.dropCoverHeld,
+            impactText: `Susulan: ${res.aftershockProtected ? 'Terlindungi' : 'Perlu waspada'} · P3K dipakai: ${res.medkitsUsed ?? 0}`,
+            lesson: 'Terapkan Merunduk, Berlindung, dan Bertahan di bawah meja kokoh hingga guncangan mereda.',
+          },
+          {
             id: 'house_mitigation',
             floor: 'floor1',
             title: 'Mitigasi Rumah Tangga',
-            choiceLabel: `LPG: ${res.gasClosed ? 'Ditutup' : 'Terbuka'} · MCB: ${res.mcbTripped ? 'Dimatikan' : 'Menyala'}`,
+            choiceLabel: `LPG: ${res.gasClosed ? 'Ditutup' : 'Terbuka'} · MCB: ${res.mcbTripped ? 'Dimatikan' : 'Menyala'} · Api: ${res.stoveFireOut ? 'Padam' : 'Aktif'}`,
             isSafe: res.gasClosed && res.mcbTripped,
             impactText: `Tas Siaga: ${res.bagPicked ? `${res.bagEssentialCount}/6 esensial (${res.bagReadinessScore}%)` : 'Belum diambil'}`,
             lesson: 'Tutup regulator LPG dan matikan MCB setelah guncangan utama sebelum keluar rumah untuk mencegah kebakaran.',
@@ -947,6 +990,8 @@ export default function App() {
             lesson: 'Dampingi anggota keluarga rentan (kakek, nenek, anak) melalui jalur bebas kaca pecah menuju halaman terbuka.',
           },
         ],
+        distanceTraveled: res.distanceTraveled,
+        splitTimes: res.splitTimes,
         challengeMode: 'house',
         quizCorrect: res.quizCorrect,
         quizTotal: res.quizTotal,
@@ -997,6 +1042,7 @@ export default function App() {
           magnitude={getTsunamiPreset(targetMagnitude).magnitude}
           isPlaying={!splashVisible && mode === 'playing'}
           muted={muted}
+          cameraMode={cameraMode}
           colorblindMode={colorblindMode}
           touchInputRef={touchInputRef}
           seismographValueRef={seismographValueRef}
@@ -1007,6 +1053,7 @@ export default function App() {
           onSubtitle={setSubtitle}
           onTogglePause={handleTogglePause}
           onToggleMute={handleToggleMute}
+          onToggleCameraMode={handleToggleCameraMode}
           onLoadProgress={handleAssetLoadProgress}
           onFinishRun={handleTsunamiFinish}
         />
@@ -1018,6 +1065,7 @@ export default function App() {
           isPlaying={!splashVisible && mode === 'playing'}
           muted={muted}
           cameraMode={cameraMode}
+          colorblindMode={colorblindMode}
           targetMagnitude={targetMagnitude}
           lightingMode={houseLighting}
           bagItemIds={houseBagIds}

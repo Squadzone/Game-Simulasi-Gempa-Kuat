@@ -11,29 +11,35 @@ import {
   buildTsunamiCompassMarkers,
   buildTsunamiObjectives,
   computeTsunamiScore,
+  computeTsunamiPathWaypoints,
   evaluateTsunamiState,
   getEvacRoadCenterX,
   getTsunamiHouseColliders,
   getTsunamiPreset,
   getTsunamiTerrainHeight,
   getTsunamiWaterSurfaceY,
+  getTsunamiZoneLesson,
   resolveTsunamiCollision,
   type TsunamiMagnitude,
   type TsunamiNpcDef,
   type TsunamiPhase,
   type TsunamiRunResult,
+  type TsunamiZoneLessonKey,
 } from '../game/tsunamiEngine';
 import { buildTsunamiWorld } from '../game/tsunamiWorldBuilder';
 import { buildPlayerCharacter, type CharacterRig } from '../game/playerCharacter';
 import type { OfficeMaterials } from '../game/sceneBuilders';
 import {
+  computeFloorChevronAngle,
   sampleSeismicNoise,
   type FloorQuizQuestion,
   type GameMode,
   type MinimapNpcPin,
   type QuakePhase,
+  type SplitTimePoint,
+  type ZoneLessonToast,
 } from '../game/earthquakeEngine';
-import { shuffleQuizOptions } from '../game/progression';
+import { recordSplitPoint, shuffleQuizOptions } from '../game/progression';
 import { ROCKETBOX_PLAYER_URL } from '../game/rocketboxLoader';
 import { createProceduralPBR, loadPolyHavenHDRI } from '../utils/polyHavenLoader';
 import { RadioAlertSystem, type RadioSubtitle } from '../utils/radioAlert';
@@ -57,6 +63,7 @@ interface TsunamiSceneProps {
   magnitude: TsunamiMagnitude;
   isPlaying: boolean;
   muted: boolean;
+  cameraMode: 'third' | 'first';
   colorblindMode?: boolean;
   touchInputRef: React.MutableRefObject<TouchInputState>;
   seismographValueRef: React.MutableRefObject<number>;
@@ -67,6 +74,7 @@ interface TsunamiSceneProps {
   onSubtitle: (sub: RadioSubtitle) => void;
   onTogglePause: () => void;
   onToggleMute: () => void;
+  onToggleCameraMode: () => void;
   onLoadProgress: (progress: AssetLoadProgress) => void;
   onFinishRun: (result: TsunamiRunResult) => void;
 }
@@ -107,6 +115,8 @@ export default function TsunamiScene({
   magnitude,
   isPlaying,
   muted,
+  cameraMode,
+  colorblindMode = false,
   touchInputRef,
   seismographValueRef,
   healthBarRef,
@@ -116,6 +126,7 @@ export default function TsunamiScene({
   onSubtitle,
   onTogglePause,
   onToggleMute,
+  onToggleCameraMode,
   onLoadProgress,
   onFinishRun,
 }: TsunamiSceneProps) {
@@ -160,6 +171,12 @@ export default function TsunamiScene({
   onTogglePauseRef.current = onTogglePause;
   const onToggleMuteRef = useRef(onToggleMute);
   onToggleMuteRef.current = onToggleMute;
+  const onToggleCameraModeRef = useRef(onToggleCameraMode);
+  onToggleCameraModeRef.current = onToggleCameraMode;
+  const cameraModeRef = useRef(cameraMode);
+  cameraModeRef.current = cameraMode;
+  const colorblindModeRef = useRef(colorblindMode);
+  colorblindModeRef.current = colorblindMode;
 
   const quizStatsRef = useRef({ correct: 0, total: 0 });
   const completedQuizIdsRef = useRef(new Set<string>());
@@ -461,6 +478,106 @@ export default function TsunamiScene({
 
     emitLoad();
 
+    // Reusable diegetic 3D ground ring directly under the active objective target
+    const objBeaconGeo = new THREE.RingGeometry(0.42, 0.58, 28);
+    const objBeaconMat = new THREE.MeshBasicMaterial({
+      color: 0xf5a623,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+    });
+    const objBeaconMesh = new THREE.Mesh(objBeaconGeo, objBeaconMat);
+    objBeaconMesh.rotation.x = -Math.PI / 2;
+    objBeaconMesh.visible = false;
+    scene.add(objBeaconMesh);
+
+    // Luminous 3D Floor Direction Chevrons + Additive Halo + Connecting Floor Ribbon Trail
+    const CHEVRON_COUNT = 14;
+    const chevronShape = new THREE.Shape();
+    chevronShape.moveTo(0, 0.28);
+    chevronShape.lineTo(0.28, -0.16);
+    chevronShape.lineTo(0.12, -0.16);
+    chevronShape.lineTo(0, 0.06);
+    chevronShape.lineTo(-0.12, -0.16);
+    chevronShape.lineTo(-0.28, -0.16);
+    chevronShape.closePath();
+    const chevronGeo = new THREE.ShapeGeometry(chevronShape);
+    chevronGeo.rotateX(Math.PI / 2);
+
+    const chevronHaloShape = new THREE.Shape();
+    chevronHaloShape.moveTo(0, 0.42);
+    chevronHaloShape.lineTo(0.42, -0.25);
+    chevronHaloShape.lineTo(0.16, -0.25);
+    chevronHaloShape.lineTo(0, 0.02);
+    chevronHaloShape.lineTo(-0.16, -0.25);
+    chevronHaloShape.lineTo(-0.42, -0.25);
+    chevronHaloShape.closePath();
+    const chevronHaloGeo = new THREE.ShapeGeometry(chevronHaloShape);
+    chevronHaloGeo.rotateX(Math.PI / 2);
+
+    const chevronMeshes: Array<{
+      mesh: THREE.Mesh;
+      mat: THREE.MeshBasicMaterial;
+      halo: THREE.Mesh;
+      haloMat: THREE.MeshBasicMaterial;
+    }> = [];
+    for (let i = 0; i < CHEVRON_COUNT; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xf5a623,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      });
+      const mesh = new THREE.Mesh(chevronGeo, mat);
+      mesh.visible = false;
+      scene.add(mesh);
+
+      const haloMat = new THREE.MeshBasicMaterial({
+        color: 0xf5a623,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      });
+      const halo = new THREE.Mesh(chevronHaloGeo, haloMat);
+      halo.visible = false;
+      scene.add(halo);
+
+      chevronMeshes.push({ mesh, mat, halo, haloMat });
+    }
+
+    const trailRibbonGeo = new THREE.PlaneGeometry(0.18, 1);
+    trailRibbonGeo.rotateX(-Math.PI / 2);
+    const trailRibbons: Array<{ mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial }> = [];
+    for (let i = 0; i < CHEVRON_COUNT + 1; i++) {
+      const rMat = new THREE.MeshBasicMaterial({
+        color: 0x00ff88,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      });
+      const rMesh = new THREE.Mesh(trailRibbonGeo, rMat);
+      rMesh.visible = false;
+      scene.add(rMesh);
+      trailRibbons.push({ mesh: rMesh, mat: rMat });
+    }
+
+
     void loadPolyHavenHDRI('durban_north_beach', renderer, 18000)
       .then((envTex) => {
         if (!envTex) return;
@@ -598,6 +715,10 @@ export default function TsunamiScene({
         onToggleMuteRef.current();
         return;
       }
+      if (e.code === 'KeyV') {
+        onToggleCameraModeRef.current();
+        return;
+      }
       if (
         modeRef.current !== 'playing' ||
         !isPlayingRef.current ||
@@ -723,6 +844,23 @@ export default function TsunamiScene({
     const usedMedkitIds = new Set<string>();
     let medkitHealedAt = 0;
     let activeObstacleCue: 'jump' | 'crouch' | 'danger' | null = null;
+    let minFocus = 100;
+    let protectedDuringQuake = false;
+    let distanceTraveled = 0;
+    let splitTimes: SplitTimePoint[] = [];
+    let zoneLesson: ZoneLessonToast | null = null;
+    let zoneLessonTimer = 0;
+    const seenZoneLessons = new Set<TsunamiZoneLessonKey>();
+    const triggerZoneLesson = (key: TsunamiZoneLessonKey) => {
+      if (seenZoneLessons.has(key)) return;
+      seenZoneLessons.add(key);
+      const lesson = getTsunamiZoneLesson(key, presetRef.current.safeElevationM);
+      zoneLesson = {
+        title: lesson.title,
+        lesson: lesson.body,
+      };
+      zoneLessonTimer = 5.4;
+    };
 
     const resetSession = () => {
       finishHandledRef.current = false;
@@ -745,6 +883,13 @@ export default function TsunamiScene({
       pVelZ = 0;
       health = 100;
       focus = 100;
+      minFocus = 100;
+      protectedDuringQuake = false;
+      distanceTraveled = 0;
+      splitTimes = [];
+      zoneLesson = null;
+      zoneLessonTimer = 0;
+      seenZoneLessons.clear();
       maxElevationM = py;
       simTimeSec = 0;
       lastHudEmit = -1;
@@ -1022,6 +1167,14 @@ export default function TsunamiScene({
         } else {
           focus = Math.min(100, focus + rawDt * (isMoving ? 6.5 : 14));
         }
+        if (focus < minFocus) minFocus = focus;
+        if (tsState.phase === 'quake_alert' && (isCrouching || holdProtectPressed)) {
+          protectedDuringQuake = true;
+        }
+        if (zoneLessonTimer > 0) {
+          zoneLessonTimer = Math.max(0, zoneLessonTimer - rawDt);
+          if (zoneLessonTimer <= 0) zoneLesson = null;
+        }
       }
 
       standUpCooldown = Math.max(0, standUpCooldown - rawDt);
@@ -1074,6 +1227,8 @@ export default function TsunamiScene({
       pVelX = THREE.MathUtils.damp(pVelX, targetVx, 11, rawDt);
       pVelZ = THREE.MathUtils.damp(pVelZ, targetVz, 11, rawDt);
 
+      const prevPx = px;
+      const prevPz = pz;
       const resolvedP = resolveTsunamiCollision(
         px + pVelX * rawDt,
         pz + pVelZ * rawDt,
@@ -1082,8 +1237,26 @@ export default function TsunamiScene({
       );
       px = resolvedP.x;
       pz = resolvedP.z;
+      const stepDist = Math.hypot(px - prevPx, pz - prevPz);
+      if (playing && stepDist > 0.001 && stepDist < 5) {
+        const nextDist = distanceTraveled + stepDist;
+        splitTimes = recordSplitPoint(splitTimes, distanceTraveled, nextDist, simTimeSec, 20);
+        distanceTraveled = nextDist;
+      }
       py = getTsunamiTerrainHeight(px, pz);
       if (py > maxElevationM) maxElevationM = py;
+      if (playing) {
+        if (tsState.phase === 'quake_alert' || tsState.phase === 'receding') {
+          triggerZoneLesson('pantai_rawan');
+        }
+        if (pz >= TSUNAMI_WORLD.coastalRoadStartZ && pz < TSUNAMI_WORLD.hillStartZ) {
+          triggerZoneLesson('jalan_evakuasi');
+        } else if (pz >= TSUNAMI_WORLD.hillStartZ && py < activePreset.safeElevationM) {
+          triggerZoneLesson('lereng_menanjak');
+        } else if (py >= activePreset.safeElevationM) {
+          triggerZoneLesson('bukit_aman');
+        }
+      }
 
       const obstaclesActive = tsState.phase !== 'normal_waves';
       world.updateObstacles({
@@ -1420,9 +1593,30 @@ export default function TsunamiScene({
         }
       }
 
+      // Colorblind-safe NPC marker tint sync
+      const readyHex = colorblindModeRef.current ? 0xe69f00 : 0xf59e0b;
+      const joinedHex = colorblindModeRef.current ? 0x56b4e9 : 0x22c55e;
+      if (markerMatReady.color.getHex() !== readyHex) {
+        markerMatReady.color.setHex(readyHex);
+        markerMatReady.emissive.setHex(readyHex);
+      }
+      if (markerMatJoined.color.getHex() !== joinedHex) {
+        markerMatJoined.color.setHex(joinedHex);
+        markerMatJoined.emissive.setHex(joinedHex);
+      }
+
+      const focusBlur = focus < 40 ? THREE.MathUtils.clamp((40 - focus) / 40, 0, 1) : 0;
+      const panicRoll = focusBlur > 0.02 ? Math.sin(visualTimeSec * 2.8) * 0.02 * focusBlur : 0;
+      const panicPitch = focusBlur > 0.02 ? Math.cos(visualTimeSec * 2.1) * 0.012 * focusBlur : 0;
+
       camZoom = THREE.MathUtils.damp(camZoom, targetCamZoom, 10, rawDt);
-      const camDist = (lookAtSeaRef.current ? 9.2 : 7.8) * camZoom;
-      const targetFov = THREE.MathUtils.clamp(64 + (camZoom - 1.0) * 12, 48, 86);
+      const isFirstPerson = cameraModeRef.current === 'first' && !lookAtSeaRef.current;
+      const baseFov = isFirstPerson ? 72 : 64;
+      const targetFov = THREE.MathUtils.clamp(
+        baseFov + (camZoom - 1.0) * 12 - focusBlur * 4,
+        48,
+        88,
+      );
       if (Math.abs(camera.fov - targetFov) > 0.1) {
         camera.fov = targetFov;
         camera.updateProjectionMatrix();
@@ -1434,20 +1628,37 @@ export default function TsunamiScene({
           : 0;
       const shakeY = shakeAmt > 0.01 ? Math.sin(visualTimeSec * 47) * shakeAmt * 0.65 : 0;
 
-      _camTarget.set(px, py + (lookAtSeaRef.current ? 1.85 : 1.65), pz);
-      _camDesired.set(
-        px - Math.sin(camYaw) * Math.cos(camPitch) * camDist + shakeX,
-        Math.max(
-          getTsunamiTerrainHeight(
-            px - Math.sin(camYaw) * camDist,
-            pz - Math.cos(camYaw) * camDist,
-          ) + 1.3,
-          py + (lookAtSeaRef.current ? 2.5 : 2.0) + Math.sin(camPitch) * camDist,
-        ) + shakeY,
-        pz - Math.cos(camYaw) * Math.cos(camPitch) * camDist,
-      );
-      camera.position.lerp(_camDesired, 1 - Math.exp(-9 * rawDt));
-      camera.lookAt(_camTarget);
+      if (isFirstPerson) {
+        playerRig.setVisible(false);
+        const eyeY = py + jumpY + (isCrouching ? 0.92 : 1.62);
+        camera.position.set(px + shakeX * 0.65, eyeY + shakeY * 0.65, pz);
+        _camTarget.set(
+          px + Math.sin(camYaw) * 6,
+          eyeY - Math.sin(camPitch - 0.16) * 4 + panicPitch * 3,
+          pz + Math.cos(camYaw) * 6,
+        );
+        camera.lookAt(_camTarget);
+      } else {
+        playerRig.setVisible(true);
+        const camDist = (lookAtSeaRef.current ? 9.2 : 7.8) * camZoom;
+        _camTarget.set(px, py + (lookAtSeaRef.current ? 1.85 : 1.65), pz);
+        _camDesired.set(
+          px - Math.sin(camYaw) * Math.cos(camPitch) * camDist + shakeX,
+          Math.max(
+            getTsunamiTerrainHeight(
+              px - Math.sin(camYaw) * camDist,
+              pz - Math.cos(camYaw) * camDist,
+            ) + 1.3,
+            py + (lookAtSeaRef.current ? 2.5 : 2.0) + Math.sin(camPitch) * camDist,
+          ) + shakeY,
+          pz - Math.cos(camYaw) * Math.cos(camPitch) * camDist,
+        );
+        camera.position.lerp(_camDesired, 1 - Math.exp(-9 * rawDt));
+        camera.lookAt(_camTarget);
+      }
+      if (panicRoll !== 0) {
+        camera.rotation.z += panicRoll;
+      }
 
       // Update live Seismograph waveform ref & HP bar ref smoothly every frame
       seismographValueRef.current = sampleSeismicNoise(
@@ -1503,6 +1714,13 @@ export default function TsunamiScene({
             quizCorrect: quizStatsRef.current.correct,
             quizTotal: quizStatsRef.current.total,
             healthLeft: Math.round(health),
+            minFocus: Math.round(minFocus),
+            finalFocus: Math.round(focus),
+            breakerCut,
+            medkitsUsed: usedMedkitIds.size,
+            protectedDuringQuake,
+            distanceTraveled: Math.round(distanceTraveled),
+            splitTimes,
           });
         } else if (health <= 0) {
           finishHandledRef.current = true;
@@ -1530,6 +1748,13 @@ export default function TsunamiScene({
             quizCorrect: quizStatsRef.current.correct,
             quizTotal: quizStatsRef.current.total,
             healthLeft: 0,
+            minFocus: Math.round(minFocus),
+            finalFocus: Math.round(focus),
+            breakerCut,
+            medkitsUsed: usedMedkitIds.size,
+            protectedDuringQuake,
+            distanceTraveled: Math.round(distanceTraveled),
+            splitTimes,
           });
         }
       }
@@ -1601,6 +1826,110 @@ export default function TsunamiScene({
             ? markers.find((m) => m.id === ('def' in wpSource ? wpSource.def.id : wpSource.id))?.relativeAngleDeg ?? 0
             : primaryMarker?.relativeAngleDeg ?? 0,
         };
+
+        const showBeacon = mode === 'playing' && tsState.phase !== 'resolved';
+        objBeaconMesh.visible = showBeacon;
+        if (showBeacon) {
+          const pulseScale = 1 + Math.sin(visualTimeSec * 4.2) * 0.12;
+          const bY = getTsunamiTerrainHeight(wpWorldX, wpWorldZ) + 0.05;
+          objBeaconMesh.position.set(wpWorldX, bY, wpWorldZ);
+          objBeaconMesh.scale.setScalar(pulseScale);
+          objBeaconMat.color.setHex(
+            waypointScreen.kind === 'exit' ? 0x00ff88 : waypointScreen.kind === 'npc' ? 0x38bdf8 : 0xf5a623,
+          );
+          objBeaconMat.opacity = 0.56 + Math.sin(visualTimeSec * 4.2) * 0.22;
+        }
+
+        if (mode === 'playing' && tsState.phase !== 'resolved') {
+          const waypoints = computeTsunamiPathWaypoints(px, pz, wpWorldX, wpWorldZ);
+          const pulseSpeed = 5.2;
+          const targetHex =
+            waypointScreen.kind === 'exit'
+              ? 0x00ff88
+              : waypointScreen.kind === 'npc'
+                ? 0x38bdf8
+                : 0xf5a623;
+          let placed = 0;
+          let prevX = px;
+          let prevZ = pz;
+          const stepMeters = 1.4;
+          const trailPoints: Array<{ x: number; z: number }> = [{ x: px, z: pz }];
+
+          for (const wp of waypoints) {
+            const segDx = wp.x - prevX;
+            const segDz = wp.z - prevZ;
+            const segLen = Math.hypot(segDx, segDz);
+            if (segLen > 0.85) {
+              const dirAngle = computeFloorChevronAngle(segDx, segDz);
+              const startD = placed === 0 ? 1.1 : 0.4;
+              for (let d = startD; d < segLen - 0.5 && placed < CHEVRON_COUNT; d += stepMeters) {
+                const t = d / segLen;
+                const cx = prevX + segDx * t;
+                const cz = prevZ + segDz * t;
+                const cy = getTsunamiTerrainHeight(cx, cz) + 0.05;
+                const slot = chevronMeshes[placed];
+                const wave = 0.5 + 0.5 * Math.sin(visualTimeSec * pulseSpeed - placed * 0.72);
+                const coreOpacity = Math.min(1, 0.36 + wave * 0.58);
+                const haloOpacity = Math.min(0.88, 0.18 + wave * 0.34);
+                const haloScale = 1 + wave * 0.12;
+
+                slot.mesh.visible = true;
+                slot.mesh.position.set(cx, cy, cz);
+                slot.mesh.rotation.y = dirAngle;
+                slot.mat.color.setHex(targetHex);
+                slot.mat.opacity = coreOpacity;
+
+                slot.halo.visible = true;
+                slot.halo.position.set(cx, cy - 0.004, cz);
+                slot.halo.rotation.y = dirAngle;
+                slot.halo.scale.setScalar(haloScale);
+                slot.haloMat.color.setHex(targetHex);
+                slot.haloMat.opacity = haloOpacity;
+
+                trailPoints.push({ x: cx, z: cz });
+                placed += 1;
+              }
+            }
+            prevX = wp.x;
+            prevZ = wp.z;
+            if (placed >= CHEVRON_COUNT) break;
+          }
+          for (let i = placed; i < CHEVRON_COUNT; i++) {
+            chevronMeshes[i].mesh.visible = false;
+            chevronMeshes[i].halo.visible = false;
+          }
+
+          let ribbonIdx = 0;
+          for (let i = 0; i < trailPoints.length - 1 && ribbonIdx < trailRibbons.length; i++) {
+            const a = trailPoints[i];
+            const b = trailPoints[i + 1];
+            const rdx = b.x - a.x;
+            const rdz = b.z - a.z;
+            const rLen = Math.hypot(rdx, rdz);
+            if (rLen < 0.2 || rLen > 6.0) continue;
+            const r = trailRibbons[ribbonIdx];
+            const rWave = 0.5 + 0.5 * Math.sin(visualTimeSec * pulseSpeed - i * 0.72);
+            r.mesh.visible = true;
+            const midX = (a.x + b.x) * 0.5;
+            const midZ = (a.z + b.z) * 0.5;
+            const midY = getTsunamiTerrainHeight(midX, midZ) + 0.042;
+            r.mesh.position.set(midX, midY, midZ);
+            r.mesh.rotation.y = Math.atan2(rdx, rdz);
+            r.mesh.scale.set(1, 1, rLen);
+            r.mat.color.setHex(targetHex);
+            r.mat.opacity = Math.min(0.62, 0.14 + rWave * 0.2);
+            ribbonIdx += 1;
+          }
+          for (let i = ribbonIdx; i < trailRibbons.length; i++) {
+            trailRibbons[i].mesh.visible = false;
+          }
+        } else {
+          for (const c of chevronMeshes) {
+            c.mesh.visible = false;
+            c.halo.visible = false;
+          }
+          for (const r of trailRibbons) r.mesh.visible = false;
+        }
 
         const minimapNpcs: MinimapNpcPin[] = npcs
           .filter((n) => !n.reachedSafe)
@@ -1679,7 +2008,7 @@ export default function TsunamiScene({
           intensity: tsState.quakeIntensity,
           health: Math.round(health),
           focus: Math.round(focus),
-          focusBlur: 0,
+          focusBlur,
           elapsed: simTimeSec,
           progress: Math.min(
             1,
@@ -1724,7 +2053,7 @@ export default function TsunamiScene({
             tasksCompleted: [true, true, true],
             warningTriggered: false,
           },
-          zoneLesson: null,
+          zoneLesson,
           challengeMode: 'tsunami',
           activeRoomLabel: py >= activePreset.safeElevationM ? 'Bukit Aman' : 'Pesisir → Bukit',
           timeRemaining: tsState.waveEtaSec,
@@ -1832,6 +2161,22 @@ export default function TsunamiScene({
       metMaps.normalMap.dispose();
       metMaps.roughnessMap.dispose();
       metMaps.aoMap.dispose();
+      objBeaconGeo.dispose();
+      objBeaconMat.dispose();
+      scene.remove(objBeaconMesh);
+      chevronGeo.dispose();
+      chevronHaloGeo.dispose();
+      trailRibbonGeo.dispose();
+      for (const c of chevronMeshes) {
+        scene.remove(c.mesh);
+        scene.remove(c.halo);
+        c.mat.dispose();
+        c.haloMat.dispose();
+      }
+      for (const r of trailRibbons) {
+        scene.remove(r.mesh);
+        r.mat.dispose();
+      }
       renderer.dispose();
       renderer.forceContextLoss?.();
       if (renderer.domElement.parentNode === container) {

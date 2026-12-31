@@ -7,7 +7,7 @@ export function isMobileTouchLayout(): boolean {
   const touchCompactViewport =
     typeof navigator !== 'undefined' &&
     navigator.maxTouchPoints > 0 &&
-    Math.min(window.innerWidth, window.innerHeight) < 768;
+    Math.min(window.innerWidth, window.innerHeight) <= 1024;
   return coarse || anyCoarseOnly || window.innerWidth < 768 || touchCompactViewport;
 }
 

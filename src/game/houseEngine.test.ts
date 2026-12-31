@@ -22,7 +22,9 @@ import {
   buildHouseCompassMarkers,
   buildHouseObjectives,
   computeHouseScore,
+  computeHousePathWaypoints,
   evaluateEmergencyBag,
+  getHouseZoneLesson,
   evaluateHousePhaseState,
   getEmergencyBagItem,
   getHouseRoomAt,
@@ -496,5 +498,40 @@ test('all 26 Mode Rumah natural voice MP3 files exist on disk and are registered
     assert.ok(stat.size > 15_000, `MP3 file for ${key} is unexpectedly small (${stat.size}B)`);
   }
 });
+
+test('getHouseZoneLesson provides non-empty educational content for every house zone', () => {
+  const keys = ['dapur_lpg', 'ruang_makan_shelter', 'panel_mcb', 'halaman_aman'] as const;
+  for (const key of keys) {
+    const lesson = getHouseZoneLesson(key);
+    assert.ok(lesson.title.length >= 5, `empty title for ${key}`);
+    assert.ok(lesson.body.length >= 20, `empty body for ${key}`);
+    assert.ok(['info', 'warning', 'safe'].includes(lesson.tone));
+  }
+});
+
+test('computeHousePathWaypoints generates clean non-clipping waypoints between rooms and yard', () => {
+  // 1. Same room: returns direct target
+  const same = computeHousePathWaypoints(0, 0, 1, 1);
+  assert.equal(same.length, 1);
+  assert.equal(same[0].x, 1);
+  assert.equal(same[0].z, 1);
+
+  // 2. From bedroom to yard: routes through bedroom door, front door, porch, and yard
+  const kuToYard = computeHousePathWaypoints(-5.0, -4.5, 0.0, 14.2);
+  assert.ok(kuToYard.length >= 3);
+  // First waypoint steps out of Kamar Utama near doorway x ~ -2.9, z ~ -3.3
+  assert.ok(kuToYard[0].x > -3.2);
+  // Last waypoint is target
+  const last = kuToYard[kuToYard.length - 1];
+  assert.equal(last.x, 0.0);
+  assert.equal(last.z, 14.2);
+
+  // 3. From living room to Dapur: routes through dapur entrance
+  const livingToDapur = computeHousePathWaypoints(0.0, 0.0, 5.45, -4.65);
+  assert.ok(livingToDapur.length >= 2);
+  assert.ok(livingToDapur.some((p) => p.x >= 2.0 && p.z < -2.0));
+  assert.equal(livingToDapur[livingToDapur.length - 1].x, 5.45);
+});
+
 
 

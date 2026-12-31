@@ -34,13 +34,13 @@ export const EMERGENCY_BAG_MAX_SLOTS = 6;
 export const EMERGENCY_BAG_ITEMS: readonly EmergencyBagItemDef[] = [
   {
     id: 'water',
-    label: 'Air Minum Kemasan (3L)',
+    label: 'Termos & Air Minum (3L)',
     shortDesc: 'Hidrasi darurat keluarga 72 jam',
     weightKg: 3.0,
     essential: true,
     bonusLabel: '+8 Focus Maksimal & pemulihan stamina cepat',
     category: 'logistik',
-    modelUrl: '/assets/polyhaven/models/plastic_bottle_gallon/plastic_bottle_gallon.glb',
+    modelUrl: '/assets/polyhaven/models/modified_thermos/modified_thermos.glb',
     targetSizeM: 0.42,
     rotationY: -0.6,
     surfaceLabel: 'Meja Dapur Timur',
@@ -82,14 +82,14 @@ export const EMERGENCY_BAG_ITEMS: readonly EmergencyBagItemDef[] = [
   },
   {
     id: 'whistle',
-    label: 'Masker Debu & Peluit Darurat',
-    shortDesc: 'Sinyal lokasi & pelindung debu puing',
-    weightKg: 0.2,
+    label: 'Radio Darurat & Peluit',
+    shortDesc: 'Sinyal lokasi & informasi darurat saat jaringan putus',
+    weightKg: 0.4,
     essential: true,
     bonusLabel: 'Radius panggil anggota keluarga +2.5 m',
     category: 'alat',
-    modelUrl: '/assets/polyhaven/models/old_gas_mask/old_gas_mask.glb',
-    targetSizeM: 0.42,
+    modelUrl: '/assets/polyhaven/models/vintage_radio_transceiver/vintage_radio_transceiver.glb',
+    targetSizeM: 0.40,
     rotationY: 0.4,
     surfaceLabel: 'Sudut Meja Makan',
     roomLabel: 'Ruang Makan',
@@ -114,14 +114,14 @@ export const EMERGENCY_BAG_ITEMS: readonly EmergencyBagItemDef[] = [
   },
   {
     id: 'food_bar',
-    label: 'Makanan Siap Santap & Powerbank',
+    label: 'Kotak Ransum & Powerbank',
     shortDesc: 'Ransum energi tinggi + daya komunikasi',
     weightKg: 0.8,
     essential: true,
     bonusLabel: 'Stabilitas Focus ekstra saat gempa susulan',
     category: 'logistik',
-    modelUrl: '/assets/polyhaven/models/long_life_food/long_life_food.glb',
-    targetSizeM: 0.38,
+    modelUrl: '/assets/polyhaven/models/plastic_crate_01/plastic_crate_01.glb',
+    targetSizeM: 0.42,
     rotationY: -0.25,
     surfaceLabel: 'Meja Dapur Utara',
     roomLabel: 'Dapur',
@@ -130,14 +130,14 @@ export const EMERGENCY_BAG_ITEMS: readonly EmergencyBagItemDef[] = [
   },
   {
     id: 'console_game',
-    label: 'Stik & Konsol Game',
+    label: 'Laptop Hiburan Berat',
     shortDesc: 'Hiburan berat — menyita ruang tas tanpa fungsi darurat',
-    weightKg: 1.1,
+    weightKg: 1.9,
     essential: false,
     bonusLabel: 'Beban ekstra tanpa manfaat evakuasi',
     category: 'distractor',
-    modelUrl: '/assets/polyhaven/models/gamepad/gamepad.glb',
-    targetSizeM: 0.36,
+    modelUrl: '/assets/polyhaven/models/classic_laptop/classic_laptop.glb',
+    targetSizeM: 0.44,
     rotationY: 0.45,
     surfaceLabel: 'Kasur Anak 1',
     roomLabel: 'Kamar Anak 1',
@@ -152,8 +152,8 @@ export const EMERGENCY_BAG_ITEMS: readonly EmergencyBagItemDef[] = [
     essential: false,
     bonusLabel: 'Berisiko memperlambat gerak evakuasi',
     category: 'distractor',
-    modelUrl: '/assets/polyhaven/models/standing_picture_frame_02/standing_picture_frame_02.glb',
-    targetSizeM: 0.42,
+    modelUrl: '/assets/polyhaven/models/hanging_picture_frame_01/hanging_picture_frame_01.glb',
+    targetSizeM: 0.44,
     rotationY: Math.PI,
     surfaceLabel: 'Meja TV Ruang Tamu',
     roomLabel: 'Ruang Tamu',
@@ -162,14 +162,14 @@ export const EMERGENCY_BAG_ITEMS: readonly EmergencyBagItemDef[] = [
   },
   {
     id: 'large_pillow',
-    label: 'Bantal Tidur Besar',
-    shortDesc: 'Memakan separuh kapasitas tas',
-    weightKg: 1.4,
+    label: 'Pot Tanaman Hias Besar',
+    shortDesc: 'Memakan separuh kapasitas tas dan mudah pecah',
+    weightKg: 2.4,
     essential: false,
     bonusLabel: 'Tidak efisien untuk tas evakuasi ringkas',
     category: 'distractor',
-    modelUrl: '/assets/polyhaven/models/throw_pillows_01/throw_pillows_01.glb',
-    targetSizeM: 0.54,
+    modelUrl: '/assets/polyhaven/models/potted_plant_01/potted_plant_01.glb',
+    targetSizeM: 0.50,
     rotationY: 0.6,
     surfaceLabel: 'Sofa Ruang Tamu',
     roomLabel: 'Ruang Tamu',
@@ -178,14 +178,14 @@ export const EMERGENCY_BAG_ITEMS: readonly EmergencyBagItemDef[] = [
   },
   {
     id: 'high_heels',
-    label: 'Sepatu Boots Karet Berat',
+    label: 'Kotak Perkakas Logam Berat',
     shortDesc: 'Berat & kaku — menyita ruang tas evakuasi ringkas',
-    weightKg: 1.6,
+    weightKg: 2.8,
     essential: false,
     bonusLabel: 'Mengurangi kelincahan di rute evakuasi',
     category: 'distractor',
-    modelUrl: '/assets/polyhaven/models/rubber_boots/rubber_boots.glb',
-    targetSizeM: 0.44,
+    modelUrl: '/assets/polyhaven/models/metal_tool_chest/metal_tool_chest.glb',
+    targetSizeM: 0.46,
     rotationY: -0.7,
     surfaceLabel: 'Depan Lemari Utama',
     roomLabel: 'Kamar Utama',
@@ -1105,3 +1105,140 @@ export function saveHouseLighting(mode: HouseLightingMode): void {
     // ignore
   }
 }
+
+export type HouseZoneLessonKey = 'dapur_lpg' | 'ruang_makan_shelter' | 'panel_mcb' | 'halaman_aman';
+
+export function getHouseZoneLesson(key: HouseZoneLessonKey): {
+  title: string;
+  body: string;
+  tone: 'info' | 'warning' | 'safe';
+} {
+  switch (key) {
+    case 'dapur_lpg':
+      return {
+        title: 'Zona Dapur & Gas LPG',
+        body: 'Segera matikan kompor dan tutup regulator tabung LPG setelah guncangan mereda untuk mencegah kebocoran serta ledakan.',
+        tone: 'warning',
+      };
+    case 'ruang_makan_shelter':
+      return {
+        title: 'Kolong Meja Kokoh',
+        body: 'Saat gempa kuat mengguncang, terapkan Merunduk, Berlindung, dan Bertahan di kolong meja kokoh jauh dari kaca.',
+        tone: 'info',
+      };
+    case 'panel_mcb':
+      return {
+        title: 'Panel Listrik MCB',
+        body: 'Matikan sakelar MCB sebelum meninggalkan rumah agar tidak terjadi korsleting listrik akibat kabel rusak.',
+        tone: 'warning',
+      };
+    case 'halaman_aman':
+      return {
+        title: 'Titik Kumpul Halaman Terbuka',
+        body: 'Jauhi bangunan, kaca, tiang listrik, dan pohon besar. Pastikan seluruh anggota keluarga sudah berkumpul lengkap.',
+        tone: 'safe',
+      };
+  }
+}
+
+export type HouseNavRegion =
+  | 'kamar_utama'
+  | 'kamar_anak_1'
+  | 'kamar_anak_2'
+  | 'dapur'
+  | 'teras'
+  | 'halaman'
+  | 'central';
+
+export function getHouseNavRegion(x: number, z: number): HouseNavRegion {
+  if (z > 8.1) return 'halaman';
+  if (z >= 5.5) return 'teras';
+  if (x < -3.15) {
+    if (z < -2.45) return 'kamar_utama';
+    if (z < 1.45) return 'kamar_anak_1';
+    return 'kamar_anak_2';
+  }
+  if (x > 1.25 && z < -2.45) return 'dapur';
+  return 'central';
+}
+
+export function computeHousePathWaypoints(
+  startX: number,
+  startZ: number,
+  targetX: number,
+  targetZ: number,
+): Array<{ x: number; z: number }> {
+  const startReg = getHouseNavRegion(startX, startZ);
+  const targetReg = getHouseNavRegion(targetX, targetZ);
+
+  if (startReg === targetReg) {
+    return [{ x: targetX, z: targetZ }];
+  }
+
+  const rawPoints: Array<{ x: number; z: number }> = [];
+
+  // 1. Keluar dari kamar tertutup jika mulai di dalam kamar
+  if (startReg === 'kamar_utama') {
+    rawPoints.push({ x: -2.9, z: -3.3 });
+  } else if (startReg === 'kamar_anak_1') {
+    rawPoints.push({ x: -2.9, z: -0.45 });
+  } else if (startReg === 'kamar_anak_2') {
+    rawPoints.push({ x: -2.9, z: 2.75 });
+  } else if (startReg === 'dapur') {
+    rawPoints.push({ x: 2.5, z: -2.3 });
+  } else if (startReg === 'halaman' && targetReg !== 'halaman' && targetReg !== 'teras') {
+    rawPoints.push({ x: 0.5, z: 8.2 });
+    rawPoints.push({ x: 0.5, z: 5.8 });
+    rawPoints.push({ x: 0.5, z: 5.0 });
+  } else if (startReg === 'teras' && targetReg !== 'teras' && targetReg !== 'halaman') {
+    rawPoints.push({ x: 0.5, z: 5.8 });
+    rawPoints.push({ x: 0.5, z: 5.0 });
+  }
+
+  // 2. Transisi dalam ruang ke luar (teras/halaman) bila menuju luar
+  const isStartIndoor = startZ < 5.5;
+  const isTargetOutdoor = targetZ >= 5.5;
+  if (isStartIndoor && isTargetOutdoor) {
+    rawPoints.push({ x: 0.5, z: 5.2 });
+    rawPoints.push({ x: 0.5, z: 5.8 });
+    if (targetZ > 8.1) {
+      rawPoints.push({ x: 0.5, z: 8.2 });
+    }
+  }
+
+  // 3. Masuk ke kamar tujuan jika target berada di dalam kamar tertutup
+  if (targetReg === 'kamar_utama') {
+    rawPoints.push({ x: -2.9, z: -3.3 });
+  } else if (targetReg === 'kamar_anak_1') {
+    rawPoints.push({ x: -2.9, z: -0.45 });
+  } else if (targetReg === 'kamar_anak_2') {
+    rawPoints.push({ x: -2.9, z: 2.75 });
+  } else if (targetReg === 'dapur') {
+    rawPoints.push({ x: 2.5, z: -2.3 });
+  }
+
+  // 4. Titik tujuan akhir
+  rawPoints.push({ x: targetX, z: targetZ });
+
+  // Filter titik yang terlalu dekat (< 0.35m) untuk mencegah jitter panah
+  const filtered: Array<{ x: number; z: number }> = [];
+  let prevX = startX;
+  let prevZ = startZ;
+  for (const pt of rawPoints) {
+    const d = Math.hypot(pt.x - prevX, pt.z - prevZ);
+    if (d >= 0.35) {
+      filtered.push(pt);
+      prevX = pt.x;
+      prevZ = pt.z;
+    }
+  }
+  if (
+    filtered.length === 0 ||
+    Math.hypot(filtered[filtered.length - 1].x - targetX, filtered[filtered.length - 1].z - targetZ) > 0.05
+  ) {
+    filtered.push({ x: targetX, z: targetZ });
+  }
+
+  return filtered;
+}
+
