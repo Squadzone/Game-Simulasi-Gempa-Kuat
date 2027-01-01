@@ -159,7 +159,7 @@ export const EVACUATION_GUIDES: Record<EvacuationGuideMode, EvacuationGuideConfi
         stepNumber: 1,
         title: 'Siapkan Tas Siaga',
         shortLabel: 'Tas Siaga',
-        summary: 'Masukkan 6 barang esensial: air, senter, P3K, peluit, dokumen, masker.',
+        summary: 'Masukkan 6 barang penting: air, senter, P3K, peluit, dokumen, ransum.',
         keyTip: 'Peluit memanggil keluarga lebih cepat.',
         accentHex: '#f59e0b',
         visual: 'go_bag',
@@ -246,6 +246,27 @@ export const EVACUATION_GUIDES: Record<EvacuationGuideMode, EvacuationGuideConfi
   },
 };
 
-export function getEvacuationGuide(challengeMode: ChallengeMode): EvacuationGuideConfig {
-  return EVACUATION_GUIDES[resolveEvacuationGuideMode(challengeMode)];
+export function getEvacuationGuide(
+  challengeMode: ChallengeMode,
+  tsunamiSafeElevationM?: number,
+): EvacuationGuideConfig {
+  const base = EVACUATION_GUIDES[resolveEvacuationGuideMode(challengeMode)];
+  if (base.mode !== 'tsunami' || !tsunamiSafeElevationM || !Number.isFinite(tsunamiSafeElevationM)) {
+    return base;
+  }
+  const elev = Math.round(tsunamiSafeElevationM);
+  const steps = base.steps.map((step) =>
+    step.id === 'tsu_4'
+      ? {
+          ...step,
+          title: `Capai Bukit Aman (≥ ${elev}m)`,
+          summary: `Terus mendaki melewati ketinggian ${elev} meter hingga pos puncak bukit.`,
+        }
+      : step,
+  ) as unknown as EvacuationGuideConfig['steps'];
+  return {
+    ...base,
+    routeBadge: `Pantai → Bukit ≥ ${elev}m`,
+    steps,
+  };
 }

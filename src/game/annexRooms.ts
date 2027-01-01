@@ -190,7 +190,7 @@ function makeAnnexDisposer(group: THREE.Group, mats: AnnexMats): () => void {
 
 function addShelfWithBoxes(
   parent: THREE.Group,
-  mats: AnnexMats,
+  _mats: AnnexMats,
   obstacles: AxisBox[],
   id: string,
   x: number,

@@ -316,34 +316,37 @@ export class TsunamiAudioEngine {
     phase(half + 0.08, half * 1.15, 1180, 620, volume);
   }
 
-  public playChime(kind: 'rescue' | 'quiz_ok' | 'quiz_err' | 'victory'): void {
+  public playChime(kind: 'rescue' | 'medkit' | 'quiz_ok' | 'quiz_err' | 'victory'): void {
     if (this.muted || !this.ctx || this.ctx.state === 'closed') return;
     const now = this.ctx.currentTime;
     const notes =
       kind === 'victory'
         ? [523.25, 659.25, 783.99, 1046.5]
-        : kind === 'rescue'
-          ? [587.33, 880]
-          : kind === 'quiz_ok'
-            ? [659.25, 880]
-            : [280, 220];
+        : kind === 'medkit'
+          ? [523.25, 659.25, 783.99, 1174.66]
+          : kind === 'rescue'
+            ? [587.33, 880]
+            : kind === 'quiz_ok'
+              ? [659.25, 880]
+              : [280, 220];
 
     notes.forEach((freq, idx) => {
       if (!this.ctx) return;
       const osc = this.ctx.createOscillator();
       const lp = this.ctx.createBiquadFilter();
       const g = this.ctx.createGain();
-      osc.type = kind === 'quiz_err' ? 'triangle' : 'sine';
+      osc.type = kind === 'quiz_err' ? 'triangle' : kind === 'medkit' && idx % 2 === 1 ? 'triangle' : 'sine';
       osc.frequency.value = freq;
       lp.type = 'lowpass';
-      lp.frequency.value = kind === 'quiz_err' ? 680 : 2400;
-      const start = now + idx * 0.1;
+      lp.frequency.value = kind === 'quiz_err' ? 680 : kind === 'medkit' ? 2100 : 2400;
+      const start = now + idx * (kind === 'medkit' ? 0.072 : 0.1);
+      const decay = kind === 'medkit' ? 0.48 : 0.24;
       g.gain.setValueAtTime(0.001, start);
-      g.gain.linearRampToValueAtTime(kind === 'quiz_err' ? 0.075 : 0.1, start + 0.02);
-      g.gain.exponentialRampToValueAtTime(0.001, start + 0.24);
+      g.gain.linearRampToValueAtTime(kind === 'quiz_err' ? 0.075 : kind === 'medkit' ? 0.078 : 0.1, start + 0.025);
+      g.gain.exponentialRampToValueAtTime(0.001, start + decay);
       osc.connect(lp).connect(g).connect(this.ctx.destination);
       osc.start(start);
-      osc.stop(start + 0.26);
+      osc.stop(start + decay + 0.03);
     });
   }
 

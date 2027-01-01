@@ -389,6 +389,8 @@ export const HOUSE_COLLIDERS: readonly HouseColliderBox[] = [
   { id: 'sofa_keluarga', minX: -1.45, maxX: 0.65, minZ: -2.45, maxZ: -1.55, kind: 'furniture' },
   { id: 'coffee_keluarga', minX: -1.0, maxX: 0.2, minZ: -1.15, maxZ: -0.45, kind: 'furniture' },
   { id: 'tv_keluarga', minX: -1.15, maxX: 0.45, minZ: 0.35, maxZ: 0.98, kind: 'furniture' },
+  { id: 'console_keluarga', minX: -2.26, maxX: -1.1, minZ: -4.26, maxZ: -3.74, kind: 'furniture' },
+  { id: 'side_table_hall', minX: -3.06, maxX: -2.46, minZ: 1.24, maxZ: 1.72, kind: 'furniture' },
 
   { id: 'dining_table', minX: 3.3, maxX: 5.3, minZ: -1.35, maxZ: 0.35, kind: 'furniture', crouchPassable: true },
   { id: 'dining_sideboard', minX: 6.1, maxX: 6.85, minZ: -1.8, maxZ: 0.6, kind: 'furniture' },
@@ -1005,6 +1007,8 @@ export function evaluateHousePhaseState(params: {
   magnitude: number;
   quakeIntensity: number;
   prepTimeRemaining: number | null;
+  aftershockWarningSec: number | null;
+  aftershockExpectedMag: number | null;
 } {
   const { elapsedSec, isAtAssembly, allFamilySafe } = params;
   const prepDone = params.prepDone ?? true;
@@ -1017,6 +1021,7 @@ export function evaluateHousePhaseState(params: {
   const aftershockStartSec = quakeEndSec + 25.0;
   const aftershockEndSec = aftershockStartSec + 7.0 + Math.round(severity * 4);
   const aftershockMag = Number(Math.max(4.5, baseMag - 1.3).toFixed(1));
+  const aftershockWarnLeadSec = 4.5;
 
   if (isAtAssembly && allFamilySafe && prepDone) {
     return {
@@ -1025,6 +1030,8 @@ export function evaluateHousePhaseState(params: {
       magnitude: 0,
       quakeIntensity: 0,
       prepTimeRemaining: null,
+      aftershockWarningSec: null,
+      aftershockExpectedMag: null,
     };
   }
   if (!prepDone && elapsedSec < HOUSE_PREP_DURATION_SEC) {
@@ -1034,6 +1041,8 @@ export function evaluateHousePhaseState(params: {
       magnitude: 0,
       quakeIntensity: 0,
       prepTimeRemaining: Math.max(0, HOUSE_PREP_DURATION_SEC - elapsedSec),
+      aftershockWarningSec: null,
+      aftershockExpectedMag: null,
     };
   }
 
@@ -1045,6 +1054,8 @@ export function evaluateHousePhaseState(params: {
       magnitude: 0,
       quakeIntensity: 0,
       prepTimeRemaining: null,
+      aftershockWarningSec: null,
+      aftershockExpectedMag: null,
     };
   }
   if (sinceQuake < quakeEndSec) {
@@ -1056,6 +1067,8 @@ export function evaluateHousePhaseState(params: {
       magnitude: baseMag,
       quakeIntensity: Math.max(0.22, Math.min(1.0, intensity)),
       prepTimeRemaining: null,
+      aftershockWarningSec: null,
+      aftershockExpectedMag: null,
     };
   }
   // Brief aftershock window if player is still inside
@@ -1066,14 +1079,24 @@ export function evaluateHousePhaseState(params: {
       magnitude: aftershockMag,
       quakeIntensity: Math.min(0.85, 0.36 + severity * 0.42),
       prepTimeRemaining: null,
+      aftershockWarningSec: null,
+      aftershockExpectedMag: null,
     };
   }
+  const warningActive =
+    !isAtAssembly &&
+    sinceQuake >= aftershockStartSec - aftershockWarnLeadSec &&
+    sinceQuake < aftershockStartSec;
   return {
     phase: 'evacuation',
     phaseLabel: 'Evakuasi Keluarga',
     magnitude: Number(Math.max(0.4, severity * 0.8).toFixed(1)),
     quakeIntensity: 0,
     prepTimeRemaining: null,
+    aftershockWarningSec: warningActive
+      ? Math.max(0, Number((aftershockStartSec - sinceQuake).toFixed(2)))
+      : null,
+    aftershockExpectedMag: warningActive ? aftershockMag : null,
   };
 }
 

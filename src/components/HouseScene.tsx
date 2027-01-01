@@ -5,6 +5,16 @@ import {
   computeHudEmitInterval,
   computeShadowRefreshInterval,
 } from '../game/renderPerf';
+import { resolveHouseFootstepSurface } from '../game/footstepSurface';
+import { computeLayeredCameraShake } from '../game/shakeAndDust';
+import {
+  projectWorldToMapNorm,
+  recordRouteMistakeWithTrail,
+  recordRoutePoint,
+  type RouteDetourSummary,
+  type RouteMistake,
+  type RoutePoint,
+} from '../game/routeReplay';
 import {
   EMERGENCY_BAG_ITEMS,
   EMERGENCY_BAG_MAX_SLOTS,
@@ -14,7 +24,6 @@ import {
   HOUSE_MEDKITS,
   HOUSE_OBSTACLES,
   HOUSE_PREP_DURATION_SEC,
-  HOUSE_QUIZ_BANK,
   HOUSE_ROOMS,
   HOUSE_SHELTER_SPOTS,
   HOUSE_STOVE_FIRE_POS,
@@ -63,7 +72,7 @@ import {
   evaluateCascadingExposure,
 } from '../game/cascadingHazards';
 import { HOUSE_WORLD_PROP_TOTAL, buildHouseWorld } from '../game/houseWorldBuilder';
-import { buildPlayerCharacter, type CharacterRig } from '../game/playerCharacter';
+import { buildPlayerCharacter, type ActionPose, type CharacterRig } from '../game/playerCharacter';
 import type { OfficeMaterials } from '../game/sceneBuilders';
 import {
   computeFloorChevronAngle,
@@ -71,6 +80,7 @@ import {
   dampAngleRad,
   resolveNavTargetColors,
   sampleSeismicNoise,
+  type AftershockWarningInfo,
   type FloorQuizQuestion,
   type GameMode,
   type MinimapNpcPin,
@@ -86,12 +96,19 @@ import {
 } from '../game/cameraZoom';
 import { recordSplitPoint, shuffleQuizOptions } from '../game/progression';
 import {
+  applyPlayerCalmAction,
+  computeNpcPanicStep,
+  getNpcPanicTier,
+  pickCalmReassuranceLine,
   pickHouseFamilyDialogue,
+  pickMedkitReliefLine,
   shouldEmitNpcDialogue,
   type HouseFamilyDialogueTrigger,
+  type NpcPanicSnapshot,
   type NpcSpeechBubbleState,
 } from '../game/npcDialogues';
 import { ROCKETBOX_PLAYER_URL } from '../game/rocketboxLoader';
+import { disposeSceneResources } from '../game/renderPerf';
 import { EarthquakeAudioEngine } from '../utils/audioEngine';
 import { playNpcDialogCueMp3, preloadNpcDialogCueMp3s } from '../utils/npcCueAudio';
 import { createProceduralPBR, disposePBRSet } from '../utils/polyHavenLoader';
@@ -131,6 +148,7 @@ export interface HouseRunResult {
   medkitsUsed?: number;
   distanceTraveled?: number;
   splitTimes?: Array<{ distanceM: number; elapsedSec: number }>;
+  routeReplay?: import('../game/routeReplay').RouteReplayData;
 }
 
 interface HouseSceneProps {
@@ -386,6 +404,7 @@ export default function HouseScene({
     const renderer = new THREE.WebGLRenderer({
       antialias: !isMobile,
       powerPreference: 'high-performance',
+      preserveDrawingBuffer: false,
     });
     const gl = renderer.getContext();
     const dbg = gl.getExtension('WEBGL_debug_renderer_info');
@@ -675,6 +694,7 @@ export default function HouseScene({
     let houseCamPullDist = 5.4;
     let houseCamInit = false;
     let houseCamBlend = cameraModeRef.current === 'first' ? 0 : 1;
+    let houseCrouchCamBlend = 0;
     const _houseSmoothCam = new THREE.Vector3();
     const _houseSmoothLook = new THREE.Vector3();
     const _house1pPos = new THREE.Vector3();
@@ -691,11 +711,21 @@ export default function HouseScene({
       const h = ev.blockerBox.maxY - ev.blockerBox.minY;
       const cx = (ev.blockerBox.minX + ev.blockerBox.maxX) * 0.5;
       const cz = (ev.blockerBox.minZ + ev.blockerBox.maxZ) * 0.5;
-      const vis = buildDynamicCollapseMesh(w, d, h, ev.detourWaypoint.x, ev.detourWaypoint.z, cx, cz, 'wood');
+      const vis = buildDynamicCollapseMesh(
+        w,
+        d,
+        h,
+        ev.detourWaypoint.x,
+        ev.detourWaypoint.z,
+        cx,
+        cz,
+        ev.theme ?? 'wood',
+      );
       vis.root.position.set(cx, 0, cz);
       scene.add(vis.root);
       return { ev, vis, cx, cz };
     });
+    const bypassedHouseDetours = new Set<string>();
     let houseQuakeStress = 0;
     let obstaclesWereActive = false;
 
@@ -819,13 +849,19 @@ export default function HouseScene({
     let stoveFireOut = !isHouseStoveFireActive(targetMagnitudeRef.current || 6.4);
     const usedMedkitIds = new Set<string>();
     let medkitHealedAt = 0;
+    let actionPulseTimer = 0;
+    let actionPulseDur = 1.0;
+    let actionPulsePose: ActionPose = 'use_medkit';
     let electricFlash = 0;
     let damageFlash = 0;
+    let houseTrauma = 0;
     let smokeLevel = 0;
     let minFocus = 100;
     let aftershockProtected = false;
     let distanceTraveled = 0;
     let splitTimes: SplitTimePoint[] = [];
+    let routePoints: RoutePoint[] = [];
+    let routeMistakes: RouteMistake[] = [];
     let zoneLesson: ZoneLessonToast | null = null;
     let zoneLessonTimer = 0;
     const seenZoneLessons = new Set<HouseZoneLessonKey>();
@@ -855,6 +891,8 @@ export default function HouseScene({
     let announcedShaking = false;
     let announcedEvac = false;
     let announcedAftershock = false;
+    let houseWarnWasActive = false;
+    let houseWarnAudioCooldown = 0;
     let activeNpcBubble: {
       npcId: string;
       speaker: string;
@@ -890,6 +928,16 @@ export default function HouseScene({
       });
     };
     preloadNpcDialogCueMp3s();
+    const npcPanicLevels = new Map<string, number>();
+    let pendingCalmNpcId: string | null = null;
+    let lastCalmActionAt = -999;
+    let calmQuickRequested = false;
+    let npcCalmSeed = 0;
+    const onCalmNpcEvent = (e: Event) => {
+      const detail = (e as CustomEvent<{ npcId?: string }>).detail;
+      if (detail?.npcId) pendingCalmNpcId = detail.npcId;
+    };
+    window.addEventListener('sgk-calm-npc', onCalmNpcEvent);
     let prevInteractKeyDown = false;
     let pendingInteractTap = false;
 
@@ -1149,6 +1197,9 @@ export default function HouseScene({
         touchInputRef.current.crouching = isCrouching;
         prevTouchCrouch = isCrouching;
       }
+      if (e.code === 'KeyQ' && !e.repeat) {
+        calmQuickRequested = true;
+      }
     };
     const onKeyUp = (e: KeyboardEvent) => {
       keys.delete(e.code);
@@ -1405,7 +1456,8 @@ export default function HouseScene({
               const stride = effectiveCrouching ? 0.92 : sprinting ? 1.55 : 1.25;
               if (stepAccum >= stride) {
                 stepAccum = 0;
-                audio.playFootstep(effectiveCrouching);
+                const houseSurface = resolveHouseFootstepSurface(px, pz);
+                audio.playFootstep(effectiveCrouching, houseSurface, sprinting);
               }
             }
           }
@@ -1556,6 +1608,40 @@ export default function HouseScene({
           if (elderOrClosest) emitFamilyBubble(elderOrClosest, 'aftershock', 'high');
         }
 
+        const houseAftershockWarning: AftershockWarningInfo | null =
+          !isPrepPhase &&
+          !playerInYard &&
+          phState.aftershockWarningSec !== null &&
+          phState.aftershockExpectedMag !== null
+            ? {
+                active: true,
+                secondsLeft: phState.aftershockWarningSec,
+                progress: THREE.MathUtils.clamp(1 - phState.aftershockWarningSec / 4.5, 0, 1),
+                expectedMagnitude: phState.aftershockExpectedMag,
+                source: 'house',
+              }
+            : null;
+        if (houseAftershockWarning) {
+          if (!houseWarnWasActive) {
+            houseWarnWasActive = true;
+            audio.playAftershockEarlyWarning('onset', 0.45);
+            houseWarnAudioCooldown = EarthquakeAudioEngine.computeCadenceSec(
+              houseAftershockWarning.secondsLeft,
+            );
+          } else {
+            houseWarnAudioCooldown -= rawDt;
+            if (houseWarnAudioCooldown <= 0) {
+              audio.playAftershockEarlyWarning('pulse', houseAftershockWarning.progress);
+              houseWarnAudioCooldown = EarthquakeAudioEngine.computeCadenceSec(
+                houseAftershockWarning.secondsLeft,
+              );
+            }
+          }
+        } else {
+          houseWarnWasActive = false;
+          houseWarnAudioCooldown = 0;
+        }
+
         // Prep-phase item pick-up & bag drop-off
         let nearestItemObj: { id: string; dist: number } | null = null;
         nearBagDrop = false;
@@ -1672,7 +1758,7 @@ export default function HouseScene({
                 gasClosed = true;
                 audio.playValveTurn();
                 radio.broadcast(
-                  'Regulator Gas LPG berhasil ditutup! Aman dari risiko kebakaran.',
+                  'Regulator LPG ditutup.',
                   'safe',
                   'chime',
                   4800,
@@ -1683,7 +1769,7 @@ export default function HouseScene({
                 mcbTripped = true;
                 audio.playBreakerClunk();
                 radio.broadcast(
-                  'Panel MCB dimatikan! Arus listrik rumah diputus demi keamanan.',
+                  'Panel MCB dimatikan. Arus listrik terputus.',
                   'safe',
                   'chime',
                   4800,
@@ -1697,8 +1783,8 @@ export default function HouseScene({
                 }
                 radio.broadcast(
                   bagEval.hasFirstAid
-                    ? `Tas Siaga diambil (${bagEval.essentialCount}/6 esensial) · +20 HP P3K!`
-                    : `Tas Siaga diambil (${bagEval.essentialCount}/6 esensial).`,
+                    ? `Tas Siaga diambil (${bagEval.essentialCount}/6 barang penting) · +20 HP P3K!`
+                    : `Tas Siaga diambil (${bagEval.essentialCount}/6 barang penting).`,
                   'safe',
                   'chime',
                   5000,
@@ -1730,7 +1816,7 @@ export default function HouseScene({
           progress: number;
           eligible: boolean;
           blockedMessage: string | null;
-          actionPose: 'pickup_low' | 'spray_apar';
+          actionPose: 'pickup_low' | 'spray_apar' | 'use_medkit';
         } | null = null;
 
         if (obstaclesActive) {
@@ -1749,6 +1835,20 @@ export default function HouseScene({
                 stumbling = true;
                 damageFlash = 0.55;
                 health = Math.max(15, health - 4);
+                const mp = projectWorldToMapNorm('house', px, pz);
+                const hmResJ = recordRouteMistakeWithTrail(routeMistakes, routePoints, {
+                  id: `hm_${Math.round(elapsedSec * 10)}_j`,
+                  t: Math.max(0, elapsedSec - quakeStartSec),
+                  normX: mp.normX,
+                  normY: mp.normY,
+                  floorLabel: 'Dalam Rumah',
+                  kind: 'obstacle',
+                  title: `Tersandung ${obs.label.replace(/\s*\([^)]+\)/g, '')}`,
+                  tip: 'Lompati atau hindari rintangan rendah saat evakuasi.',
+                  severity: 'medium',
+                });
+                routeMistakes = hmResJ.mistakes;
+                routePoints = hmResJ.points;
                 audio.playDebrisImpact(0.65);
                 radio.broadcast(
                   isTouchNow
@@ -1764,6 +1864,20 @@ export default function HouseScene({
                 electricFlash = 0.85;
                 damageFlash = 0.65;
                 health = Math.max(15, health - 7);
+                const mp = projectWorldToMapNorm('house', px, pz);
+                const hmResC = recordRouteMistakeWithTrail(routeMistakes, routePoints, {
+                  id: `hm_${Math.round(elapsedSec * 10)}_c`,
+                  t: Math.max(0, elapsedSec - quakeStartSec),
+                  normX: mp.normX,
+                  normY: mp.normY,
+                  floorLabel: 'Dalam Rumah',
+                  kind: 'hazard',
+                  title: 'Terkena kabel listrik menjuntai',
+                  tip: 'Merunduk di bawah kabel atau matikan panel MCB terlebih dahulu.',
+                  severity: 'high',
+                });
+                routeMistakes = hmResC.mistakes;
+                routePoints = hmResC.points;
                 audio.playElectricZap(0);
                 radio.broadcast(
                   isTouchNow
@@ -1778,6 +1892,20 @@ export default function HouseScene({
                 obstacleHitCooldown = 1.35;
                 damageFlash = isProtectingHead ? 0.24 : 0.45;
                 health = Math.max(15, health - (isProtectingHead ? 2 : 3));
+                const mp = projectWorldToMapNorm('house', px, pz);
+                const hmResD = recordRouteMistakeWithTrail(routeMistakes, routePoints, {
+                  id: `hm_${Math.round(elapsedSec * 10)}_d`,
+                  t: Math.max(0, elapsedSec - quakeStartSec),
+                  normX: mp.normX,
+                  normY: mp.normY,
+                  floorLabel: 'Dalam Rumah',
+                  kind: 'damage',
+                  title: `Terkena ${obs.label.replace(/\s*\([^)]+\)/g, '')}`,
+                  tip: 'Ambil sisi aman atau lindungi kepala saat melewati reruntuhan.',
+                  severity: isProtectingHead ? 'medium' : 'high',
+                });
+                routeMistakes = hmResD.mistakes;
+                routePoints = hmResD.points;
                 audio.playGlassCrunch();
                 radio.broadcast(
                   isTouchNow
@@ -1833,7 +1961,7 @@ export default function HouseScene({
                 stoveFireOut = true;
                 audio.playExtinguisherSpray();
                 radio.broadcast(
-                  'Api kecil di kompor padam! Segera tutup regulator gas LPG.',
+                  'Api kompor padam. Segera tutup regulator LPG.',
                   'safe',
                   'chime',
                   4500,
@@ -1900,13 +2028,51 @@ export default function HouseScene({
                 progress: 0,
                 eligible: true,
                 blockedMessage: null,
-                actionPose: 'pickup_low',
+                actionPose: 'use_medkit',
               };
               if (interactTapped) {
                 usedMedkitIds.add(mk.id);
                 health = Math.min(100, health + 25);
-                medkitHealedAt = visualTimeSec;
-                audio.playNpcRescueChime();
+                medkitHealedAt = Date.now();
+                actionPulsePose = 'use_medkit';
+                actionPulseDur = 1.05;
+                actionPulseTimer = 1.05;
+                let nearestRelievedFam: FamilyNpcEntity | null = null;
+                let nearestRelievedDist = 10.5;
+                for (const fam of familyNpcs) {
+                  const dFam = Math.hypot(px - fam.x, pz - fam.z);
+                  if (fam.joined || dFam <= 10.5) {
+                    const prevP = npcPanicLevels.get(fam.def.id);
+                    if (prevP !== undefined) {
+                      npcPanicLevels.set(fam.def.id, applyPlayerCalmAction(prevP));
+                    }
+                  }
+                  if (fam.joined && !fam.inYard && dFam < nearestRelievedDist) {
+                    nearestRelievedDist = dFam;
+                    nearestRelievedFam = fam;
+                  }
+                }
+                const medPan = nearestRelievedFam
+                  ? computeSpatialAudioPan(px, pz, camYaw, nearestRelievedFam.x, nearestRelievedFam.z)
+                  : 0;
+                audio.playMedkitReliefChime(medPan);
+                if (nearestRelievedFam) {
+                  const reliefLine = pickMedkitReliefLine(npcCalmSeed++);
+                  lastBubbleGlobalSec = elapsedSec;
+                  lastBubbleByNpc.set(nearestRelievedFam.def.id, elapsedSec);
+                  activeNpcBubble = {
+                    npcId: nearestRelievedFam.def.id,
+                    speaker: nearestRelievedFam.def.name,
+                    roleLabel: nearestRelievedFam.def.roleLabel,
+                    emotion: reliefLine.emotion,
+                    text: reliefLine.text,
+                    ttl: 3.6,
+                  };
+                  playNpcDialogCueMp3('relieved', {
+                    muted: mutedRef.current,
+                    pan: medPan,
+                  });
+                }
                 radio.broadcast(
                   `${mk.label} digunakan! Kesehatan pulih +25 HP.`,
                   'safe',
@@ -1958,7 +2124,7 @@ export default function HouseScene({
             audio.playDebrisImpact(0.9);
             houseDust.triggerBurst(item.cx, 0.4, item.cz, 1.9);
             radio.broadcast(
-              `Balok atap runtuh! Ikuti ${item.ev.detourLabel}.`,
+              `${item.ev.hazardLabel ?? 'Balok atap runtuh'}! Ikuti ${item.ev.detourLabel}.`,
               'danger',
               'danger',
               4200,
@@ -1974,10 +2140,34 @@ export default function HouseScene({
             item.vis.detourGroup.visible = true;
             item.vis.fallingGroup.position.y = (1 - item.ev.fallProgress) * 2.55;
             item.vis.detourGroup.position.y = 0.02 + Math.sin(visualTimeSec * 4.5) * 0.015;
+            if (
+              Math.hypot(px - item.ev.detourWaypoint.x, pz - item.ev.detourWaypoint.z) <= 1.25 &&
+              !bypassedHouseDetours.has(item.ev.id)
+            ) {
+              bypassedHouseDetours.add(item.ev.id);
+              const dp = projectWorldToMapNorm('house', px, pz);
+              routePoints = recordRoutePoint(routePoints, {
+                t: Math.max(0, elapsedSec - quakeStartSec),
+                normX: dp.normX,
+                normY: dp.normY,
+                kind: 'detour',
+                label: item.ev.detourLabel,
+              });
+            }
           }
           if (stepRes.isSolid) {
             activeDynBoxesFrame.push({ id: item.ev.id, ...item.ev.blockerBox });
           }
+        }
+        // Record downsampled route breadcrumbs for post-run replay
+        if (!isPrepPhase && !finishHandledRef.current) {
+          const rp = projectWorldToMapNorm('house', px, pz);
+          routePoints = recordRoutePoint(routePoints, {
+            t: Math.max(0, elapsedSec - quakeStartSec),
+            normX: rp.normX,
+            normY: rp.normY,
+            kind: routePoints.length === 0 ? 'start' : isHoldingOn ? 'shelter' : 'move',
+          });
         }
 
         const npcSolidColliders = getHouseSolidObstacleColliders(
@@ -2003,7 +2193,7 @@ export default function HouseScene({
         px = playerReclampInit.x;
         pz = playerReclampInit.z;
 
-        // Update 4 Family NPCs (recruit radius boosted by whistle/masker!)
+        // Update 4 Family NPCs (recruit radius boosted by whistle!)
         const recruitRadius = bagPicked && bagEval.hasWhistle ? 4.8 : 2.3;
         for (let famIdx = 0; famIdx < familyNpcs.length; famIdx++) {
           const f = familyNpcs[famIdx];
@@ -2012,6 +2202,13 @@ export default function HouseScene({
             if (dPlayer <= recruitRadius && (phState.phase !== 'calm' || holdingInteract)) {
               f.joined = true;
               f.marker.material = markerMatJoined;
+              npcPanicLevels.set(
+                f.def.id,
+                applyPlayerCalmAction(npcPanicLevels.get(f.def.id) ?? 68),
+              );
+              actionPulsePose = 'help_npc';
+              actionPulseDur = 0.95;
+              actionPulseTimer = 0.95;
               audio.playNpcRescueChime();
               emitFamilyBubble(f, 'joined', 'high');
               radio.broadcast(
@@ -2126,6 +2323,27 @@ export default function HouseScene({
           f.marker.visible = !isPrepPhase && !f.inYard;
           f.marker.rotation.y = visualTimeSec * 2.2;
           const famDist = Math.hypot(f.x - px, f.z - pz);
+          if (!isPrepPhase) {
+            const famRole =
+              f.def.id === 'anak'
+                ? 'panicked'
+                : f.def.id === 'kakek' || f.def.id === 'nenek'
+                  ? 'senior'
+                  : 'support';
+            const curFamPanic = npcPanicLevels.get(f.def.id) ?? (famRole === 'panicked' ? 72 : 42);
+            const nextFamPanic = computeNpcPanicStep({
+              current: curFamPanic,
+              role: famRole,
+              quakeIntensity: phState.quakeIntensity,
+              aftershockActive: phState.phase === 'aftershock',
+              inSafeZone: f.inYard,
+              nearHazard: !gasClosed || (!stoveFireOut && obstaclesActive),
+              playerDist: famDist,
+              isRescued: f.joined,
+              dt: rawDt,
+            });
+            npcPanicLevels.set(f.def.id, nextFamPanic);
+          }
           const skipFarIdleFam = isMobile && !f.joined && famDist > 6.5 && frameCount % 2 !== famIdx % 2;
           if (!skipFarIdleFam) {
             f.rig.update({
@@ -2136,7 +2354,9 @@ export default function HouseScene({
               isCrouching: !f.joined && phState.phase === 'shaking',
               inShelter: false,
               isHoldingOn: false,
-              isProtectingHead: !f.joined && phState.phase === 'shaking',
+              isProtectingHead:
+                (!f.joined && phState.phase === 'shaking') ||
+                (!f.inYard && (npcPanicLevels.get(f.def.id) ?? 0) >= 68),
               isPushingDoor: false,
               breachPulse: 0,
               shakeIntensity: phState.quakeIntensity,
@@ -2147,6 +2367,18 @@ export default function HouseScene({
         // Update player rig & world visuals
         playerRig.root.position.set(px, jumpY, pz);
         playerRig.root.rotation.y = pYaw;
+        if (activeTaskId) {
+          actionPulseTimer = 0;
+        } else if (actionPulseTimer > 0) {
+          actionPulseTimer = Math.max(0, actionPulseTimer - rawDt);
+        }
+        const houseActionActive =
+          Boolean(activeTaskId) ||
+          (actionPulseTimer > 0 && !effectiveCrouching && !isHoldingOn && jumpY <= 0.08);
+        const housePulseProgress =
+          !activeTaskId && actionPulseTimer > 0 && actionPulseDur > 0
+            ? Math.max(0, Math.min(1, 1 - actionPulseTimer / actionPulseDur))
+            : undefined;
         playerRig.update({
           dt: rawDt,
           speed: isMoving ? speed : 0,
@@ -2159,7 +2391,7 @@ export default function HouseScene({
           inShelter,
           isHoldingOn,
           isProtectingHead,
-          isPushingDoor: false,
+          isPushingDoor: houseActionActive,
           actionPose:
             activeTaskId === 'gas_valve'
               ? 'turn_valve'
@@ -2167,9 +2399,11 @@ export default function HouseScene({
                 ? 'flip_switch'
                 : activeTaskId === 'tas_siaga'
                   ? 'pickup_low'
-                  : undefined,
-          actionProgress: taskProgress,
-          breachPulse: taskProgress,
+                  : actionPulseTimer > 0
+                    ? actionPulsePose
+                    : undefined,
+          actionProgress: activeTaskId ? taskProgress : housePulseProgress,
+          breachPulse: activeTaskId ? taskProgress : visualTimeSec * 2.1,
           shakeIntensity: phState.quakeIntensity,
         });
 
@@ -2193,6 +2427,12 @@ export default function HouseScene({
         });
 
         // Flashlight beam
+        houseCrouchCamBlend = dampScalarExp(
+          houseCrouchCamBlend,
+          isCrouching ? 1 : 0,
+          isCrouching ? 6.8 : 5.4,
+          rawDt,
+        );
         const needsLight = isNight || mcbTripped;
         flashlight.intensity = needsLight
           ? bagPicked && bagEval.hasFlashlight
@@ -2200,7 +2440,7 @@ export default function HouseScene({
             : 1.75
           : 0;
         flashlight.distance = bagPicked && bagEval.hasFlashlight ? 19 : 12;
-        flashlight.position.set(px, isCrouching ? 0.85 : 1.45, pz);
+        flashlight.position.set(px, THREE.MathUtils.lerp(1.45, 0.85, houseCrouchCamBlend), pz);
         flashlightTarget.position.set(
           px - Math.sin(camYaw) * 6,
           0.6,
@@ -2214,10 +2454,15 @@ export default function HouseScene({
         fillRimLight.intensity = isNight ? (mcbTripped ? 0.14 : 0.22) : 0.36;
 
         // Seismograph feed
+        const houseWarnTremor = houseAftershockWarning
+          ? 0.08 + 0.08 * houseAftershockWarning.progress
+          : 0;
         seismographValueRef.current =
           phState.quakeIntensity > 0.02
             ? sampleSeismicNoise(visualTimeSec, phState.quakeIntensity).seismographSignal
-            : sampleSeismicNoise(visualTimeSec, 0.04).seismographSignal * 0.15;
+            : houseAftershockWarning
+              ? sampleSeismicNoise(visualTimeSec, houseWarnTremor).seismographSignal
+              : sampleSeismicNoise(visualTimeSec, 0.04).seismographSignal * 0.15;
 
         // Earthquake audio rumble & ambient structural cracks (parity with Mode Gempa Kuat)
         const housePowerState: 'on' | 'flicker' | 'emergency' = mcbTripped
@@ -2225,9 +2470,12 @@ export default function HouseScene({
           : phState.quakeIntensity > 0.35
             ? 'flicker'
             : 'on';
+        const houseAudioIntensity = isPrepPhase
+          ? 0
+          : Math.max(phState.quakeIntensity, houseWarnTremor * 0.65);
         audio.update(
           rawDt,
-          isPrepPhase ? 0 : phState.quakeIntensity,
+          houseAudioIntensity,
           housePowerState,
           health,
           !isPrepPhase,
@@ -2295,6 +2543,38 @@ export default function HouseScene({
             medkitsUsed: usedMedkitIds.size,
             distanceTraveled: Math.round(distanceTraveled),
             splitTimes,
+            routeReplay: (() => {
+              const fin = projectWorldToMapNorm('house', px, pz);
+              const simDur = Math.max(1, Math.round(Math.max(0, elapsedSec - quakeStartSec)));
+              const finalPts = recordRoutePoint(routePoints, {
+                t: simDur,
+                normX: fin.normX,
+                normY: fin.normY,
+                kind: 'finish',
+              });
+              const detours: RouteDetourSummary[] = houseDynVisuals.map((item) => {
+                const bn = projectWorldToMapNorm('house', item.cx, item.cz);
+                const dn = projectWorldToMapNorm('house', item.ev.detourWaypoint.x, item.ev.detourWaypoint.z);
+                return {
+                  id: item.ev.id,
+                  label: item.ev.hazardLabel ?? item.ev.detourLabel,
+                  normX: bn.normX,
+                  normY: bn.normY,
+                  detourNormX: dn.normX,
+                  detourNormY: dn.normY,
+                  floorLabel: 'Dalam Rumah',
+                  triggered: item.ev.state !== 'armed',
+                  bypassedCleanly: bypassedHouseDetours.has(item.ev.id),
+                };
+              });
+              return {
+                mode: 'house',
+                durationSec: simDur,
+                points: finalPts,
+                mistakes: routeMistakes,
+                detours,
+              };
+            })(),
             ...scored,
           });
         }
@@ -2316,9 +2596,21 @@ export default function HouseScene({
         const panicPitch = focusBlur > 0.02 ? Math.cos(visualTimeSec * 2.1) * 0.01 * focusBlur : 0;
 
         // Camera update (third-person elevated cutaway or first-person indoor)
-        const quakeShake = phState.quakeIntensity * 0.14;
-        const shX = quakeShake > 0 ? Math.sin(visualTimeSec * 41) * quakeShake : 0;
-        const shY = quakeShake > 0 ? Math.cos(visualTimeSec * 37) * quakeShake * 0.7 : 0;
+        houseTrauma = Math.max(
+          damageFlash * 0.75,
+          houseTrauma - rawDt * 1.45,
+        );
+        const houseHoldDamp = isHoldingOn ? 0.28 : 1.0;
+        const houseShake = computeLayeredCameraShake(
+          visualTimeSec,
+          phState.quakeIntensity,
+          houseTrauma,
+          phState.magnitude || targetMagnitudeRef.current || 6.4,
+          houseHoldDamp,
+        );
+        const shX = houseShake.offsetX * 1.25;
+        const shY = houseShake.offsetY * 1.15;
+        const shZ = houseShake.offsetZ * 1.15;
 
         if (touchInputRef.current.zoomReset) {
           targetCamZoom = 1.0;
@@ -2338,9 +2630,10 @@ export default function HouseScene({
         const targetFov = THREE.MathUtils.clamp(
           THREE.MathUtils.lerp(70, isMobile ? 64 : 58, houseCamBlend) +
             (camZoom - 1.0) * 16 -
-            focusBlur * 4,
+            focusBlur * 4 +
+            houseShake.fovDelta,
           46,
-          88,
+          92,
         );
         if (Math.abs(camera.fov - targetFov) > 0.08) {
           camera.fov = dampScalarExp(camera.fov, targetFov, 8.5, rawDt);
@@ -2348,11 +2641,13 @@ export default function HouseScene({
         }
         const isPerspectiveBlending = houseCamBlend > 0.02 && houseCamBlend < 0.98;
         // 1P camera pose
-        const eyeY1p = isCrouching ? 0.72 : 1.54;
-        _house1pPos.set(px + shX, eyeY1p + shY, pz);
+        const eyeY1p = THREE.MathUtils.lerp(1.54, 0.72, houseCrouchCamBlend);
+        _house1pPos.set(px, eyeY1p, pz);
         _house1pLook.set(
           px - Math.sin(camYaw) * 4,
-          (isCrouching ? 0.65 : 1.4) - Math.sin(camPitch - 0.3) * 2.2 + panicPitch * 2.5,
+          THREE.MathUtils.lerp(1.4, 0.65, houseCrouchCamBlend) -
+            Math.sin(camPitch - 0.3) * 2.2 +
+            panicPitch * 2.5,
           pz - Math.cos(camYaw) * 4,
         );
         // 3P camera pose with smart wall clipping & asymmetric damping
@@ -2374,8 +2669,8 @@ export default function HouseScene({
         const cx = px + Math.sin(camYaw) * Math.cos(camPitch) * houseCamPullDist;
         const cy = Math.max(2.15, Math.sin(camPitch) * houseCamPullDist + 1.85);
         const cz = pz + Math.cos(camYaw) * Math.cos(camPitch) * houseCamPullDist;
-        _house3pPos.set(cx + shX, cy + shY, cz);
-        _house3pLook.set(px, 1.0, pz);
+        _house3pPos.set(cx, cy, cz);
+        _house3pLook.set(px, THREE.MathUtils.lerp(1.0, 0.62, houseCrouchCamBlend), pz);
 
         const desiredPos = _house1pPos.lerp(_house3pPos, houseCamBlend);
         const desiredLook = _house1pLook.lerp(_house3pLook, houseCamBlend);
@@ -2391,11 +2686,16 @@ export default function HouseScene({
         }
         world.setFrontCutaway(houseCamBlend > 0.2 && pz < 5.45 && _houseSmoothCam.z > 5.05);
         playerRig.setVisible(houseCamBlend > 0.22);
-        camera.position.copy(_houseSmoothCam);
+        camera.position.set(
+          _houseSmoothCam.x + shX,
+          _houseSmoothCam.y + shY,
+          _houseSmoothCam.z + shZ,
+        );
         camera.lookAt(_houseSmoothLook);
-        if (panicRoll !== 0) {
-          camera.rotation.z += panicRoll;
-        }
+        if (houseShake.rotX !== 0) camera.rotateX(houseShake.rotX);
+        if (houseShake.rotY !== 0) camera.rotateY(houseShake.rotY);
+        const totalRoll = houseShake.rotZ + panicRoll;
+        if (totalRoll !== 0) camera.rotateZ(totalRoll);
 
         // Direct DOM micro-updates (use scaleX to match HUD transform bar)
         if (healthBarRef.current) {
@@ -2403,7 +2703,9 @@ export default function HouseScene({
         }
         if (damageVignetteRef.current) {
           const lowHpVig = health < 35 ? (35 - health) / 50 : 0;
-          damageVignetteRef.current.style.opacity = `${Math.min(0.65, Math.max(phState.quakeIntensity * 0.25, lowHpVig, damageFlash * 0.45))}`;
+          const surgeVig =
+            houseShake.peakSurge * (0.22 + 0.1 * Math.abs(Math.sin(visualTimeSec * 15.0)));
+          damageVignetteRef.current.style.opacity = `${Math.min(0.75, Math.max(phState.quakeIntensity * 0.28, surgeVig, lowHpVig, damageFlash * 0.45))}`;
         }
 
         // Resolve active navigation target every frame (unified across 3D chevrons, beacon, and HUD waypoint)
@@ -2725,6 +3027,110 @@ export default function HouseScene({
             }
           }
 
+          let npcPanicIndicator: NpcPanicSnapshot | null = null;
+          if (!isPrepPhase && phState.phase !== 'resolved') {
+            let bestFam: FamilyNpcEntity | null = null;
+            let bestFamDist = 11.5;
+            let bestFamLevel = 0;
+            for (const cand of familyNpcs) {
+              if (cand.inYard) continue;
+              const lvl = npcPanicLevels.get(cand.def.id) ?? 0;
+              if (lvl < 34) continue;
+              const d = Math.hypot(px - cand.x, pz - cand.z);
+              if (d < bestFamDist || (d < 8.0 && lvl > bestFamLevel + 18)) {
+                bestFamDist = d;
+                bestFamLevel = lvl;
+                bestFam = cand;
+              }
+            }
+
+            if (calmQuickRequested) {
+              calmQuickRequested = false;
+              if (!pendingCalmNpcId && bestFam && bestFamDist <= 8.5) {
+                pendingCalmNpcId = bestFam.def.id;
+              }
+            }
+
+            if (pendingCalmNpcId) {
+              const targetCalm = familyNpcs.find((f) => f.def.id === pendingCalmNpcId && !f.inYard);
+              pendingCalmNpcId = null;
+              if (
+                targetCalm &&
+                elapsedSec - lastCalmActionAt >= 1.2 &&
+                Math.hypot(px - targetCalm.x, pz - targetCalm.z) <= 8.5
+              ) {
+                lastCalmActionAt = elapsedSec;
+                const reduced = applyPlayerCalmAction(npcPanicLevels.get(targetCalm.def.id) ?? 65);
+                npcPanicLevels.set(targetCalm.def.id, reduced);
+                for (const mate of familyNpcs) {
+                  if (
+                    mate.def.id !== targetCalm.def.id &&
+                    !mate.inYard &&
+                    Math.hypot(px - mate.x, pz - mate.z) <= 5.5
+                  ) {
+                    npcPanicLevels.set(
+                      mate.def.id,
+                      Math.max(10, (npcPanicLevels.get(mate.def.id) ?? 42) - 32),
+                    );
+                  }
+                }
+                const reassure = pickCalmReassuranceLine(npcCalmSeed++);
+                lastBubbleGlobalSec = elapsedSec;
+                lastBubbleByNpc.set(targetCalm.def.id, elapsedSec);
+                activeNpcBubble = {
+                  npcId: targetCalm.def.id,
+                  speaker: targetCalm.def.name,
+                  roleLabel: targetCalm.def.roleLabel,
+                  emotion: reassure.emotion,
+                  text: reassure.text,
+                  ttl: 3.4,
+                };
+                playNpcDialogCueMp3('relieved', {
+                  muted: mutedRef.current,
+                  pan: computeSpatialAudioPan(px, pz, camYaw, targetCalm.x, targetCalm.z),
+                });
+                if (!activeTaskId && !effectiveCrouching && !isHoldingOn && jumpY <= 0.08) {
+                  actionPulsePose = 'help_npc';
+                  actionPulseDur = 0.65;
+                  actionPulseTimer = 0.65;
+                }
+                audio.playNpcRescueChime();
+                focus = Math.min(100, focus + 4);
+                const cp = projectWorldToMapNorm('house', px, pz);
+                routePoints = recordRoutePoint(routePoints, {
+                  t: Math.max(0, elapsedSec - quakeStartSec),
+                  normX: cp.normX,
+                  normY: cp.normY,
+                  kind: 'calm',
+                  label: `Menenangkan ${targetCalm.def.name}`,
+                });
+                bestFamLevel = reduced;
+              }
+            }
+
+            if (bestFam && bestFamLevel >= 34) {
+              _projVec.set(bestFam.x, 1.72, bestFam.z).project(camera);
+              const pInFront = _projVec.z >= -1 && _projVec.z <= 1;
+              const pxScreen = _projVec.x * 0.5 + 0.5;
+              const pyScreen = -_projVec.y * 0.5 + 0.5;
+              const pOnScreen =
+                pInFront && pxScreen >= 0.08 && pxScreen <= 0.92 && pyScreen >= 0.14 && pyScreen <= 0.80;
+              npcPanicIndicator = {
+                npcId: bestFam.def.id,
+                speaker: bestFam.def.name,
+                level: Math.round(bestFamLevel),
+                tier: getNpcPanicTier(bestFamLevel),
+                screenX: THREE.MathUtils.clamp(pxScreen, 0.14, 0.86),
+                screenY: THREE.MathUtils.clamp(pyScreen, 0.18, 0.72),
+                onScreen: pOnScreen,
+                canCalm: bestFamDist <= 8.5 && elapsedSec - lastCalmActionAt >= 1.2,
+              };
+            }
+          } else {
+            calmQuickRequested = false;
+            pendingCalmNpcId = null;
+          }
+
           const prepPrompt = isPrepPhase
             ? carriedDef && nearBagDrop
               ? {
@@ -2931,6 +3337,8 @@ export default function HouseScene({
               totalWeightKg: liveBagEval.totalWeightKg,
             },
             npcBubble,
+            npcPanicIndicator,
+            aftershockWarning: houseAftershockWarning,
           };
           onHudUpdateRef.current(snapshot);
         }
@@ -3017,6 +3425,7 @@ export default function HouseScene({
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', clearInputs);
+      window.removeEventListener('sgk-calm-npc', onCalmNpcEvent);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
@@ -3074,6 +3483,7 @@ export default function HouseScene({
       disposePBRSet(fabMaps);
       disposePBRSet(metMaps);
       envTarget?.dispose();
+      disposeSceneResources(scene);
       renderer.dispose();
       renderer.forceContextLoss?.();
       if (renderer.domElement.parentNode === container) {
@@ -3099,7 +3509,7 @@ export default function HouseScene({
         >
           <div
             data-scrollable="true"
-            className="k3-panel rounded-2xl max-w-md w-full max-h-[90vh] overflow-y-auto p-5 text-[#FFFFFF] ui-modal-enter"
+            className="k3-panel rounded-2xl max-w-md w-full max-h-[90dvh] overflow-y-auto p-5 text-[#FFFFFF] ui-modal-enter"
           >
             <div className="text-[11px] font-bold uppercase tracking-wider text-[#fbbf24] mb-1">
               {quizUi.activeQuiz.title}

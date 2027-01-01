@@ -95,5 +95,17 @@
   "houseMedkitUsed": "/audio/houseMedkitUsed.mp3",
   "houseObsJump": "/audio/houseObsJump.mp3",
   "houseObsCrouch": "/audio/houseObsCrouch.mp3",
-  "houseObsDanger": "/audio/houseObsDanger.mp3"
+  "houseObsDanger": "/audio/houseObsDanger.mp3",
+  "npcCueUrgent": "/audio/npcCueUrgent.mp3",
+  "npcCueCalm": "/audio/npcCueCalm.mp3",
+  "npcCueSafe": "/audio/npcCueSafe.mp3",
+  "stepCeramic1": "/audio/stepCeramic1.mp3",
+  "stepCeramic2": "/audio/stepCeramic2.mp3",
+  "stepCeramic3": "/audio/stepCeramic3.mp3",
+  "stepCarpet1": "/audio/stepCarpet1.mp3",
+  "stepCarpet2": "/audio/stepCarpet2.mp3",
+  "stepCarpet3": "/audio/stepCarpet3.mp3",
+  "stepStairs1": "/audio/stepStairs1.mp3",
+  "stepStairs2": "/audio/stepStairs2.mp3",
+  "stepStairs3": "/audio/stepStairs3.mp3"
 }

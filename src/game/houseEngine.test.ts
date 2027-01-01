@@ -550,6 +550,56 @@ test('house obstacles, stove fire, and task hold duration scale with earthquake 
   assert.ok(getHouseTaskHoldScale(8.2) < getHouseTaskHoldScale(9.1));
 });
 
+test('evaluateHousePhaseState emits aftershock early warning before aftershockStartSec while indoors and clears in yard', () => {
+  // For M 8.2: shakeDurationSec=18 -> quakeEndSec=23 -> aftershockStartSec=48s, warns during [43.5, 48)
+  const earlyEvac = evaluateHousePhaseState({
+    elapsedSec: 30,
+    isAtAssembly: false,
+    allFamilySafe: false,
+    prepDone: true,
+    quakeStartSec: 0,
+    targetMagnitude: 8.2,
+  });
+  assert.equal(earlyEvac.phase, 'evacuation');
+  assert.equal(earlyEvac.aftershockWarningSec, null);
+
+  const imminent = evaluateHousePhaseState({
+    elapsedSec: 45.5,
+    isAtAssembly: false,
+    allFamilySafe: false,
+    prepDone: true,
+    quakeStartSec: 0,
+    targetMagnitude: 8.2,
+  });
+  assert.equal(imminent.phase, 'evacuation');
+  assert.equal(imminent.aftershockWarningSec, 2.5);
+  assert.ok(typeof imminent.aftershockExpectedMag === 'number' && imminent.aftershockExpectedMag >= 5.0);
+
+  // Suppresses warning once player safely reaches assembly yard
+  const inYard = evaluateHousePhaseState({
+    elapsedSec: 45.5,
+    isAtAssembly: true,
+    allFamilySafe: false,
+    prepDone: true,
+    quakeStartSec: 0,
+    targetMagnitude: 8.2,
+  });
+  assert.equal(inYard.aftershockWarningSec, null);
+  assert.equal(inYard.aftershockExpectedMag, null);
+
+  // Clears once aftershock shaking begins
+  const duringAftershock = evaluateHousePhaseState({
+    elapsedSec: 50,
+    isAtAssembly: false,
+    allFamilySafe: false,
+    prepDone: true,
+    quakeStartSec: 0,
+    targetMagnitude: 8.2,
+  });
+  assert.equal(duringAftershock.phase, 'aftershock');
+  assert.equal(duringAftershock.aftershockWarningSec, null);
+});
+
 
 
 

@@ -238,3 +238,105 @@ export function pickTsunamiCitizenDialogue(
   return list[idx] ?? list[0];
 }
 
+export type NpcPanicTier = 'calm' | 'anxious' | 'panic';
+
+export interface NpcPanicSnapshot {
+  npcId: string;
+  speaker: string;
+  level: number; // 0..100
+  tier: NpcPanicTier;
+  screenX: number; // 0..1 viewport projection
+  screenY: number; // 0..1 viewport projection
+  onScreen: boolean;
+  canCalm: boolean;
+}
+
+const CALM_REASSURANCE_LINES: readonly NpcDialogueLine[] = [
+  { emotion: 'relieved', text: 'Oke... napas dalam, aku ikut kamu!' },
+  { emotion: 'helpful', text: 'Terima kasih, aku lebih tenang sekarang!' },
+  { emotion: 'relieved', text: 'Baik, tetap merunduk dan jalan teratur.' },
+];
+
+export function pickCalmReassuranceLine(seed = 0): NpcDialogueLine {
+  const idx = Math.abs(Math.floor(seed)) % CALM_REASSURANCE_LINES.length;
+  return CALM_REASSURANCE_LINES[idx] ?? CALM_REASSURANCE_LINES[0];
+}
+
+const MEDKIT_RELIEF_LINES: readonly NpcDialogueLine[] = [
+  { emotion: 'relieved', text: 'Lukanya sudah dibalut, jauh lebih lega. Ayo lanjut!' },
+  { emotion: 'helpful', text: 'Terima kasih sudah diobati, aku kuat jalan lagi!' },
+  { emotion: 'relieved', text: 'Perbannya pas dan aman. Ayo terus menuju titik kumpul!' },
+];
+
+export function pickMedkitReliefLine(seed = 0): NpcDialogueLine {
+  const idx = Math.abs(Math.floor(seed)) % MEDKIT_RELIEF_LINES.length;
+  return MEDKIT_RELIEF_LINES[idx] ?? MEDKIT_RELIEF_LINES[0];
+}
+
+export function getNpcPanicTier(level: number): NpcPanicTier {
+  if (level >= 68) return 'panic';
+  if (level >= 34) return 'anxious';
+  return 'calm';
+}
+
+export function getNpcPanicLabel(tier: NpcPanicTier): string {
+  switch (tier) {
+    case 'panic':
+      return 'Panik';
+    case 'anxious':
+      return 'Cemas';
+    default:
+      return 'Tenang';
+  }
+}
+
+export function applyPlayerCalmAction(current: number): number {
+  const safe = Number.isFinite(current) ? current : 50;
+  return Math.max(8, safe - 52);
+}
+
+/**
+ * Pure deterministic panic meter integrator (0..100) for evacuation survivors.
+ * Panic rises during strong shaking, aftershocks, or near hazards, and eases
+ * in safe zones or when staying close to the player.
+ */
+export function computeNpcPanicStep(params: {
+  current: number;
+  role?: NpcRole;
+  quakeIntensity: number;
+  aftershockActive: boolean;
+  inSafeZone: boolean;
+  nearHazard: boolean;
+  playerDist: number;
+  isRescued: boolean;
+  dt: number;
+}): number {
+  const dt = Math.max(0, Math.min(0.25, params.dt));
+  if (params.inSafeZone) {
+    return Math.max(0, params.current - 22 * dt);
+  }
+
+  const roleSensitivity =
+    params.role === 'panicked'
+      ? 1.38
+      : params.role === 'senior' || params.role === 'injured'
+        ? 1.16
+        : params.role === 'support' || params.role === 'technician'
+          ? 0.78
+          : 1.0;
+
+  let target = params.quakeIntensity * 85 * roleSensitivity;
+  if (params.aftershockActive) target += 28;
+  if (params.nearHazard) target += 24;
+  if (!params.isRescued) target += 18;
+  if (params.playerDist < 4.0) {
+    target -= params.isRescued ? 24 : 10;
+  }
+
+  const clampedTarget = Math.max(0, Math.min(100, target));
+  const rate = clampedTarget > params.current ? 16 * roleSensitivity : 9.5;
+  const delta = (clampedTarget - params.current) * Math.min(1, rate * dt * 0.14);
+  return Math.max(0, Math.min(100, params.current + delta));
+}
+
+

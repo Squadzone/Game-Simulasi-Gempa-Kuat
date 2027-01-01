@@ -654,14 +654,6 @@ function loadTextureAsync(
   });
 }
 
-function pickUrlFromPolyHavenNode(node: unknown): string | null {
-  if (!node || typeof node !== 'object') return null;
-  const res1k = (node as Record<string, unknown>)['1k'];
-  if (!res1k || typeof res1k !== 'object') return null;
-  const formats = res1k as Record<string, { url?: string }>;
-  return formats.jpg?.url ?? formats.png?.url ?? null;
-}
-
 async function loadTextureSetFromUrls(
   kind: TextureKind | CoastalTextureKind,
   anisotropy: number,

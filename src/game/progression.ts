@@ -68,20 +68,20 @@ export interface BadgeDef {
 }
 
 export const K3_BADGES: readonly BadgeDef[] = [
-  { id: 'full_team', title: 'Tim Lengkap', desc: 'Ajak seluruh rekan (11 di gedung penuh) ke Titik Kumpul.' },
-  { id: 'speed_evac', title: 'Evakuasi Kilat', desc: 'Selesai ≤ 420 dtk gedung (210/180/150 dtk SD/SMP/SMA).' },
-  { id: 'quiz_master', title: 'Ahli Kuis', desc: 'Jawab seluruh kuis darurat dengan benar.' },
-  { id: 'sharp_inspector', title: 'Inspektur Teliti', desc: 'Selesaikan 3/3 cek kesiapan awal.' },
-  { id: 'dark_navigator', title: 'Penjelajah Gelap', desc: 'Tuntaskan mode Pemadaman atau Susulan Malam sampai aman.' },
-  { id: 'm91_survivor', title: 'Tangguh M 9.1', desc: 'Selamat dari simulasi magnitudo 9.1.' },
-  { id: 'no_elevator', title: 'Patuh Tangga', desc: 'Tidak menyentuh lift selama evakuasi.' },
-  { id: 'calm_rescuer', title: 'Pelindung Sigap', desc: 'Tetap berlindung saat gempa susulan.' },
-  { id: 'tsunami_hill_safe', title: 'Puncak Bukit Aman', desc: 'Capai Titik Kumpul Tsunami di perbukitan.' },
-  { id: 'tsunami_6_rescued', title: 'Penyelamat Pesisir', desc: 'Ajak seluruh 6 warga tugas selamat ke bukit.' },
-  { id: 'tsunami_m91_survivor', title: 'Penyintas Tsunami M 9.1', desc: 'Selamat dari skenario gelombang ekstrem M 9.1.' },
-  { id: 'house_bag_ready', title: 'Perakit Tas Siaga', desc: 'Susun 6/6 barang esensial Tas Siaga Keluarga.' },
-  { id: 'house_mitigation', title: 'Rumah Aman LPG & MCB', desc: 'Tutup katup gas, turunkan MCB & bawa Tas Siaga.' },
-  { id: 'house_family_safe', title: 'Keluarga Selamat', desc: 'Tuntun seluruh 4 anggota keluarga ke halaman aman.' },
+  { id: 'full_team', title: 'Tim Lengkap', desc: 'Ajak semua rekan (11 orang di gedung) sampai ke Titik Kumpul.' },
+  { id: 'speed_evac', title: 'Evakuasi Kilat', desc: 'Selesai cepat dalam batas waktu latihan gedung atau sekolah.' },
+  { id: 'quiz_master', title: 'Ahli Kuis', desc: 'Jawab semua pertanyaan kuis keselamatan dengan benar.' },
+  { id: 'sharp_inspector', title: 'Inspektur Teliti', desc: 'Selesaikan semua 3 pemeriksaan kesiapan awal sebelum gempa.' },
+  { id: 'dark_navigator', title: 'Penjelajah Gelap', desc: 'Selesaikan latihan Pemadaman atau Susulan Malam sampai selamat.' },
+  { id: 'm91_survivor', title: 'Tangguh M 9.1', desc: 'Selamat sampai titik kumpul pada gempa terkuat M 9.1.' },
+  { id: 'no_elevator', title: 'Patuh Tangga', desc: 'Selalu pakai tangga darurat dan tidak menyentuh lift.' },
+  { id: 'calm_rescuer', title: 'Pelindung Sigap', desc: 'Langsung merunduk dan lindungi kepala saat gempa susulan.' },
+  { id: 'tsunami_hill_safe', title: 'Puncak Bukit Aman', desc: 'Berhasil sampai ke Bukit Aman saat evakuasi tsunami.' },
+  { id: 'tsunami_6_rescued', title: 'Penyelamat Pesisir', desc: 'Bantu semua 6 warga naik ke Bukit Aman.' },
+  { id: 'tsunami_m91_survivor', title: 'Penyintas Tsunami M 9.1', desc: 'Selamat menghadapi gelombang besar tsunami M 9.1.' },
+  { id: 'house_bag_ready', title: 'Perakit Tas Siaga', desc: 'Masukkan 6 perlengkapan penting ke dalam Tas Siaga.' },
+  { id: 'house_mitigation', title: 'Rumah Aman LPG & MCB', desc: 'Tutup gas LPG, matikan listrik MCB, lalu bawa Tas Siaga.' },
+  { id: 'house_family_safe', title: 'Keluarga Selamat', desc: 'Ajak semua 4 anggota keluarga berkumpul di halaman aman.' },
 ];
 
 const RECORDS_STORAGE_KEY = 'sgk_mode_records_v1';

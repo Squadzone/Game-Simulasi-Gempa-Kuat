@@ -43,6 +43,14 @@ import {
   type DynamicRouteEvent,
 } from '../game/dynamicRoutes';
 import {
+  projectWorldToMapNorm,
+  recordRouteMistakeWithTrail,
+  recordRoutePoint,
+  type RouteDetourSummary,
+  type RouteMistake,
+  type RoutePoint,
+} from '../game/routeReplay';
+import {
   buildDynamicCollapseMesh,
   createDustBurstSystem,
   createShortCircuitArcSystem,
@@ -55,7 +63,7 @@ import {
   dampScalarExp,
 } from '../game/cascadingHazards';
 import { buildTsunamiWorld } from '../game/tsunamiWorldBuilder';
-import { buildPlayerCharacter, type CharacterRig } from '../game/playerCharacter';
+import { buildPlayerCharacter, type ActionPose, type CharacterRig } from '../game/playerCharacter';
 import type { OfficeMaterials } from '../game/sceneBuilders';
 import {
   computeFloorChevronAngle,
@@ -79,12 +87,19 @@ import {
 } from '../game/cameraZoom';
 import { recordSplitPoint, shuffleQuizOptions } from '../game/progression';
 import {
+  applyPlayerCalmAction,
+  computeNpcPanicStep,
+  getNpcPanicTier,
+  pickCalmReassuranceLine,
+  pickMedkitReliefLine,
   pickTsunamiCitizenDialogue,
   shouldEmitNpcDialogue,
+  type NpcPanicSnapshot,
   type NpcSpeechBubbleState,
   type TsunamiCitizenDialogueTrigger,
 } from '../game/npcDialogues';
 import { ROCKETBOX_PLAYER_URL } from '../game/rocketboxLoader';
+import { disposeSceneResources } from '../game/renderPerf';
 import { playNpcDialogCueMp3, preloadNpcDialogCueMp3s } from '../utils/npcCueAudio';
 import { createProceduralPBR, loadPolyHavenHDRI } from '../utils/polyHavenLoader';
 import { RadioAlertSystem, type RadioSubtitle } from '../utils/radioAlert';
@@ -622,6 +637,8 @@ export default function TsunamiScene({
     let tsCamPullDist = 7.8;
     let tsCamInit = false;
     let tsCamBlend = cameraModeRef.current === 'first' ? 0 : 1;
+    let tsCrouchCamBlend = 0;
+    const _tsSmoothPos = new THREE.Vector3();
     const _tsSmoothLook = new THREE.Vector3();
     const _ts1pPos = new THREE.Vector3();
     const _ts1pLook = new THREE.Vector3();
@@ -655,13 +672,14 @@ export default function TsunamiScene({
           ev.detourWaypoint.z,
           cx,
           cz,
-          'rock',
+          ev.theme ?? 'rock',
         );
         vis.root.position.set(cx, cy, cz);
         scene.add(vis.root);
         return { ev, vis, cx, cy, cz };
       });
     };
+    const bypassedTsunamiDetours = new Set<string>();
     rebuildTsunamiDynamicEvents(tsunamiDynSeed, presetRef.current.magnitude);
     let tsunamiQuakeStress = 0;
 
@@ -942,6 +960,9 @@ export default function TsunamiScene({
         lookAtSeaRef.current = next;
         camSnapYawRef.current = next ? Math.PI : 0;
       }
+      if (e.code === 'KeyQ' && !e.repeat) {
+        calmQuickRequested = true;
+      }
     };
     const onKeyUp = (e: KeyboardEvent) => {
       keys.delete(e.code);
@@ -1096,6 +1117,15 @@ export default function TsunamiScene({
       });
     };
     preloadNpcDialogCueMp3s();
+    const npcPanicLevels = new Map<string, number>();
+    let pendingCalmNpcId: string | null = null;
+    let lastCalmActionAt = -999;
+    let calmQuickRequested = false;
+    const onCalmNpcEvent = (e: Event) => {
+      const detail = (e as CustomEvent<{ npcId?: string }>).detail;
+      if (detail?.npcId) pendingCalmNpcId = detail.npcId;
+    };
+    window.addEventListener('sgk-calm-npc', onCalmNpcEvent);
     let lastInWaterUi = false;
     let breakerWarningEmitted = false;
     let frameCount = 0;
@@ -1109,11 +1139,16 @@ export default function TsunamiScene({
     let breakerCut = false;
     const usedMedkitIds = new Set<string>();
     let medkitHealedAt = 0;
+    let actionPulseTimer = 0;
+    let actionPulseDur = 1.0;
+    let actionPulsePose: ActionPose = 'use_medkit';
     let activeObstacleCue: 'jump' | 'crouch' | 'danger' | null = null;
     let minFocus = 100;
     let protectedDuringQuake = false;
     let distanceTraveled = 0;
     let splitTimes: SplitTimePoint[] = [];
+    let routePoints: RoutePoint[] = [];
+    let routeMistakes: RouteMistake[] = [];
     let zoneLesson: ZoneLessonToast | null = null;
     let zoneLessonTimer = 0;
     const seenZoneLessons = new Set<TsunamiZoneLessonKey>();
@@ -1153,6 +1188,9 @@ export default function TsunamiScene({
       protectedDuringQuake = false;
       distanceTraveled = 0;
       splitTimes = [];
+      routePoints = [];
+      routeMistakes = [];
+      bypassedTsunamiDetours.clear();
       zoneLesson = null;
       zoneLessonTimer = 0;
       seenZoneLessons.clear();
@@ -1164,6 +1202,10 @@ export default function TsunamiScene({
       activeNpcBubble = null;
       lastBubbleGlobalSec = -99;
       lastBubbleByNpc.clear();
+      npcPanicLevels.clear();
+      pendingCalmNpcId = null;
+      lastCalmActionAt = -999;
+      calmQuickRequested = false;
       lastInWaterUi = false;
       breakerWarningEmitted = false;
       jumpY = 0;
@@ -1179,6 +1221,9 @@ export default function TsunamiScene({
       breakerCut = false;
       usedMedkitIds.clear();
       medkitHealedAt = 0;
+      actionPulseTimer = 0;
+      actionPulseDur = 1.0;
+      actionPulsePose = 'use_medkit';
       activeObstacleCue = null;
       camYaw = 0;
       camPitch = 0.28;
@@ -1562,7 +1607,7 @@ export default function TsunamiScene({
           tsunamiDust.triggerBurst(item.cx, item.cy + 0.6, item.cz, 2.8);
           audio.playDebrisImpact(0.95);
           radio.broadcast(
-            `Longsor menutup sebagian jalan! Ambil ${item.ev.detourLabel}.`,
+            `${item.ev.hazardLabel ?? 'Longsor menutup sebagian jalan'}! Ambil ${item.ev.detourLabel}.`,
             'danger',
             'danger',
             4400,
@@ -1578,10 +1623,33 @@ export default function TsunamiScene({
           item.vis.detourGroup.visible = true;
           item.vis.fallingGroup.position.y = (1 - item.ev.fallProgress) * 4.2;
           item.vis.detourGroup.position.y = 0.06 + Math.sin(visualTimeSec * 4.5) * 0.02;
+          if (
+            Math.hypot(px - item.ev.detourWaypoint.x, pz - item.ev.detourWaypoint.z) <= 2.6 &&
+            !bypassedTsunamiDetours.has(item.ev.id)
+          ) {
+            bypassedTsunamiDetours.add(item.ev.id);
+            const dp = projectWorldToMapNorm('tsunami', px, pz);
+            routePoints = recordRoutePoint(routePoints, {
+              t: simTimeSec,
+              normX: dp.normX,
+              normY: dp.normY,
+              kind: 'detour',
+              label: item.ev.detourLabel,
+            });
+          }
         }
         if (stepRes.isSolid) {
           activeDynBoxes.push(item.ev.blockerBox);
         }
+      }
+      if (playing && !finishHandledRef.current) {
+        const tp = projectWorldToMapNorm('tsunami', px, pz);
+        routePoints = recordRoutePoint(routePoints, {
+          t: simTimeSec,
+          normX: tp.normX,
+          normY: tp.normY,
+          kind: routePoints.length === 0 ? 'start' : isCrouching ? 'shelter' : 'move',
+        });
       }
 
       const playerColliders = obstaclesActive
@@ -1669,6 +1737,20 @@ export default function TsunamiScene({
               stumbling = true;
               damageFlash = 0.55;
               health = Math.max(10, health - Math.round(5 * magDmgMul));
+              const mp = projectWorldToMapNorm('tsunami', px, pz);
+              const tmResJ = recordRouteMistakeWithTrail(routeMistakes, routePoints, {
+                id: `tm_${Math.round(simTimeSec * 10)}_j`,
+                t: simTimeSec,
+                normX: mp.normX,
+                normY: mp.normY,
+                floorLabel: 'Jalur Evakuasi',
+                kind: 'obstacle',
+                title: `Tersandung ${obs.label.replace(/\s*\([^)]+\)/g, '')}`,
+                tip: 'Lompati atau memutari rintangan saat berlari ke bukit.',
+                severity: 'medium',
+              });
+              routeMistakes = tmResJ.mistakes;
+              routePoints = tmResJ.points;
               audio.playDebrisImpact(0.65);
               radio.broadcast(
                 isTouchNow
@@ -1684,6 +1766,20 @@ export default function TsunamiScene({
               electricFlash = 0.85;
               damageFlash = 0.65;
               health = Math.max(10, health - Math.round(8 * magDmgMul));
+              const mp = projectWorldToMapNorm('tsunami', px, pz);
+              const tmResC = recordRouteMistakeWithTrail(routeMistakes, routePoints, {
+                id: `tm_${Math.round(simTimeSec * 10)}_c`,
+                t: simTimeSec,
+                normX: mp.normX,
+                normY: mp.normY,
+                floorLabel: 'Jalur Pantai',
+                kind: 'hazard',
+                title: 'Terkena kabel listrik pantai',
+                tip: 'Merunduk di bawah kabel atau putus panel listrik terlebih dahulu.',
+                severity: 'high',
+              });
+              routeMistakes = tmResC.mistakes;
+              routePoints = tmResC.points;
               audio.playElectricZap();
               radio.broadcast(
                 isTouchNow
@@ -1698,6 +1794,20 @@ export default function TsunamiScene({
               obstacleHitCooldown = 1.3;
               damageFlash = holdProtectPressed ? 0.25 : 0.45;
               health = Math.max(10, health - Math.round((holdProtectPressed ? 2 : 4) * magDmgMul));
+              const mp = projectWorldToMapNorm('tsunami', px, pz);
+              const tmResD = recordRouteMistakeWithTrail(routeMistakes, routePoints, {
+                id: `tm_${Math.round(simTimeSec * 10)}_d`,
+                t: simTimeSec,
+                normX: mp.normX,
+                normY: mp.normY,
+                floorLabel: 'Jalur Evakuasi',
+                kind: 'damage',
+                title: `Terkena ${obs.label.replace(/\s*\([^)]+\)/g, '')}`,
+                tip: 'Gunakan jalur alternatif di sisi jalan yang terbuka.',
+                severity: holdProtectPressed ? 'medium' : 'high',
+              });
+              routeMistakes = tmResD.mistakes;
+              routePoints = tmResD.points;
               radio.broadcast(
                 isTouchNow
                   ? `Hati-hati ${obs.label.replace(/\s*\([^)]+\)/g, '')}! Hindari atau lompati.`
@@ -1737,6 +1847,14 @@ export default function TsunamiScene({
       playerRig.root.position.set(px, py + jumpY, pz);
       playerRig.root.rotation.y = pYaw;
       const pSpeed = Math.hypot(pVelX, pVelZ);
+      if (actionPulseTimer > 0) {
+        actionPulseTimer = Math.max(0, actionPulseTimer - rawDt);
+      }
+      const tsPulseActive = actionPulseTimer > 0 && !isCrouching && jumpY <= 0.08;
+      const tsPulseProgress =
+        tsPulseActive && actionPulseDur > 0
+          ? Math.max(0, Math.min(1, 1 - actionPulseTimer / actionPulseDur))
+          : undefined;
       playerRig.update({
         dt: rawDt,
         speed: pSpeed,
@@ -1749,8 +1867,10 @@ export default function TsunamiScene({
         inShelter: false,
         isHoldingOn: false,
         isProtectingHead: holdProtectPressed,
-        isPushingDoor: false,
-        breachPulse: 0,
+        isPushingDoor: tsPulseActive,
+        actionPose: tsPulseActive ? actionPulsePose : undefined,
+        actionProgress: tsPulseProgress,
+        breachPulse: visualTimeSec * 2.1,
         shakeIntensity: tsState.quakeIntensity,
       });
 
@@ -1995,6 +2115,27 @@ export default function TsunamiScene({
         }
 
         const farDistFromPlayer = Math.hypot(npc.x - px, npc.z - pz);
+        if (playing && npc.def.isTaskNpc) {
+          const rLbl = npc.def.roleLabel.toLowerCase();
+          const citizenRole = rLbl.includes('lansia')
+            ? 'senior'
+            : rLbl.includes('anak')
+              ? 'panicked'
+              : 'worker';
+          const curP = npcPanicLevels.get(npc.def.id) ?? (citizenRole === 'panicked' ? 72 : 44);
+          const nextP = computeNpcPanicStep({
+            current: curP,
+            role: citizenRole,
+            quakeIntensity: tsState.quakeIntensity,
+            aftershockActive: tsState.phase === 'approaching' || tsState.phase === 'inundation',
+            inSafeZone: npc.reachedSafe,
+            nearHazard: tsState.phase === 'approaching' || tsState.phase === 'inundation',
+            playerDist: farDistFromPlayer,
+            isRescued: npc.recruited,
+            dt: rawDt,
+          });
+          npcPanicLevels.set(npc.def.id, nextP);
+        }
         const skipRemoteRigAnim =
           isMobile && !npc.def.isTaskNpc && farDistFromPlayer > 16 && frameCount % 2 !== npcIdx % 2;
         if (!skipRemoteRigAnim) {
@@ -2007,7 +2148,9 @@ export default function TsunamiScene({
             isCrouching: !npc.recruited && !npc.evacuating && tsState.quakeIntensity > 0.35,
             inShelter: false,
             isHoldingOn: false,
-            isProtectingHead: !npc.recruited && !npc.evacuating && tsState.quakeIntensity > 0.35,
+            isProtectingHead:
+              (!npc.recruited && !npc.evacuating && tsState.quakeIntensity > 0.35) ||
+              (npc.def.isTaskNpc && !npc.reachedSafe && (npcPanicLevels.get(npc.def.id) ?? 0) >= 68),
             isPushingDoor: false,
             breachPulse: 0,
             shakeIntensity: tsState.quakeIntensity,
@@ -2046,6 +2189,9 @@ export default function TsunamiScene({
       if (interactTriggerRef.current) {
         if (nearBreaker) {
           breakerCut = true;
+          actionPulsePose = 'flip_switch';
+          actionPulseDur = 0.80;
+          actionPulseTimer = 0.80;
           audio.playChime('quiz_ok');
           radio.broadcast(
             'Panel listrik pantai diputus.',
@@ -2057,8 +2203,44 @@ export default function TsunamiScene({
         } else if (nearMedkit) {
           usedMedkitIds.add(nearMedkit.id);
           health = Math.min(100, health + 25);
-          medkitHealedAt = visualTimeSec;
-          audio.playChime('rescue');
+          medkitHealedAt = Date.now();
+          actionPulsePose = 'use_medkit';
+          actionPulseDur = 1.05;
+          actionPulseTimer = 1.05;
+          audio.playChime('medkit');
+          let nearestRelievedCit: NpcEntity | null = null;
+          let nearestRelievedDist = 12.0;
+          for (const cit of npcs) {
+            if (!cit.def.isTaskNpc) continue;
+            const dCit = Math.hypot(px - cit.x, pz - cit.z);
+            if (cit.recruited || dCit <= 12.0) {
+              const prevP = npcPanicLevels.get(cit.def.id);
+              if (prevP !== undefined) {
+                npcPanicLevels.set(cit.def.id, applyPlayerCalmAction(prevP));
+              }
+            }
+            if (cit.recruited && !cit.reachedSafe && dCit < nearestRelievedDist) {
+              nearestRelievedDist = dCit;
+              nearestRelievedCit = cit;
+            }
+          }
+          if (nearestRelievedCit) {
+            const reliefLine = pickMedkitReliefLine(bubbleSeed++);
+            lastBubbleGlobalSec = simTimeSec;
+            lastBubbleByNpc.set(nearestRelievedCit.def.id, simTimeSec);
+            activeNpcBubble = {
+              npcId: nearestRelievedCit.def.id,
+              speaker: nearestRelievedCit.def.name,
+              roleLabel: nearestRelievedCit.def.roleLabel,
+              emotion: reliefLine.emotion,
+              text: reliefLine.text,
+              ttl: 3.6,
+            };
+            playNpcDialogCueMp3('relieved', {
+              muted: mutedRef.current,
+              pan: computeSpatialAudioPan(px, pz, camYaw, nearestRelievedCit.x, nearestRelievedCit.z),
+            });
+          }
           radio.broadcast(
             `${nearMedkit.label} digunakan (+25 HP).`,
             'safe',
@@ -2068,6 +2250,13 @@ export default function TsunamiScene({
           );
         } else if (nearestTask) {
           nearestTask.recruited = true;
+          npcPanicLevels.set(
+            nearestTask.def.id,
+            applyPlayerCalmAction(npcPanicLevels.get(nearestTask.def.id) ?? 68),
+          );
+          actionPulsePose = 'help_npc';
+          actionPulseDur = 0.95;
+          actionPulseTimer = 0.95;
           audio.playChime('rescue');
           emitCitizenBubble(nearestTask, 'joined', 'high');
           radio.broadcast(
@@ -2138,29 +2327,36 @@ export default function TsunamiScene({
       const isFirstPerson = cameraModeRef.current === 'first' && !lookAtSeaRef.current;
       tsCamBlend = dampScalarExp(tsCamBlend, isFirstPerson ? 0 : 1, 8.5, rawDt);
       const isPerspectiveBlending = tsCamBlend > 0.02 && tsCamBlend < 0.98;
+      const tsShake = computeLayeredCameraShake(
+        visualTimeSec,
+        tsState.quakeIntensity,
+        Math.min(0.88, tsState.quakeIntensity * 0.65),
+        activePreset.magnitude,
+        1,
+      );
       const baseFov = THREE.MathUtils.lerp(72, 64, tsCamBlend);
       const targetFov = THREE.MathUtils.clamp(
-        baseFov + (camZoom - 1.0) * 12 - focusBlur * 4,
+        baseFov + (camZoom - 1.0) * 12 - focusBlur * 4 + tsShake.fovDelta,
         48,
-        88,
+        92,
       );
       if (Math.abs(camera.fov - targetFov) > 0.08) {
         camera.fov = dampScalarExp(camera.fov, targetFov, 8.5, rawDt);
         camera.updateProjectionMatrix();
       }
-      const tsShake = computeLayeredCameraShake(
-        visualTimeSec,
-        tsState.quakeIntensity,
-        Math.min(0.65, tsState.quakeIntensity * 0.45),
-        activePreset.magnitude,
-        1,
-      );
       const shakeX = tsShake.offsetX * 1.4;
       const shakeY = tsShake.offsetY * 1.3;
+      const shakeZ = tsShake.offsetZ * 1.2;
 
       // 1P camera pose
-      const eyeY = py + jumpY + (isCrouching ? 0.92 : 1.62);
-      _ts1pPos.set(px + shakeX * 0.65, eyeY + shakeY * 0.65, pz);
+      tsCrouchCamBlend = dampScalarExp(
+        tsCrouchCamBlend,
+        isCrouching ? 1 : 0,
+        isCrouching ? 6.8 : 5.4,
+        rawDt,
+      );
+      const eyeY = py + jumpY + THREE.MathUtils.lerp(1.62, 0.92, tsCrouchCamBlend);
+      _ts1pPos.set(px, eyeY, pz);
       _ts1pLook.set(
         px + Math.sin(camYaw) * 6,
         eyeY - Math.sin(camPitch - 0.16) * 4 + panicPitch * 3,
@@ -2181,30 +2377,38 @@ export default function TsunamiScene({
       const hMid = getTsunamiTerrainHeight((px + camX) * 0.5, (pz + camZ) * 0.5);
       const hEnd = getTsunamiTerrainHeight(camX, camZ);
       const safeGroundY = Math.max(hMid + 1.15, hEnd + 1.35);
-      _camTarget.set(px, py + (lookAtSeaRef.current ? 1.85 : 1.65), pz);
+      const baseLookH = lookAtSeaRef.current ? 1.85 : 1.65;
+      _camTarget.set(px, py + THREE.MathUtils.lerp(baseLookH, 1.05, tsCrouchCamBlend), pz);
       _camDesired.set(
-        camX + shakeX,
-        Math.max(safeGroundY, py + (lookAtSeaRef.current ? 2.5 : 2.0) + Math.sin(camPitch) * tsCamPullDist) + shakeY,
+        camX,
+        Math.max(safeGroundY, py + (lookAtSeaRef.current ? 2.5 : 2.0) + Math.sin(camPitch) * tsCamPullDist),
         camZ,
       );
 
       _ts1pPos.lerp(_camDesired, tsCamBlend);
       _ts1pLook.lerp(_camTarget, tsCamBlend);
       if (!tsCamInit) {
-        camera.position.copy(_ts1pPos);
+        _tsSmoothPos.copy(_ts1pPos);
         _tsSmoothLook.copy(_ts1pLook);
         tsCamInit = true;
       } else {
         const followRate = isPerspectiveBlending ? 9.5 : 12.5;
         const k = 1 - Math.exp(-followRate * rawDt);
-        camera.position.lerp(_ts1pPos, k);
+        _tsSmoothPos.lerp(_ts1pPos, k);
         _tsSmoothLook.lerp(_ts1pLook, k);
       }
+      const shakeScale = THREE.MathUtils.lerp(0.75, 1.0, tsCamBlend);
+      camera.position.set(
+        _tsSmoothPos.x + shakeX * shakeScale,
+        _tsSmoothPos.y + shakeY * shakeScale,
+        _tsSmoothPos.z + shakeZ * shakeScale,
+      );
       playerRig.setVisible(tsCamBlend > 0.22);
       camera.lookAt(_tsSmoothLook);
-      if (panicRoll !== 0) {
-        camera.rotation.z += panicRoll;
-      }
+      if (tsShake.rotX !== 0) camera.rotateX(tsShake.rotX);
+      if (tsShake.rotY !== 0) camera.rotateY(tsShake.rotY);
+      const totalRoll = tsShake.rotZ + panicRoll;
+      if (totalRoll !== 0) camera.rotateZ(totalRoll);
 
       // Update live Seismograph waveform ref & HP bar ref smoothly every frame
       seismographValueRef.current = sampleSeismicNoise(
@@ -2215,8 +2419,11 @@ export default function TsunamiScene({
         healthBarRef.current.style.transform = `scaleX(${Math.max(0, health / 100)})`;
       }
       if (damageVignetteRef.current) {
-        damageVignetteRef.current.style.opacity =
-          inWater || health < 35 ? String(Math.min(0.65, inWater ? 0.45 : (35 - health) / 50)) : '0';
+        const surgeVig =
+          tsShake.peakSurge * (0.2 + 0.09 * Math.abs(Math.sin(visualTimeSec * 14.5)));
+        const dmgVig = inWater ? 0.45 : health < 35 ? (35 - health) / 50 : 0;
+        const finalVig = Math.min(0.68, Math.max(dmgVig, surgeVig));
+        damageVignetteRef.current.style.opacity = finalVig > 0.01 ? String(finalVig) : '0';
       }
 
       if (playing && !finishHandledRef.current) {
@@ -2267,6 +2474,38 @@ export default function TsunamiScene({
             protectedDuringQuake,
             distanceTraveled: Math.round(distanceTraveled),
             splitTimes,
+            routeReplay: (() => {
+              const fin = projectWorldToMapNorm('tsunami', px, pz);
+              const simDur = Math.max(1, Math.round(simTimeSec));
+              const finalPts = recordRoutePoint(routePoints, {
+                t: simDur,
+                normX: fin.normX,
+                normY: fin.normY,
+                kind: 'finish',
+              });
+              const detours: RouteDetourSummary[] = tsunamiDynVisuals.map((item) => {
+                const bn = projectWorldToMapNorm('tsunami', item.cx, item.cz);
+                const dn = projectWorldToMapNorm('tsunami', item.ev.detourWaypoint.x, item.ev.detourWaypoint.z);
+                return {
+                  id: item.ev.id,
+                  label: item.ev.hazardLabel ?? item.ev.detourLabel,
+                  normX: bn.normX,
+                  normY: bn.normY,
+                  detourNormX: dn.normX,
+                  detourNormY: dn.normY,
+                  floorLabel: 'Jalur Bukit',
+                  triggered: item.ev.state !== 'armed',
+                  bypassedCleanly: bypassedTsunamiDetours.has(item.ev.id),
+                };
+              });
+              return {
+                mode: 'tsunami',
+                durationSec: simDur,
+                points: finalPts,
+                mistakes: routeMistakes,
+                detours,
+              };
+            })(),
           });
         } else if (health <= 0) {
           finishHandledRef.current = true;
@@ -2301,6 +2540,38 @@ export default function TsunamiScene({
             protectedDuringQuake,
             distanceTraveled: Math.round(distanceTraveled),
             splitTimes,
+            routeReplay: (() => {
+              const fin = projectWorldToMapNorm('tsunami', px, pz);
+              const simDur = Math.max(1, Math.round(simTimeSec));
+              const finalPts = recordRoutePoint(routePoints, {
+                t: simDur,
+                normX: fin.normX,
+                normY: fin.normY,
+                kind: 'finish',
+              });
+              const detours: RouteDetourSummary[] = tsunamiDynVisuals.map((item) => {
+                const bn = projectWorldToMapNorm('tsunami', item.cx, item.cz);
+                const dn = projectWorldToMapNorm('tsunami', item.ev.detourWaypoint.x, item.ev.detourWaypoint.z);
+                return {
+                  id: item.ev.id,
+                  label: item.ev.hazardLabel ?? item.ev.detourLabel,
+                  normX: bn.normX,
+                  normY: bn.normY,
+                  detourNormX: dn.normX,
+                  detourNormY: dn.normY,
+                  floorLabel: 'Jalur Bukit',
+                  triggered: item.ev.state !== 'armed',
+                  bypassedCleanly: bypassedTsunamiDetours.has(item.ev.id),
+                };
+              });
+              return {
+                mode: 'tsunami',
+                durationSec: simDur,
+                points: finalPts,
+                mistakes: routeMistakes,
+                detours,
+              };
+            })(),
           });
         }
       }
@@ -2591,6 +2862,114 @@ export default function TsunamiScene({
           }
         }
 
+        let npcPanicIndicator: NpcPanicSnapshot | null = null;
+        if (playing) {
+          let bestCit: NpcEntity | null = null;
+          let bestCitDist = 14.0;
+          let bestCitLevel = 0;
+          for (const cand of npcs) {
+            if (!cand.def.isTaskNpc || cand.reachedSafe) continue;
+            const lvl = npcPanicLevels.get(cand.def.id) ?? 0;
+            if (lvl < 34) continue;
+            const d = Math.hypot(px - cand.x, pz - cand.z);
+            if (d < bestCitDist || (d < 8.5 && lvl > bestCitLevel + 18)) {
+              bestCitDist = d;
+              bestCitLevel = lvl;
+              bestCit = cand;
+            }
+          }
+
+          if (calmQuickRequested) {
+            calmQuickRequested = false;
+            if (!pendingCalmNpcId && bestCit && bestCitDist <= 9.0) {
+              pendingCalmNpcId = bestCit.def.id;
+            }
+          }
+
+          if (pendingCalmNpcId) {
+            const targetCalm = npcs.find(
+              (c) => c.def.id === pendingCalmNpcId && c.def.isTaskNpc && !c.reachedSafe,
+            );
+            pendingCalmNpcId = null;
+            if (
+              targetCalm &&
+              simTimeSec - lastCalmActionAt >= 1.2 &&
+              Math.hypot(px - targetCalm.x, pz - targetCalm.z) <= 9.0
+            ) {
+              lastCalmActionAt = simTimeSec;
+              const reduced = applyPlayerCalmAction(npcPanicLevels.get(targetCalm.def.id) ?? 68);
+              npcPanicLevels.set(targetCalm.def.id, reduced);
+              for (const mate of npcs) {
+                if (
+                  mate.def.id !== targetCalm.def.id &&
+                  mate.def.isTaskNpc &&
+                  !mate.reachedSafe &&
+                  Math.hypot(px - mate.x, pz - mate.z) <= 5.5
+                ) {
+                  npcPanicLevels.set(
+                    mate.def.id,
+                    Math.max(10, (npcPanicLevels.get(mate.def.id) ?? 45) - 32),
+                  );
+                }
+              }
+              const reassure = pickCalmReassuranceLine(bubbleSeed++);
+              lastBubbleGlobalSec = simTimeSec;
+              lastBubbleByNpc.set(targetCalm.def.id, simTimeSec);
+              activeNpcBubble = {
+                npcId: targetCalm.def.id,
+                speaker: targetCalm.def.name,
+                roleLabel: targetCalm.def.roleLabel,
+                emotion: reassure.emotion,
+                text: reassure.text,
+                ttl: 3.4,
+              };
+              playNpcDialogCueMp3('relieved', {
+                muted: mutedRef.current,
+                pan: computeSpatialAudioPan(px, pz, camYaw, targetCalm.x, targetCalm.z),
+              });
+              if (!isCrouching && jumpY <= 0.08) {
+                actionPulsePose = 'help_npc';
+                actionPulseDur = 0.65;
+                actionPulseTimer = 0.65;
+              }
+              audio.playChime('rescue');
+              focus = Math.min(100, focus + 4);
+              const cp = projectWorldToMapNorm('tsunami', px, pz);
+              routePoints = recordRoutePoint(routePoints, {
+                t: simTimeSec,
+                normX: cp.normX,
+                normY: cp.normY,
+                kind: 'calm',
+                label: `Menenangkan ${targetCalm.def.name}`,
+              });
+              bestCitLevel = reduced;
+            }
+          }
+
+          if (bestCit && bestCitDist <= 14.0 && bestCitLevel >= 34) {
+            _projVec.set(bestCit.x, bestCit.y + 1.72, bestCit.z).project(camera);
+            const pInFront = _projVec.z >= -1 && _projVec.z <= 1;
+            const pxScreen = _projVec.x * 0.5 + 0.5;
+            const pyScreen = -_projVec.y * 0.5 + 0.5;
+            const pOnScreen =
+              pInFront &&
+              pxScreen >= 0.08 &&
+              pxScreen <= 0.92 &&
+              pyScreen >= 0.12 &&
+              pyScreen <= 0.78;
+            npcPanicIndicator = {
+              npcId: bestCit.def.id,
+              speaker: bestCit.def.name,
+              level: Math.round(bestCitLevel),
+              tier: getNpcPanicTier(bestCitLevel),
+              screenX: THREE.MathUtils.clamp(pxScreen, 0.14, 0.86),
+              screenY: THREE.MathUtils.clamp(pyScreen, 0.18, 0.72),
+              onScreen: pOnScreen,
+              canCalm: bestCitDist <= 6.0 && simTimeSec - lastCalmActionAt >= 1.2,
+            };
+          }
+        }
+
         const tsPrompt = nearBreaker
           ? {
               id: TSUNAMI_COASTAL_BREAKER.id,
@@ -2607,7 +2986,7 @@ export default function TsunamiScene({
                 progress: 0,
                 eligible: true,
                 blockedMessage: null,
-                actionPose: 'pickup_low' as const,
+                actionPose: 'use_medkit' as const,
               }
             : nearestTask
               ? {
@@ -2762,6 +3141,7 @@ export default function TsunamiScene({
             lookingAtSea: lookAtSeaRef.current,
           },
           npcBubble,
+          npcPanicIndicator,
         };
         onHudUpdateRef.current(snapshot);
       }
@@ -2781,6 +3161,7 @@ export default function TsunamiScene({
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', clearAllInputs);
+      window.removeEventListener('sgk-calm-npc', onCalmNpcEvent);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
@@ -2845,6 +3226,7 @@ export default function TsunamiScene({
         scene.remove(r.mesh);
         r.mat.dispose();
       }
+      disposeSceneResources(scene);
       renderer.dispose();
       renderer.forceContextLoss?.();
       if (renderer.domElement.parentNode === container) {
@@ -2855,7 +3237,7 @@ export default function TsunamiScene({
 
   return (
     <div className="relative w-full h-full overflow-hidden select-none bg-[#0a1929]">
-      <div ref={mountRef} className="w-full h-full" />
+      <div ref={mountRef} className="w-full h-full touch-none" />
 
       {contextLost && (
         <div className="absolute inset-0 z-40 flex items-center justify-center bg-[#071526]/95 p-6 text-center">
@@ -2867,11 +3249,16 @@ export default function TsunamiScene({
       )}
 
       {mode === 'playing' && quizUi.activeQuiz && (
-        <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#060f1d]/86 p-4 pointer-events-auto ui-overlay-enter">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={quizUi.activeQuiz.title}
+          className="fixed inset-0 z-30 flex items-center justify-center bg-[#060f1d]/86 p-4 pointer-events-auto ui-overlay-enter"
+        >
           <div
             data-testid="tsunami-quiz-modal"
             data-scrollable="true"
-            className="k3-panel rounded-xl overflow-hidden max-w-md w-full max-h-[90vh] overflow-y-auto shadow-2xl ui-modal-enter"
+            className="k3-panel rounded-xl overflow-hidden max-w-md w-full max-h-[90dvh] overflow-y-auto shadow-2xl ui-modal-enter"
           >
             <div className="bg-[#16263c] px-4 py-3 border-b border-slate-400/25 flex items-center justify-between gap-2">
               <div className="text-xs sm:text-sm font-bold text-[#fbbf24]">

@@ -6,6 +6,7 @@ export type ActionPose =
   | 'turn_knob'
   | 'spray_apar'
   | 'help_npc'
+  | 'use_medkit'
   | 'pickup_low';
 
 export interface Vec3Euler {
@@ -69,8 +70,6 @@ const smoothstep = (edge0: number, edge1: number, x: number): number => {
 export function computeActionPose(input: ActionPoseInput): ActionPoseOutput {
   const { pose, breachPulse } = input;
   const cycle = breachPulse * Math.PI * 2;
-  const s = Math.sin(cycle);
-  const c = Math.cos(cycle);
   const hasProgress = typeof input.progress === 'number' && Number.isFinite(input.progress);
   const phase01 = hasProgress
     ? clamp01(input.progress!)
@@ -201,31 +200,112 @@ export function computeActionPose(input: ActionPoseInput): ActionPoseOutput {
     };
   }
 
-  if (pose === 'help_npc') {
-    // Grounded half-kneeling stance beside survivor, neutral flat back hinged at hips,
-    // gaze DOWN toward survivor, steady two-handed supportive brace (no arm waving).
-    const cue = 0.5 - 0.5 * Math.cos(cycle * 0.55);
+  if (pose === 'use_medkit') {
+    // Smooth, responsive 3-stage P3K first-aid sequence:
+    // 1) Ergonomic kneel & flip kit latch open (0.00..0.24)
+    // 2) Steady left-hand cradle + circular two-pass bandage wrap (0.24..0.74)
+    // 3) Gentle palm seal press & smooth knee rise back to ready stance (0.74..1.00)
+    const lower = hasProgress ? smoothstep(0.0, 0.24, phase01) : 1;
+    const rise = hasProgress ? smoothstep(0.75, 1.0, phase01) : 0;
+    const kneel = lower * (1 - rise);
+    const latchOpen = hasProgress
+      ? smoothstep(0.08, 0.20, phase01) * (1 - smoothstep(0.20, 0.32, phase01))
+      : 0;
+    const wrapBand = hasProgress
+      ? smoothstep(0.20, 0.31, phase01) * (1 - smoothstep(0.69, 0.80, phase01))
+      : 1;
+    const wrapOsc = hasProgress
+      ? Math.sin(clamp01((phase01 - 0.20) / 0.54) * Math.PI * 4)
+      : Math.sin(cycle * 0.96);
+    const sealPress = hasProgress
+      ? Math.sin(clamp01((phase01 - 0.65) / 0.16) * Math.PI) * 0.58
+      : 0;
+    const wrap = wrapOsc * wrapBand;
+    const breathe = Math.sin(cycle * 1.15) * 0.014 * kneel;
 
     return {
-      hipY: 0.50 + cue * 0.04,
-      pelvisPitch: -0.22,
-      pelvisYaw: -0.12,
-      pelvisRoll: -0.03,
-      spine: { x: -0.08, y: -0.08, z: 0 },
-      chest: { x: -0.04, y: -0.06, z: 0 },
-      neck: { x: -0.16, y: 0.08, z: 0 },
-      head: { x: -0.12, y: 0.05, z: 0 },
-      leftShoulder: { x: 1.24 + cue * 0.08, y: 0, z: -0.24 },
-      leftElbow: 0.88 - cue * 0.08,
-      rightShoulder: { x: 1.18 + cue * 0.10, y: 0, z: 0.22 },
-      rightElbow: 0.84 - cue * 0.06,
-      leftHip: { x: 1.32, y: -0.08, z: -0.14 },
-      leftKnee: -1.52,
-      rightHip: { x: 0.20, y: 0.08, z: 0.14 },
-      rightKnee: -1.24,
-      leftAnkleOverride: 0.18,
-      rightAnkleOverride: -0.56,
-      ankleOverrideBlend: 0.85,
+      hipY: lerp(0.88, 0.54, kneel) + rise * 0.025 - sealPress * 0.022,
+      pelvisPitch: lerp(-0.10, -0.26, kneel) - sealPress * 0.04,
+      pelvisYaw: lerp(0, -0.07, kneel) + breathe * 1.4,
+      pelvisRoll: -0.02 * kneel + breathe,
+      spine: {
+        x: lerp(-0.04, -0.10, kneel) - sealPress * 0.025,
+        y: lerp(0, -0.04, kneel) + wrap * 0.02,
+        z: 0,
+      },
+      chest: {
+        x: lerp(-0.02, -0.06, kneel),
+        y: lerp(0, -0.04, kneel) + wrap * 0.045,
+        z: 0,
+      },
+      neck: { x: lerp(-0.08, -0.24, kneel), y: 0.04 * kneel + wrap * 0.025, z: 0 },
+      head: { x: lerp(-0.04, -0.19, kneel), y: 0.03 * kneel + wrap * 0.025, z: 0 },
+      // Left forearm supports & steadies kit / wounded limb near chest-waist height
+      leftShoulder: {
+        x: lerp(0.78, 1.14, kneel) + sealPress * 0.06 - latchOpen * 0.05,
+        y: 0,
+        z: lerp(-0.18, -0.21, kneel),
+      },
+      leftElbow: lerp(0.96, 1.26, kneel) + sealPress * 0.08,
+      // Right hand lifts latch, wraps dressing cleanly around limb, then presses seal
+      rightShoulder: {
+        x: lerp(0.84, 1.20, kneel) + latchOpen * 0.14 + wrap * 0.20 + sealPress * 0.09,
+        y: 0,
+        z: lerp(0.18, 0.09, kneel) - wrap * 0.12,
+      },
+      rightElbow: lerp(0.86, 1.18, kneel) - latchOpen * 0.12 - wrap * 0.34 - sealPress * 0.10,
+      leftHip: { x: lerp(0.38, 1.28, kneel), y: -0.08 * kneel, z: -0.12 * kneel },
+      leftKnee: lerp(-0.46, -1.48, kneel),
+      rightHip: { x: lerp(0.12, 0.44, kneel), y: 0.08 * kneel, z: 0.12 * kneel },
+      rightKnee: lerp(-0.28, -1.34, kneel),
+      leftAnkleOverride: lerp(0.04, 0.20, kneel),
+      rightAnkleOverride: lerp(-0.08, -0.48, kneel),
+      ankleOverrideBlend: lerp(0.15, 0.84, kneel),
+    };
+  }
+
+  if (pose === 'help_npc') {
+    // Grounded half-kneeling rescue & calm reassurance beside survivor:
+    // - With progress [0..1]: lower (0..0.25) -> steady bilateral shoulder reassurance (0.25..0.72) -> lift up (0.72..1.0)
+    // - Without progress: calm grounded half-kneel with gentle breathing reassurance cadence (no erratic waving).
+    const cue = 0.5 - 0.5 * Math.cos(cycle * 0.58);
+    const lower = hasProgress ? smoothstep(0.0, 0.25, phase01) : 1;
+    const assistUp = hasProgress ? smoothstep(0.72, 1.0, phase01) : 0;
+    const kneel = lower * (1 - assistUp);
+    const steadyPulse = hasProgress
+      ? Math.sin(clamp01((phase01 - 0.22) / 0.50) * Math.PI * 2) * 0.5 + 0.5
+      : cue;
+    const support = steadyPulse * kneel;
+    const calmPat = hasProgress ? Math.sin(clamp01((phase01 - 0.26) / 0.44) * Math.PI * 3) * 0.045 * kneel : 0;
+
+    return {
+      hipY: lerp(0.85, 0.50, kneel) + support * 0.032 + assistUp * 0.02,
+      pelvisPitch: lerp(-0.10, -0.22, kneel),
+      pelvisYaw: lerp(-0.04, -0.11, kneel),
+      pelvisRoll: -0.025 * kneel,
+      spine: { x: lerp(-0.04, -0.08, kneel), y: lerp(-0.02, -0.07, kneel), z: 0 },
+      chest: { x: lerp(-0.02, -0.04, kneel), y: lerp(-0.02, -0.06, kneel) + calmPat * 0.35, z: 0 },
+      neck: { x: lerp(-0.04, -0.16, kneel), y: lerp(0.02, 0.08, kneel), z: 0 },
+      head: { x: lerp(-0.02, -0.12, kneel), y: lerp(0.01, 0.05, kneel), z: 0 },
+      leftShoulder: {
+        x: lerp(0.76, 1.24, kneel) + support * 0.08,
+        y: 0,
+        z: lerp(-0.16, -0.22, kneel),
+      },
+      leftElbow: lerp(0.98, 0.88, kneel) - support * 0.08,
+      rightShoulder: {
+        x: lerp(0.72, 1.19, kneel) + support * 0.09 + calmPat,
+        y: 0,
+        z: lerp(0.16, 0.20, kneel),
+      },
+      rightElbow: lerp(0.94, 0.84, kneel) - support * 0.06 - calmPat * 0.8,
+      leftHip: { x: lerp(0.32, 1.32, kneel), y: -0.08 * kneel, z: -0.14 * kneel },
+      leftKnee: lerp(-0.38, -1.52, kneel),
+      rightHip: { x: lerp(-0.04, 0.20, kneel), y: 0.08 * kneel, z: 0.14 * kneel },
+      rightKnee: lerp(-0.26, -1.24, kneel),
+      leftAnkleOverride: lerp(0.02, 0.18, kneel),
+      rightAnkleOverride: lerp(-0.08, -0.56, kneel),
+      ankleOverrideBlend: lerp(0.10, 0.85, kneel),
     };
   }
 

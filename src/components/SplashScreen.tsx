@@ -11,10 +11,13 @@ import ShowcaseAnimation from './ShowcaseAnimation';
 
 export const SPLASH_MIN_DURATION_MS = 4000;
 
+import { getSemanticAlertPalette } from '../game/hudStatus';
+
 interface SplashScreenProps {
   loadProgress: AssetLoadProgress;
   challengeMode?: ChallengeMode;
   studentGrade?: StudentGrade;
+  colorblindMode?: boolean;
   onComplete: () => void;
 }
 
@@ -26,7 +29,7 @@ const HOUSE_SLOTS_SHORT = ['Dapur', 'Tamu', 'Kamar', 'Teras', 'Halaman'] as cons
 export default function SplashScreen({
   loadProgress,
   challengeMode = 'normal',
-  studentGrade = 'sd',
+  colorblindMode = false,
   onComplete,
 }: SplashScreenProps) {
   const isStudent = challengeMode === 'student';
@@ -111,7 +114,12 @@ export default function SplashScreen({
           ctx.stroke();
 
           const peak = !isReady && t >= 1.1 && t <= 2.9;
-          ctx.strokeStyle = isReady ? '#22d37b' : peak ? '#ff5a36' : '#F5A623';
+          const palette = getSemanticAlertPalette(colorblindMode);
+          ctx.strokeStyle = isReady
+            ? palette.splashReady
+            : peak
+              ? palette.splashPeak
+              : palette.splashWarn;
           ctx.lineWidth = 2.4;
           ctx.lineJoin = 'round';
           ctx.beginPath();
@@ -146,7 +154,7 @@ export default function SplashScreen({
       window.clearTimeout(fadeTimer);
       window.clearTimeout(doneTimer);
     };
-  }, [loadProgress.allLoaded, onComplete]);
+  }, [loadProgress.allLoaded, onComplete, colorblindMode]);
 
   const stageSlots = isHouse
     ? HOUSE_SLOTS_SHORT

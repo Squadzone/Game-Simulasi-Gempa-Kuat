@@ -13,9 +13,12 @@ import {
 } from '../game/evacuationGuides';
 import type { ChallengeMode } from '../game/earthquakeEngine';
 
+import { getTsunamiPreset } from '../game/tsunamiEngine';
+
 interface EvacuationGuideModalProps {
   challengeMode: ChallengeMode;
   magLabel: string;
+  targetMagnitude?: number;
   gradeLabel?: string;
   isTouchDevice: boolean;
   onDismiss: () => void;
@@ -24,9 +27,11 @@ interface EvacuationGuideModalProps {
 function StepDiagram({
   visual,
   accentHex,
+  safeElevationM = 20,
 }: {
   visual: EvacuationStepVisual;
   accentHex: string;
+  safeElevationM?: number;
 }) {
   return (
     <svg
@@ -181,7 +186,7 @@ function StepDiagram({
             );
           })}
           <text x="160" y="118" textAnchor="middle" fill="#fcd34d" fontSize="9.5" fontWeight="700" letterSpacing="0.8">
-            PILIH 6 BARANG ESENSIAL TAS SIAGA
+            PILIH 6 BARANG PENTING TAS SIAGA
           </text>
         </g>
       )}
@@ -227,7 +232,7 @@ function StepDiagram({
           {/* Hill contour */}
           <path d="M 70 104 L 194 40 L 304 40 L 304 104 Z" fill="#0f3d2e" stroke="#10b981" strokeWidth="2.2" />
           <line x1="180" y1="40" x2="180" y2="104" stroke="rgba(110,231,183,0.4)" strokeDasharray="4 4" />
-          <text x="184" y="64" fill="#6ee7b7" fontSize="10" fontWeight="800">≥ 20m</text>
+          <text x="184" y="64" fill="#6ee7b7" fontSize="10" fontWeight="800">≥ {safeElevationM}m</text>
           {/* Runner climbing up */}
           <path d="M 96 90 L 172 48" stroke="#fcd34d" strokeWidth="2.5" strokeDasharray="5 4" />
           <circle cx="144" cy="54" r="7" fill="#6ee7b7" />
@@ -235,7 +240,7 @@ function StepDiagram({
           <line x1="256" y1="16" x2="256" y2="40" stroke="#6ee7b7" strokeWidth="2.5" />
           <path d="M 256 17 L 284 23 L 256 30 Z" fill="#10b981" />
           <text x="160" y="118" textAnchor="middle" fill="#6ee7b7" fontSize="9.5" fontWeight="700" letterSpacing="0.8">
-            CAPAI BUKIT AMAN ≥ 20 METER
+            CAPAI BUKIT AMAN ≥ {safeElevationM} METER
           </text>
         </g>
       )}
@@ -246,11 +251,16 @@ function StepDiagram({
 export default function EvacuationGuideModal({
   challengeMode,
   magLabel,
+  targetMagnitude,
   gradeLabel,
   isTouchDevice,
   onDismiss,
 }: EvacuationGuideModalProps) {
-  const guide = getEvacuationGuide(challengeMode);
+  const safeElevationM =
+    challengeMode === 'tsunami'
+      ? getTsunamiPreset(targetMagnitude ?? 9.1).safeElevationM
+      : undefined;
+  const guide = getEvacuationGuide(challengeMode, safeElevationM);
   const [stepIdx, setStepIdx] = useState(0);
 
   useEffect(() => {
@@ -370,7 +380,11 @@ export default function EvacuationGuideModal({
             key={activeStep.id}
             className="k3-recess rounded-xl p-3 flex flex-col gap-2.5 ui-panel-swap"
           >
-            <StepDiagram visual={activeStep.visual} accentHex={activeStep.accentHex} />
+            <StepDiagram
+              visual={activeStep.visual}
+              accentHex={activeStep.accentHex}
+              safeElevationM={safeElevationM ?? 20}
+            />
             <div>
               <div className="flex items-center justify-between gap-2 mb-0.5">
                 <span className="text-xs sm:text-sm font-bold text-white leading-snug">
@@ -399,7 +413,7 @@ export default function EvacuationGuideModal({
             )}
             <span>
               {isTouchDevice
-                ? 'Joystick kiri gerak · Geser kanan lihat · Cubit / +/- zoom · Tombol Lompat, Merangkak, Bertahan & Aksi'
+                ? 'Joystick kiri gerak · Geser kanan lihat · Cubit / +/- zoom · Ikon kanan: Lompat, Merunduk, Bertahan & Aksi'
                 : 'WASD gerak · Shift lari · Space lompat · C merangkak · E bertahan · F aksi · Scroll/+/- zoom'}
             </span>
           </div>
@@ -413,20 +427,21 @@ export default function EvacuationGuideModal({
               data-testid="guide-prev-btn"
               disabled={stepIdx === 0}
               onClick={() => setStepIdx((prev) => Math.max(0, prev - 1))}
-              className="k3-btn k3-btn-slate h-9 px-2.5 rounded-lg text-xs font-bold flex items-center gap-1 disabled:opacity-40 cursor-pointer disabled:cursor-default"
+              className="k3-btn k3-btn-slate w-9 h-9 rounded-lg flex items-center justify-center disabled:opacity-40 cursor-pointer disabled:cursor-default"
               aria-label="Langkah sebelumnya"
+              title="Langkah sebelumnya"
             >
               <ChevronLeft className="w-4 h-4" />
-              <span className="hidden sm:inline">Kembali</span>
             </button>
             {!isLast && (
               <button
                 type="button"
                 data-testid="guide-next-btn"
                 onClick={() => setStepIdx((prev) => Math.min(guide.steps.length - 1, prev + 1))}
-                className="k3-btn k3-btn-blue h-9 px-3 rounded-lg text-xs font-bold flex items-center gap-1 cursor-pointer"
+                className="k3-btn k3-btn-blue w-9 h-9 rounded-lg flex items-center justify-center cursor-pointer"
+                aria-label="Langkah berikutnya"
+                title="Langkah berikutnya"
               >
-                <span>Lanjut</span>
                 <ChevronRight className="w-4 h-4" />
               </button>
             )}

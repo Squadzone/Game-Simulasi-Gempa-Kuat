@@ -531,6 +531,29 @@ export const OFFICE_FURNITURE_PLACEMENTS: ReadonlyArray<FurniturePlacement> = [
   { floor: 'floor5', assetId: 'dining_chair_02', x: 3.65, y: 0, z: 9.02, w: 0.52, h: 0.88, d: 0.52, rotY: 0, fallbackColor: 0x4b5563 },
   { floor: 'floor5', assetId: 'television_02', x: 4.42, y: 1.55, z: -1.9, w: 0.14, h: 0.72, d: 1.18, rotY: -Math.PI / 2 },
   { floor: 'floor5', assetId: 'security_camera_01', x: -4.2, y: 2.76, z: 4.45, w: 0.26, h: 0.18, d: 0.28, rotY: -Math.PI * 0.35 },
+  // Floor 5 East co-working island (fills center-right empty floor, clear of Annex door & NPC-1)
+  { floor: 'floor5', assetId: 'metal_office_desk', x: 2.05, y: 0, z: -1.55, w: 1.5, h: 0.76, d: 0.78, rotY: 0, solid: true, fallbackColor: 0x64748b, addDesktopPc: true },
+  { floor: 'floor5', assetId: 'GreenChair_01', x: 2.05, y: 0, z: -0.78, w: 0.56, h: 0.88, d: 0.56, rotY: Math.PI, fallbackColor: 0x2b6e56 },
+  { floor: 'floor5', assetId: 'desk_lamp_arm_01', x: 1.46, y: 0.76, z: -1.76, w: 0.28, h: 0.44, d: 0.28, rotY: 0.35 },
+  { floor: 'floor5', assetId: 'binder_notebook', x: 2.56, y: 0.76, z: -1.42, w: 0.26, h: 0.08, d: 0.3, rotY: -0.2 },
+  { floor: 'floor5', assetId: 'modified_thermos', x: 2.58, y: 0.76, z: -1.76, w: 0.1, h: 0.26, d: 0.1, rotY: 0.3 },
+  // Floor 5 North window credenza (fills center gap beneath back window)
+  { floor: 'floor5', assetId: 'painted_wooden_cabinet', x: -0.15, y: 0, z: -6.18, w: 1.35, h: 0.68, d: 0.44, rotY: 0, solid: true, fallbackColor: 0x475569 },
+  { floor: 'floor5', assetId: 'binder_notebook', x: -0.48, y: 0.68, z: -6.16, w: 0.26, h: 0.08, d: 0.3, rotY: 0.15 },
+  { floor: 'floor5', assetId: 'office_notepads', x: 0.05, y: 0.68, z: -6.15, w: 0.26, h: 0.06, d: 0.2, rotY: -0.12 },
+  { floor: 'floor5', assetId: 'stationery_supplies', x: 0.36, y: 0.68, z: -6.18, w: 0.22, h: 0.15, d: 0.18, rotY: 0.2 },
+  // Floor 5 foreground Desk 2 chair & desktop props (chair non-solid so under-desk shelter stays clear)
+  { floor: 'floor5', assetId: 'GreenChair_01', x: -1.65, y: 0, z: 2.98, w: 0.56, h: 0.88, d: 0.56, rotY: Math.PI, fallbackColor: 0x2b6e56 },
+  { floor: 'floor5', assetId: 'classic_laptop', x: -1.42, y: 0.86, z: 2.02, w: 0.36, h: 0.24, d: 0.28, rotY: 0.12 },
+  { floor: 'floor5', assetId: 'desk_lamp_arm_01', x: -2.28, y: 0.86, z: 1.88, w: 0.28, h: 0.44, d: 0.28, rotY: 0.4 },
+  // Floor 5 West wall filing cabinet & South-East print station
+  { floor: 'floor5', assetId: 'drawer_cabinet', x: -4.12, y: 0, z: -0.35, w: 0.64, h: 1.12, d: 0.48, rotY: Math.PI / 2, solid: true, fallbackColor: 0x475569 },
+  { floor: 'floor5', assetId: 'industrial_storage_cart', x: 3.98, y: 0, z: 2.38, w: 0.78, h: 0.76, d: 0.56, rotY: -Math.PI / 2, solid: true, fallbackColor: 0x475569 },
+  { floor: 'floor5', assetId: 'potted_plant_02', x: 3.95, y: 0, z: 3.25, w: 0.55, h: 0.98, d: 0.55, rotY: -0.3, solid: true, fallbackColor: 0x2f6f44 },
+  { floor: 'floor5', assetId: 'hanging_picture_frame_02', x: 4.44, y: 1.65, z: 2.25, w: 0.92, h: 0.64, d: 0.06, rotY: -Math.PI / 2 },
+  // Floor 5 corridor accents
+  { floor: 'floor5', assetId: 'potted_plant_02', x: 4.32, y: 0, z: 6.85, w: 0.56, h: 1.0, d: 0.56, rotY: 0.5, solid: true, fallbackColor: 0x2f6f44 },
+  { floor: 'floor5', assetId: 'hanging_picture_frame_02', x: -1.5, y: 1.72, z: 4.06, w: 0.95, h: 0.66, d: 0.06, rotY: 0 },
 
   // === FLOOR 4: RUANG OPERASIONAL & SERVER IT ===
   { floor: 'floor4', assetId: 'metal_office_desk', x: -2.6, y: 0, z: -5.3, w: 1.55, h: 0.76, d: 0.78, rotY: 0, solid: true, fallbackColor: 0x64748b, addDesktopPc: true },
@@ -550,6 +573,14 @@ export const OFFICE_FURNITURE_PLACEMENTS: ReadonlyArray<FurniturePlacement> = [
   { floor: 'floor4', assetId: 'wall_clock', x: -4.46, y: 2.15, z: -1.8, w: 0.08, h: 0.38, d: 0.38, rotY: Math.PI / 2 },
   { floor: 'floor4', assetId: 'security_camera_01', x: 4.55, y: 2.75, z: 3.3, w: 0.26, h: 0.18, d: 0.28, rotY: -Math.PI * 0.78 },
   { floor: 'floor4', assetId: 'power_box_01', x: 4.35, y: 0, z: -3.2, w: 0.66, h: 1.65, d: 0.56, rotY: -Math.PI / 2, solid: true, fallbackColor: 0x1e293b },
+  // Floor 4 North diagnostic credenza, South-Center ops terminal & East-South storage
+  { floor: 'floor4', assetId: 'painted_wooden_cabinet', x: 0.0, y: 0, z: -5.85, w: 1.35, h: 0.78, d: 0.52, rotY: 0, solid: true, fallbackColor: 0x334155 },
+  { floor: 'floor4', assetId: 'classic_laptop', x: -0.22, y: 0.78, z: -5.82, w: 0.36, h: 0.24, d: 0.28, rotY: 0.15 },
+  { floor: 'floor4', assetId: 'office_notepads', x: 0.38, y: 0.78, z: -5.8, w: 0.26, h: 0.06, d: 0.2, rotY: -0.2 },
+  { floor: 'floor4', assetId: 'metal_office_desk', x: 0.45, y: 0, z: 3.22, w: 1.45, h: 0.76, d: 0.66, rotY: Math.PI, solid: true, fallbackColor: 0x64748b, addDesktopPc: true },
+  { floor: 'floor4', assetId: 'industrial_storage_cart', x: -0.95, y: 0, z: 3.26, w: 0.68, h: 0.74, d: 0.52, rotY: Math.PI, solid: true, fallbackColor: 0x475569 },
+  { floor: 'floor4', assetId: 'drawer_cabinet', x: 4.42, y: 0, z: 1.55, w: 0.64, h: 1.15, d: 0.48, rotY: -Math.PI / 2, solid: true, fallbackColor: 0x475569 },
+  { floor: 'floor4', assetId: 'metal_trash_can', x: 4.44, y: 0, z: 2.25, w: 0.34, h: 0.62, d: 0.34, rotY: -Math.PI / 2, fallbackColor: 0x334155 },
 
   // === FLOOR 3: DAPUR, KAFETARIA & RUANG KLINIK ===
   { floor: 'floor3', assetId: 'sofa_02', x: -2.55, y: 0, z: -5.45, w: 2.0, h: 0.88, d: 0.9, rotY: 0, solid: true, fallbackColor: 0x3b4d63 },
@@ -576,7 +607,7 @@ export const OFFICE_FURNITURE_PLACEMENTS: ReadonlyArray<FurniturePlacement> = [
   { floor: 'floor3', assetId: 'clipboard', x: 3.36, y: 0.76, z: -5.06, w: 0.22, h: 0.04, d: 0.24, rotY: 0 },
   { floor: 'floor3', assetId: 'medical_tape', x: 2.46, y: 0.76, z: -5.48, w: 0.12, h: 0.08, d: 0.12, rotY: 0.3 },
   { floor: 'floor3', assetId: 'chinese_screen_panels', x: 1.18, y: 0, z: -3.2, w: 1.65, h: 1.75, d: 0.26, rotY: Math.PI / 2, fallbackColor: 0xbae6fd },
-  { floor: 'floor3', assetId: 'wheelchair_01', x: 3.48, y: 0, z: -3.15, w: 0.72, h: 0.94, d: 0.88, rotY: -Math.PI * 0.72, solid: true, fallbackColor: 0x475569 },
+  { floor: 'floor3', assetId: 'wheelchair_01', x: 3.42, y: 0, z: -2.52, w: 0.72, h: 0.94, d: 0.88, rotY: -Math.PI * 0.72, solid: true, fallbackColor: 0x475569 },
   { floor: 'floor3', assetId: 'vintage_crutches_01', x: 4.35, y: 0, z: -2.4, w: 0.32, h: 1.24, d: 0.28, rotY: -Math.PI * 0.4 },
   { floor: 'floor3', assetId: 'steel_frame_shelves_01', x: 4.35, y: 0, z: -4.35, w: 1.2, h: 1.85, d: 0.46, rotY: -Math.PI / 2, solid: true, fallbackColor: 0x4b5563 },
   { floor: 'floor3', assetId: 'drawer_cabinet', x: 4.32, y: 0, z: -0.9, w: 0.62, h: 1.12, d: 0.48, rotY: -Math.PI / 2, solid: true, fallbackColor: 0x475569 },
@@ -584,6 +615,15 @@ export const OFFICE_FURNITURE_PLACEMENTS: ReadonlyArray<FurniturePlacement> = [
   { floor: 'floor3', assetId: 'wall_clock', x: -4.46, y: 2.15, z: -1.6, w: 0.08, h: 0.38, d: 0.38, rotY: Math.PI / 2 },
   { floor: 'floor3', assetId: 'hanging_picture_frame_02', x: 1.9, y: 1.78, z: -6.34, w: 0.95, h: 0.68, d: 0.06, rotY: 0 },
   { floor: 'floor3', assetId: 'television_02', x: 4.74, y: 1.55, z: 0.6, w: 0.14, h: 0.72, d: 1.18, rotY: -Math.PI / 2 },
+  // Floor 3 West-South cafeteria seating, South-Center sideboard & South-East clinic rack
+  { floor: 'floor3', assetId: 'dining_table', x: -3.62, y: 0, z: 1.95, w: 1.15, h: 0.76, d: 0.76, rotY: Math.PI / 2, solid: true, fallbackColor: 0x6b4c35 },
+  { floor: 'floor3', assetId: 'dining_chair_02', x: -3.62, y: 0, z: 1.18, w: 0.52, h: 0.86, d: 0.52, rotY: 0, fallbackColor: 0x2b6e56 },
+  { floor: 'floor3', assetId: 'dining_chair_02', x: -3.62, y: 0, z: 2.72, w: 0.52, h: 0.86, d: 0.52, rotY: Math.PI, fallbackColor: 0x2b6e56 },
+  { floor: 'floor3', assetId: 'modified_thermos', x: -3.62, y: 0.76, z: 1.95, w: 0.1, h: 0.26, d: 0.1, rotY: 0.3 },
+  { floor: 'floor3', assetId: 'painted_wooden_cabinet', x: -0.35, y: 0, z: 3.28, w: 1.35, h: 0.86, d: 0.52, rotY: Math.PI, solid: true, fallbackColor: 0x475569 },
+  { floor: 'floor3', assetId: 'vintage_electric_kettle', x: -0.62, y: 0.86, z: 3.28, w: 0.2, h: 0.24, d: 0.2, rotY: 0.4 },
+  { floor: 'floor3', assetId: 'potted_plant_02', x: 0.65, y: 0, z: 3.28, w: 0.56, h: 0.98, d: 0.56, rotY: 0.2, solid: true, fallbackColor: 0x2f6f44 },
+  { floor: 'floor3', assetId: 'steel_frame_shelves_01', x: 4.4, y: 0, z: 1.55, w: 1.15, h: 1.82, d: 0.46, rotY: -Math.PI / 2, solid: true, fallbackColor: 0x4b5563 },
 
   // === FLOOR 2: RUANG ARSIP & RUANG UTILITAS ===
   { floor: 'floor2', assetId: 'metal_office_desk', x: -3.35, y: 0, z: -5.3, w: 1.45, h: 0.76, d: 0.74, rotY: 0, solid: true, fallbackColor: 0x64748b },
@@ -597,9 +637,16 @@ export const OFFICE_FURNITURE_PLACEMENTS: ReadonlyArray<FurniturePlacement> = [
   { floor: 'floor2', assetId: 'modern_coffee_table_01', x: -0.15, y: 0, z: -4.4, w: 1.0, h: 0.44, d: 0.6, rotY: 0, solid: true, fallbackColor: 0x6b4c35 },
   { floor: 'floor2', assetId: 'industrial_storage_cart', x: 1.62, y: 0, z: -5.85, w: 0.72, h: 0.74, d: 0.58, rotY: 0, solid: true, fallbackColor: 0x475569 },
   { floor: 'floor2', assetId: 'steel_frame_shelves_01', x: 2.85, y: 0, z: -5.85, w: 1.5, h: 1.92, d: 0.48, rotY: 0, solid: true, fallbackColor: 0x4b5563 },
-  { floor: 'floor2', assetId: 'drawer_cabinet', x: 4.35, y: 0, z: -4.65, w: 0.65, h: 1.15, d: 0.48, rotY: -Math.PI / 2, solid: true, fallbackColor: 0x475569 },
+  { floor: 'floor2', assetId: 'drawer_cabinet', x: 4.35, y: 0, z: -4.98, w: 0.65, h: 1.15, d: 0.48, rotY: -Math.PI / 2, solid: true, fallbackColor: 0x475569 },
   { floor: 'floor2', assetId: 'potted_plant_02', x: 4.25, y: 0, z: -5.85, w: 0.6, h: 1.0, d: 0.6, rotY: -0.3, solid: true, fallbackColor: 0x2f6f44 },
   { floor: 'floor2', assetId: 'wall_clock', x: 4.74, y: 2.15, z: -1.6, w: 0.08, h: 0.38, d: 0.38, rotY: -Math.PI / 2 },
+  // Floor 2 West archive cabinet, East sorting desk, East wall bookshelf & Utility shelf
+  { floor: 'floor2', assetId: 'drawer_cabinet', x: -4.58, y: 0, z: 2.85, w: 0.62, h: 1.15, d: 0.48, rotY: Math.PI / 2, solid: true, fallbackColor: 0x475569 },
+  { floor: 'floor2', assetId: 'metal_office_desk', x: 0.45, y: 0, z: 2.95, w: 1.4, h: 0.76, d: 0.68, rotY: Math.PI, solid: true, fallbackColor: 0x64748b },
+  { floor: 'floor2', assetId: 'binder_notebook', x: 0.15, y: 0.76, z: 2.92, w: 0.26, h: 0.08, d: 0.3, rotY: 0.18 },
+  { floor: 'floor2', assetId: 'clipboard', x: 0.75, y: 0.76, z: 2.94, w: 0.22, h: 0.04, d: 0.26, rotY: -0.25 },
+  { floor: 'floor2', assetId: 'wooden_bookshelf_worn', x: 4.44, y: 0, z: -2.55, w: 1.25, h: 1.88, d: 0.46, rotY: -Math.PI / 2, solid: true, fallbackColor: 0x6b4c35 },
+  { floor: 'floor2', assetId: 'steel_frame_shelves_01', x: -4.68, y: 0, z: 4.65, w: 1.15, h: 1.85, d: 0.44, rotY: Math.PI / 2, solid: true, fallbackColor: 0x4b5563 },
 
   // === FLOOR 1: LOBBY RESEPSIONIS & RUANG SECURITY ===
   { floor: 'floor1', assetId: 'sofa_02', x: -1.85, y: 0, z: -4.5, w: 2.15, h: 0.88, d: 0.92, rotY: 0, solid: true, fallbackColor: 0x3b4d63 },
@@ -626,6 +673,15 @@ export const OFFICE_FURNITURE_PLACEMENTS: ReadonlyArray<FurniturePlacement> = [
   { floor: 'floor1', assetId: 'signal_flashlight', x: 3.86, y: 0.76, z: -4.22, w: 0.14, h: 0.1, d: 0.2, rotY: 0 },
   { floor: 'floor1', assetId: 'vintage_radio_transceiver', x: 2.76, y: 0.76, z: -4.64, w: 0.24, h: 0.2, d: 0.16, rotY: 0 },
   { floor: 'floor1', assetId: 'steel_frame_shelves_01', x: 4.78, y: 0, z: -2.4, w: 1.2, h: 1.85, d: 0.45, rotY: -Math.PI / 2, solid: true, fallbackColor: 0x4b5563 },
+  // Floor 1 South Lobby waiting lounge, East credenza & Security Booth cabinet
+  { floor: 'floor1', assetId: 'sofa_02', x: -2.1, y: 0, z: 7.52, w: 2.1, h: 0.88, d: 0.9, rotY: Math.PI, solid: true, fallbackColor: 0x3b4d63 },
+  { floor: 'floor1', assetId: 'modern_coffee_table_01', x: -2.1, y: 0, z: 6.38, w: 1.05, h: 0.44, d: 0.6, rotY: 0, solid: true, fallbackColor: 0x6b4c35 },
+  { floor: 'floor1', assetId: 'office_notepads', x: -2.0, y: 0.44, z: 6.38, w: 0.26, h: 0.06, d: 0.2, rotY: 0.22 },
+  { floor: 'floor1', assetId: 'GreenChair_01', x: -3.55, y: 0, z: 6.6, w: 0.56, h: 0.88, d: 0.56, rotY: Math.PI * 0.4, fallbackColor: 0x2b6e56 },
+  { floor: 'floor1', assetId: 'potted_plant_02', x: -4.45, y: 0, z: 7.55, w: 0.64, h: 1.12, d: 0.64, rotY: 0.3, solid: true, fallbackColor: 0x2f6f44 },
+  { floor: 'floor1', assetId: 'potted_plant_02', x: 0.35, y: 0, z: 7.55, w: 0.64, h: 1.12, d: 0.64, rotY: -0.4, solid: true, fallbackColor: 0x2f6f44 },
+  { floor: 'floor1', assetId: 'painted_wooden_cabinet', x: 4.72, y: 0, z: 4.75, w: 1.15, h: 0.86, d: 0.48, rotY: -Math.PI / 2, solid: true, fallbackColor: 0x475569 },
+  { floor: 'floor1', assetId: 'drawer_cabinet', x: 4.55, y: 0, z: -0.45, w: 0.62, h: 1.12, d: 0.48, rotY: -Math.PI / 2, solid: true, fallbackColor: 0x475569 },
 ];
 
 /**
@@ -635,8 +691,19 @@ export const OFFICE_FURNITURE_PLACEMENTS: ReadonlyArray<FurniturePlacement> = [
 function populateRoomSpecificDetails(
   floorGroups: Record<FloorId, THREE.Group>,
   allSolidObstacles: AxisBox[],
-): { floor2PrinterTop?: THREE.Group } {
+): { floor2PrinterTop?: THREE.Group; floor5PrinterTop?: THREE.Group } {
   let floor2PrinterTop: THREE.Group | undefined;
+  let floor5PrinterTop: THREE.Group | undefined;
+  const rugMat = new THREE.MeshStandardMaterial({
+    color: 0x3f4756,
+    roughness: 0.94,
+    metalness: 0.02,
+  });
+  const rugWarmMat = new THREE.MeshStandardMaterial({
+    color: 0x52453a,
+    roughness: 0.94,
+    metalness: 0.02,
+  });
   // === FLOOR 5: Executive Office & Meeting Room ===
   const f5 = floorGroups.floor5;
   if (f5) {
@@ -689,6 +756,19 @@ function populateRoomSpecificDetails(
     f5.add(buildWaterDispenser(-4.22, -1.9, Math.PI / 2));
     pushBoxObstacle(allSolidObstacles, 'f5-water-disp', 'floor5', -4.22, -1.9, 0.36, 1.38, 0.36);
     pushBoxObstacle(allSolidObstacles, 'f5-trash-bin', 'floor5', 4.1, -1.96, 0.72, 0.66, 0.38, -Math.PI / 2);
+
+    // Woven area rug grounding the East co-working workstation
+    const f5EastRug = new THREE.Mesh(new THREE.BoxGeometry(2.45, 0.012, 2.35), rugWarmMat);
+    f5EastRug.position.set(2.05, 0.006, -1.42);
+    f5EastRug.receiveShadow = true;
+    f5.add(f5EastRug);
+
+    // Office multifunction printer resting on South-East storage cart
+    const f5Printer = buildOfficePrinterTop();
+    f5Printer.position.set(3.98, 0.76, 2.38);
+    f5Printer.rotation.y = -Math.PI / 2;
+    f5.add(f5Printer);
+    floor5PrinterTop = f5Printer;
   }
 
   // === FLOOR 4: Server & IT Operations Room (NOC) ===
@@ -902,8 +982,18 @@ function populateRoomSpecificDetails(
     });
     addWallBoard(f1, 1.95, 1.1, cctvTex, 3.3, 1.72, -5.36, 0, 0x0ea5e9, 0.55);
     f1.add(buildKeyCabinet(1.76, 1.52, -3.55, Math.PI / 2));
+
+    // North & South lobby waiting lounge area rugs
+    const f1NorthRug = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.012, 2.5), rugMat);
+    f1NorthRug.position.set(-1.85, 0.006, -3.7);
+    f1NorthRug.receiveShadow = true;
+    f1.add(f1NorthRug);
+    const f1SouthRug = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.012, 2.3), rugMat);
+    f1SouthRug.position.set(-2.1, 0.006, 6.85);
+    f1SouthRug.receiveShadow = true;
+    f1.add(f1SouthRug);
   }
-  return { floor2PrinterTop };
+  return { floor2PrinterTop, floor5PrinterTop };
 }
 
 /**
@@ -918,6 +1008,7 @@ const SUPPORTING_SURFACE_ASSETS = new Set<FurniturePlacement['assetId']>([
   'dining_table',
   'industrial_storage_cart',
   'steel_frame_shelves_01',
+  'painted_wooden_cabinet',
 ]);
 
 interface SurfaceMountRecord {
@@ -983,7 +1074,7 @@ export function populateBuildingOfficeFurniture(params: PopulateOfficeFurnitureP
   }
 
   // 2. Place function-specific architectural/interior fixtures synchronously
-  const { floor2PrinterTop } = populateRoomSpecificDetails(floorGroups, allSolidObstacles);
+  const { floor2PrinterTop, floor5PrinterTop } = populateRoomSpecificDetails(floorGroups, allSolidObstacles);
 
   // 3. Register supporting surface mount groups so tabletop props & PCs snap flush to actual fitted GLB heights
   const surfaces: SurfaceMountRecord[] = [];
@@ -1016,12 +1107,19 @@ export function populateBuildingOfficeFurniture(params: PopulateOfficeFurnitureP
         Math.abs(y - s.expectedTopY) <= 0.14,
     );
 
-  // Attach procedural Floor 2 multifunction printer to industrial_storage_cart surface mount
+  // Attach procedural multifunction printers to industrial_storage_cart surface mounts
   if (floor2PrinterTop) {
     const printerSurface = findSurfaceForPoint('floor2', 1.62, 0.74, -5.85);
     if (printerSurface) {
       printerSurface.mountGroup.add(floor2PrinterTop);
       floor2PrinterTop.position.set(1.62, 0, -5.85);
+    }
+  }
+  if (floor5PrinterTop) {
+    const f5PrinterSurface = findSurfaceForPoint('floor5', 3.98, 0.76, 2.38);
+    if (f5PrinterSurface) {
+      f5PrinterSurface.mountGroup.add(floor5PrinterTop);
+      floor5PrinterTop.position.set(3.98, 0, 2.38);
     }
   }
 

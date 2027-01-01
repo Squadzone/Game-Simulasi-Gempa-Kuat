@@ -121,7 +121,7 @@ test('time attack, speed badge, and daily fast_run match expanded 11-NPC buildin
   const ta = getChallengeModeConfig('time_attack');
   assert.equal(ta.timeLimitSec, 420);
   assert.equal(ta.badge, '07:00');
-  assert.equal(ta.shortDesc, 'Batas 7 menit');
+  assert.equal(ta.shortDesc, 'Kejar waktu 7 menit');
 
   const baseStats: RunStats = {
     scenarioId: 'campaign',
@@ -379,6 +379,14 @@ test('computeFloorPathWaypoints routes through annex doorways and corridor divid
   }
 });
 
+import {
+  applyPlayerCalmAction,
+  computeNpcPanicStep,
+  getNpcPanicLabel,
+  getNpcPanicTier,
+  pickMedkitReliefLine,
+} from './npcDialogues.ts';
+
 test('computeWindCreakParams stays silent at calm state and scales wind gusts and creak cadence with shaking', () => {
   const calm = computeWindCreakParams(7.5, 0, 2.0);
   assert.equal(calm.windLowGain, 0);
@@ -402,4 +410,48 @@ test('computeWindCreakParams stays silent at calm state and scales wind gusts an
   assert.notEqual(gustA.windLowHz, gustB.windLowHz);
   assert.notEqual(gustA.windHighHz, gustB.windHighHz);
 });
+
+test('NPC panic helpers scale by shaking/safety, calm on reassurance, and provide P3K relief lines', () => {
+  assert.equal(getNpcPanicTier(80), 'panic');
+  assert.equal(getNpcPanicTier(45), 'anxious');
+  assert.equal(getNpcPanicTier(18), 'calm');
+  assert.equal(getNpcPanicLabel('panic'), 'Panik');
+  assert.equal(getNpcPanicLabel('anxious'), 'Cemas');
+  assert.equal(getNpcPanicLabel('calm'), 'Tenang');
+
+  const calmed = applyPlayerCalmAction(78);
+  assert.ok(calmed <= 30 && calmed >= 8, `Expected calmed panic level in [8, 30], got ${calmed}`);
+
+  const spike = computeNpcPanicStep({
+    current: 30,
+    role: 'panicked',
+    quakeIntensity: 0.9,
+    aftershockActive: true,
+    inSafeZone: false,
+    nearHazard: true,
+    playerDist: 10,
+    isRescued: false,
+    dt: 0.2,
+  });
+  assert.ok(spike > 30, 'Panic must rise during severe shaking near hazards');
+
+  const settled = computeNpcPanicStep({
+    current: 65,
+    role: 'worker',
+    quakeIntensity: 0,
+    aftershockActive: false,
+    inSafeZone: true,
+    nearHazard: false,
+    playerDist: 1.5,
+    isRescued: true,
+    dt: 0.2,
+  });
+  assert.ok(settled < 65, 'Panic must ease in safe zone');
+
+  const relief0 = pickMedkitReliefLine(0);
+  const relief1 = pickMedkitReliefLine(1);
+  assert.ok(relief0.text.length > 8 && relief0.emotion === 'relieved');
+  assert.notEqual(relief0.text, relief1.text);
+});
+
 

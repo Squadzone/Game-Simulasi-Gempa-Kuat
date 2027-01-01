@@ -27,7 +27,13 @@ import {
   TSUNAMI_QUIZ_VARIANTS,
   pickTsunamiQuiz,
 } from './tsunamiEngine';
-import { resolveNpcCueKey } from '../utils/npcCueAudio';
+import {
+  isNpcCueAudioMuted,
+  resolveNpcCueKey,
+  setNpcCueAudioMuted,
+} from '../utils/npcCueAudio';
+import { buildAdaptivePostRunQuiz } from './adaptiveQuiz';
+import { disposeSceneResources } from './renderPerf';
 
 function makePerfectStats(overrides: Partial<RunStats> = {}): RunStats {
   return {
@@ -297,4 +303,103 @@ test('UI overlays avoid GPU-costly backdrop-filter over the active WebGL canvas'
   assert.equal(/backdrop-blur/.test(guide), false);
   assert.equal(/backdrop-blur/.test(exitModal), false);
 });
+
+test('all 3D scenes dispose GPU scene resources, guard zoom during quiz, and set touch-none on canvas mount', () => {
+  const gameScene = fs.readFileSync('src/components/GameScene.tsx', 'utf8');
+  const houseScene = fs.readFileSync('src/components/HouseScene.tsx', 'utf8');
+  const tsunamiScene = fs.readFileSync('src/components/TsunamiScene.tsx', 'utf8');
+
+  // Quiz zoom guard in GameScene (briefingPausedRef tracks briefingPaused || quizPaused), HouseScene, TsunamiScene
+  assert.ok(/briefingPausedRef\s*=\s*useRef<boolean>\(briefingPaused\s*\|\|\s*quizPaused\)/.test(gameScene));
+  assert.ok(/briefingPausedRef\.current/.test(gameScene));
+  assert.ok(/quizOpenRef\.current/.test(houseScene));
+  assert.ok(/quizOpenRef\.current/.test(tsunamiScene));
+
+  // touch-none on all 3 WebGL mount containers
+  assert.ok(/bg-\[#0a1220\]\s+touch-none/.test(gameScene));
+  assert.ok(/data-testid="house-canvas"[\s\S]*?touch-none/.test(houseScene));
+  assert.ok(/ref=\{mountRef\}\s+className="w-full h-full touch-none"/.test(tsunamiScene));
+
+  // Scene geometry/material disposal on unmount in all 3 scenes
+  assert.ok(/mesh\.geometry\.dispose\(\)/.test(gameScene));
+  assert.ok(/disposeSceneResources\(scene\)/.test(houseScene));
+  assert.ok(/disposeSceneResources\(scene\)/.test(tsunamiScene));
+});
+
+test('disposeSceneResources disposes unique geometries and materials exactly once', () => {
+  let geoDisposes = 0;
+  let matDisposes = 0;
+  const sharedGeo = { dispose: () => { geoDisposes += 1; } };
+  const matA = { dispose: () => { matDisposes += 1; } };
+  const matB = { dispose: () => { matDisposes += 1; } };
+  const nodes = [
+    { geometry: sharedGeo, material: matA },
+    { geometry: sharedGeo, material: [matA, matB] },
+    { geometry: null, material: null },
+  ];
+  const root = {
+    traverse(cb: (n: any) => void) {
+      nodes.forEach((n) => cb(n));
+    },
+  };
+  const counts = disposeSceneResources(root);
+  assert.deepEqual(counts, { geometries: 1, materials: 2 });
+  assert.equal(geoDisposes, 1);
+  assert.equal(matDisposes, 2);
+});
+
+test('NPC MP3 cue mute state toggles cleanly and adaptive quiz stays concise', () => {
+  setNpcCueAudioMuted(true);
+  assert.equal(isNpcCueAudioMuted(), true);
+  setNpcCueAudioMuted(false);
+  assert.equal(isNpcCueAudioMuted(), false);
+
+  const missedAll = makePerfectStats({
+    completed: false,
+    npcsSaved: 1,
+    npcsTotal: 6,
+    checklist: {
+      dropCoverHold: false,
+      stayedInsideDuringPeak: false,
+      protectedDuringAftershock: false,
+      avoidedElevator: false,
+      neutralizedHazards: false,
+      rescuedSurvivors: false,
+      reachedAssemblyPoint: false,
+    },
+  });
+  const quiz = buildAdaptivePostRunQuiz(missedAll);
+  assert.equal(quiz.length, 3);
+  for (const q of quiz) {
+    assert.ok(q.question.length <= 105, `Question too long: ${q.question}`);
+    assert.ok(q.explanation.length <= 125, `Explanation too long: ${q.explanation}`);
+    assert.ok(q.correctIndex >= 0 && q.correctIndex < q.options.length);
+  }
+});
+
+test('touch action buttons and utility controls use compact icon-only markup with accessible labels', () => {
+  const hud = fs.readFileSync('src/components/HUD.tsx', 'utf8');
+  const actionIcons = fs.readFileSync('src/components/ActionIcons.tsx', 'utf8');
+
+  assert.ok(/export function ProtectHeadIcon/.test(actionIcons));
+  assert.ok(/export function CrouchPoseIcon/.test(actionIcons));
+  assert.ok(/export function StandPoseIcon/.test(actionIcons));
+  assert.ok(/export function JumpPoseIcon/.test(actionIcons));
+
+  // Verify touch action buttons render pose icons without inline sentence text
+  const holdMatch = hud.match(/data-testid="touch-hold-btn"[\s\S]*?<\/button>/);
+  const crouchMatch = hud.match(/data-testid="touch-crouch-btn"[\s\S]*?<\/button>/);
+  const jumpMatch = hud.match(/data-testid="touch-jump-btn"[\s\S]*?<\/button>/);
+  const ctxMatch = hud.match(/data-testid="touch-contextual-action"[\s\S]*?<\/button>/);
+
+  assert.ok(holdMatch && /<ProtectHeadIcon/.test(holdMatch[0]) && !/>Bertahan</.test(holdMatch[0]));
+  assert.ok(crouchMatch && /<CrouchPoseIcon/.test(crouchMatch[0]) && /<StandPoseIcon/.test(crouchMatch[0]) && !/>Merunduk</.test(crouchMatch[0]));
+  assert.ok(jumpMatch && /<JumpPoseIcon/.test(jumpMatch[0]) && !/>Lompat</.test(jumpMatch[0]));
+  assert.ok(ctxMatch && /renderContextualActionIcon/.test(ctxMatch[0]) && !/<span/.test(ctxMatch[0]));
+
+  // Verify camera-toggle & hints-button are icon-only without word labels
+  assert.equal(/>Cara Bermain</.test(hud), false);
+  assert.equal(/>Hints</.test(hud), false);
+});
+
 

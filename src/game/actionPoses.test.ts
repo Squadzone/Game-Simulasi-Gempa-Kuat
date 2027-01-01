@@ -10,6 +10,7 @@ const ALL_POSES: ActionPose[] = [
   'turn_knob',
   'spray_apar',
   'help_npc',
+  'use_medkit',
   'pickup_low',
 ];
 
@@ -18,7 +19,7 @@ function isFiniteEuler(v: { x: number; y: number; z: number }): boolean {
 }
 
 describe('computeActionPose', () => {
-  it('produces finite, anatomically bounded poses across all 8 actions and phases', () => {
+  it('produces finite, anatomically bounded poses across all 9 actions and phases', () => {
     for (const pose of ALL_POSES) {
       for (const p of [0, 0.25, 0.5, 0.75, 1]) {
         const out = computeActionPose({ pose, breachPulse: p * 2.5, progress: p });
@@ -96,6 +97,39 @@ describe('computeActionPose', () => {
     assert.ok(helpA.neck.x < 0 && helpA.head.x < 0, 'help_npc must look down at injured survivor');
     assert.ok(Math.abs(helpA.rightShoulder.z - helpB.rightShoulder.z) < 0.05, 'help_npc hand must not wave wildly');
     assert.ok(helpA.hipY <= 0.56, 'help_npc should crouch/half-kneel low beside survivor');
+  });
+
+  it('phases use_medkit and help_npc smoothly from lower -> steady action -> rise', () => {
+    const medStart = computeActionPose({ pose: 'use_medkit', breachPulse: 0, progress: 0 });
+    const medMidA = computeActionPose({ pose: 'use_medkit', breachPulse: 0.3, progress: 0.34 });
+    const medMidB = computeActionPose({ pose: 'use_medkit', breachPulse: 0.5, progress: 0.48 });
+    const medEnd = computeActionPose({ pose: 'use_medkit', breachPulse: 0, progress: 1 });
+    assert.ok(medMidA.hipY < medStart.hipY - 0.2, 'use_medkit lowers smoothly to kneel');
+    assert.ok(medMidA.hipY < medEnd.hipY - 0.2, 'use_medkit rises smoothly after sealing bandage');
+    assert.ok(Math.abs(medMidB.rightElbow - medMidA.rightElbow) > 0.1, 'use_medkit executes responsive bandage wrap motion');
+    assert.ok(medMidA.neck.x < 0 && medMidA.head.x < 0, 'use_medkit looks down at kit/wound');
+    assert.equal(medMidA.leftShoulder.y, 0);
+    assert.equal(medMidA.rightShoulder.y, 0);
+
+    const helpStart = computeActionPose({ pose: 'help_npc', breachPulse: 0, progress: 0 });
+    const helpMid = computeActionPose({ pose: 'help_npc', breachPulse: 0, progress: 0.5 });
+    const helpCalm = computeActionPose({ pose: 'help_npc', breachPulse: 0.4, progress: 0.58 });
+    const helpEnd = computeActionPose({ pose: 'help_npc', breachPulse: 0, progress: 1 });
+    assert.ok(helpMid.hipY < helpStart.hipY - 0.2, 'help_npc lowers beside survivor');
+    assert.ok(helpMid.hipY < helpEnd.hipY - 0.2, 'help_npc lifts smoothly when assisting survivor up');
+    assert.ok(
+      Math.abs(helpCalm.rightShoulder.x - helpMid.rightShoulder.x) > 0.015,
+      'help_npc delivers gentle reassurance shoulder pat',
+    );
+
+    // 3-stage use_medkit: latch open -> dual wrap -> firm seal press -> rise
+    const medOpen = computeActionPose({ pose: 'use_medkit', breachPulse: 0.1, progress: 0.12 });
+    const medSeal = computeActionPose({ pose: 'use_medkit', breachPulse: 0.4, progress: 0.74 });
+    assert.ok(medSeal.hipY < medEnd.hipY - 0.15, 'use_medkit remains grounded during seal press');
+    assert.ok(
+      medOpen.leftElbow !== medSeal.leftElbow || medOpen.rightElbow !== medSeal.rightElbow,
+      'use_medkit distinguishes latch open vs wrap seal press',
+    );
   });
 });
 

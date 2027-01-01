@@ -178,50 +178,50 @@ export const CHALLENGE_MODES: readonly ChallengeModeConfig[] = [
   {
     id: 'normal',
     label: 'Normal',
-    shortDesc: 'Latihan 5 lantai · 11 rekan',
+    shortDesc: 'Gedung 5 lantai & bantu 11 rekan',
     badge: 'Standar',
   },
   {
     id: 'time_attack',
     label: 'Time Attack',
-    shortDesc: 'Batas 7 menit',
+    shortDesc: 'Kejar waktu 7 menit',
     badge: '07:00',
     timeLimitSec: 420,
   },
   {
     id: 'blackout',
     label: 'Pemadaman',
-    shortDesc: 'Gelap & senter',
+    shortDesc: 'Lampu mati, jalan pakai senter',
     badge: 'Gelap',
   },
   {
     id: 'night_aftershock',
     label: 'Susulan Malam',
-    shortDesc: 'Susulan & lampu redup',
+    shortDesc: 'Gempa susulan di malam gelap',
     badge: 'Malam',
   },
   {
     id: 'random_start',
     label: 'Gempa Acak',
-    shortDesc: 'Lantai acak & sayap',
+    shortDesc: 'Mulai dari lantai yang berbeda',
     badge: 'Acak',
   },
   {
     id: 'student',
     label: 'Mode Sekolah',
-    shortDesc: 'SD · SMP · SMA (8 Kelas · 6 Teman)',
+    shortDesc: 'Sekolah untuk SD, SMP & SMA',
     badge: 'Sekolah',
   },
   {
     id: 'tsunami',
     label: 'Mode Tsunami',
-    shortDesc: 'Pantai → Perumahan → Bukit (M 7.4/8.2/9.1)',
+    shortDesc: 'Lari dari pantai ke bukit tinggi',
     badge: 'Pesisir',
   },
   {
     id: 'house',
     label: 'Mode Rumah',
-    shortDesc: 'Keluarga & Tas Siaga',
+    shortDesc: 'Siapkan tas & ajak keluarga keluar',
     badge: 'Keluarga',
   },
 ];
@@ -253,7 +253,7 @@ export const STUDENT_GRADES: readonly StudentGradeConfig[] = [
     defaultMagnitude: 6.0,
     speedTargetSec: 210,
     description:
-      'Latihan santai tanpa batas waktu & penalti HP. Panduan suara jelas, kamera halus, ajak teman kelas.',
+      'Belajar santai tanpa batas waktu. Ikuti suara panduan dan ajak teman sekelas keluar ke lapangan.',
   },
   {
     id: 'smp',
@@ -264,7 +264,7 @@ export const STUDENT_GRADES: readonly StudentGradeConfig[] = [
     defaultMagnitude: 6.0,
     speedTargetSec: 180,
     description:
-      'Sekolah 8 kelas: lewati koridor terhalang, matikan listrik, bawa P3K UKS, dan bantu teman.',
+      'Lewati lorong kelas, matikan sakelar listrik, ambil P3K di UKS, lalu bantu teman menuju lapangan.',
   },
   {
     id: 'sma',
@@ -275,7 +275,7 @@ export const STUDENT_GRADES: readonly StudentGradeConfig[] = [
     defaultMagnitude: 6.0,
     speedTargetSec: 150,
     description:
-      'Evakuasi lengkap 8 kelas: amankan bahaya dan ajak 6 teman kelas menuju Titik Kumpul lapangan.',
+      'Latihan lengkap 8 kelas: amankan sumber bahaya di sekolah dan bawa semua 6 teman ke lapangan aman.',
   },
 ];
 
@@ -1296,6 +1296,7 @@ export interface RunStats {
   splitTimes?: SplitTimePoint[];
   distanceTraveled?: number;
   hazardMap?: HazardMapPoint[];
+  routeReplay?: import('./routeReplay').RouteReplayData;
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -1645,6 +1646,93 @@ export function evaluateScenarioQuake(
     }
   }
   return baseSample;
+}
+
+export const AFTERSHOCK_WARNING_LEAD_SEC = 4.5;
+
+export interface AftershockWarningInfo {
+  active: boolean;
+  secondsLeft: number;
+  progress: number;
+  expectedMagnitude: number;
+  source: 'timeline' | 'corridor' | 'house';
+}
+
+/**
+ * Computes whether a scheduled aftershock is imminent within `leadSec` seconds so
+ * audio and visual early-warning cues can prepare the player to drop, crouch, and hold.
+ */
+export function computeAftershockEarlyWarning(
+  elapsed: number,
+  scenarioId: ScenarioId,
+  targetMagnitude = DEFAULT_MAGNITUDE,
+  challengeMode?: ChallengeMode,
+  leadSec = AFTERSHOCK_WARNING_LEAD_SEC,
+): AftershockWarningInfo | null {
+  const t = Math.max(0, Number.isFinite(elapsed) ? elapsed : 0);
+  const lead = Math.max(1, leadSec);
+  const preset = getMagnitudePreset(targetMagnitude);
+
+  const makeResult = (secondsLeft: number, expectedMagnitude: number): AftershockWarningInfo => {
+    const clampedLeft = Math.max(0, Math.min(lead, Number(secondsLeft.toFixed(2))));
+    return {
+      active: true,
+      secondsLeft: clampedLeft,
+      progress: clamp(1 - clampedLeft / lead, 0, 1),
+      expectedMagnitude: Number(expectedMagnitude.toFixed(1)),
+      source: 'timeline',
+    };
+  };
+
+  if (challengeMode === 'night_aftershock') {
+    if (t < 68) {
+      // Base P-wave at 45s is main quake; no timeline aftershock before 68s
+      return null;
+    }
+    const afterStart = t - 68;
+    const cycleDuration = 28;
+    const cycleIdx = Math.floor(afterStart / cycleDuration);
+    const cycleElapsed = afterStart % cycleDuration;
+    const isStrongEvenWave = cycleIdx % 2 === 1;
+    const peakMag = isStrongEvenWave
+      ? preset.aftershock2
+      : Math.max(4.4, Number((preset.aftershock1 + 0.2).toFixed(1)));
+    // Pre-tremor warning ramps cleanly into 13.0s mark; warn during [13 - lead, 13)
+    if (cycleElapsed >= 13 - lead && cycleElapsed < 13) {
+      return makeResult(13 - cycleElapsed, peakMag);
+    }
+    return null;
+  }
+
+  if (scenarioId === 'chapter2' || scenarioId === 'chapter3') {
+    const cycle = t % 48;
+    const peakMag = scenarioId === 'chapter2' ? preset.aftershock1 : preset.aftershock2;
+    if (cycle >= 18 - lead && cycle < 18) {
+      return makeResult(18 - cycle, peakMag);
+    }
+    return null;
+  }
+
+  // Standard PHASE_TIMELINE aftershock_1 starts at 92.5s (after aftershock_calm_1)
+  // and aftershock_2 starts at 118.5s (after aftershock_calm_2)
+  const aftershock1Start = 45.0 + 5.5 + 18.0 + 24.0; // 92.5s
+  const aftershock2Start = aftershock1Start + 11.0 + 15.0; // 118.5s
+  if (t >= aftershock1Start - lead && t < aftershock1Start) {
+    return makeResult(aftershock1Start - t, preset.aftershock1);
+  }
+  if (t >= aftershock2Start - lead && t < aftershock2Start) {
+    return makeResult(aftershock2Start - t, preset.aftershock2);
+  }
+
+  if (scenarioId === 'campaign' && t >= TOTAL_QUAKE_DURATION) {
+    const extra = t - TOTAL_QUAKE_DURATION;
+    const waveMod = extra % 55;
+    if (waveMod >= 22 - lead && waveMod < 22) {
+      return makeResult(22 - waveMod, preset.aftershock2);
+    }
+  }
+
+  return null;
 }
 
 /**
@@ -2631,15 +2719,15 @@ export function buildDecisionLog(input: DecisionLogInput): DecisionLogEntry[] {
       title: 'Kesiapan Awal',
       choiceLabel:
         input.workTasksDoneCount >= 3
-          ? 'SOP meja kerja selesai (3/3)'
+          ? 'Persiapan meja kerja selesai (3/3)'
           : input.workTasksDoneCount > 0
-            ? `SOP selesai sebagian (${input.workTasksDoneCount}/3)`
-            : 'Melewati cek SOP awal',
+            ? `Persiapan meja selesai sebagian (${input.workTasksDoneCount}/3)`
+            : 'Melewati persiapan meja kerja',
       isSafe: input.workTasksDoneCount >= 2,
       impactText:
         input.workTasksDoneCount >= 3
-          ? '+Focus awal'
-          : 'Tanpa bonus Focus awal',
+          ? '+Fokus awal'
+          : 'Tanpa tambahan fokus awal',
       lesson:
         'Mengenali meja kokoh dan tangga darurat mempercepat reaksi awal.',
     },
@@ -2656,7 +2744,7 @@ export function buildDecisionLog(input: DecisionLogInput): DecisionLogEntry[] {
       isSafe: input.dropCoverHold && input.stayedInsideDuringPeak,
       impactText:
         input.dropCoverHold && input.stayedInsideDuringPeak
-          ? 'HP & Focus terjaga'
+          ? 'Nyawa & fokus terjaga'
           : 'Terpapar risiko puing plafon',
       lesson:
         'Berlindung di kolong meja sampai guncangan reda.',
@@ -2793,22 +2881,22 @@ export function getFloorObjectiveSteps(
       return finalizeObjectiveSteps([
         {
           id: 'work-desk',
-          label: 'SOP 1: Drop, Cover, Hold On (Merangkak & E)',
+          label: '1. Berlindung di kolong meja (Merangkak & E)',
           done: Boolean(prolog?.inspectedDesk),
         },
         {
           id: 'work-route',
-          label: 'SOP 2: Atasi Bahaya & Hindari Lift (Tahan F)',
+          label: '2. Amankan bahaya & jauhi lift (Tahan F)',
           done: Boolean(prolog?.inspectedDoor),
         },
         {
           id: 'work-warning',
-          label: 'SOP 3: Tangga Hijau & Rekan ke Titik Kumpul',
+          label: '3. Turun lewat tangga hijau ke titik kumpul',
           done: Boolean(prolog?.inspectedWindow),
         },
         {
           id: 'work-standby',
-          label: 'Siap simulasi — klik Mengerti & Mulai',
+          label: 'Siap latihan — klik Mengerti & Mulai',
           done: false,
         },
       ]);

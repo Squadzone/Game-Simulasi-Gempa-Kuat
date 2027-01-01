@@ -12,6 +12,7 @@ import {
   calculateDamage,
   calculateShelterAccuracy,
   clampPlayerPosition,
+  computeAftershockEarlyWarning,
   computeEarthquakeDamageProfile,
   computeNpcTargetSpeed,
   computeSafetyScore,
@@ -49,6 +50,7 @@ import {
   type WalkableZone3D,
   type WaypointPositions,
 } from './earthquakeEngine';
+import { EarthquakeAudioEngine } from '../utils/audioEngine';
 
 const TEST_SHELTERS: ShelterZone[] = [
   { id: 'desk-1', minX: -2.6, maxX: -0.6, minZ: -1.6, maxZ: -0.4, topY: 0.78, baseY: 14.0 },
@@ -2018,6 +2020,55 @@ test('getMagnitudeTaskDifficulty scales school and building tasks and hold durat
   assert.equal(m82.buildingUpsTaskActive, true);
   assert.equal(m91.buildingWireBarrierActive, true);
   assert.ok(m91.holdDurationScale > 1.1);
+});
+
+test('computeAftershockEarlyWarning predicts standard, chapter, night_aftershock, and late campaign waves cleanly', () => {
+  // Calm & main quake have no aftershock early warning
+  assert.equal(computeAftershockEarlyWarning(10, 'campaign', 9.1), null);
+  assert.equal(computeAftershockEarlyWarning(53, 'campaign', 9.1), null);
+
+  // Standard PHASE_TIMELINE: aftershock_1 at 92.5s, aftershock_2 at 118.5s
+  const w1 = computeAftershockEarlyWarning(90.0, 'campaign', 9.1);
+  assert.ok(w1 && w1.active);
+  assert.equal(w1.secondsLeft, 2.5);
+  assert.equal(w1.expectedMagnitude, 6.8);
+  assert.equal(w1.source, 'timeline');
+  // Clears immediately once aftershock_1 begins
+  assert.equal(computeAftershockEarlyWarning(92.5, 'campaign', 9.1), null);
+
+  const w2 = computeAftershockEarlyWarning(116.5, 'campaign', 9.1);
+  assert.ok(w2 && w2.active);
+  assert.equal(w2.secondsLeft, 2.0);
+  assert.equal(w2.expectedMagnitude, 7.1);
+
+  // Chapter 2/3 loop warns at [13.5, 18.0) of each 48s cycle
+  assert.equal(computeAftershockEarlyWarning(10, 'chapter2', 7.4), null);
+  const ch2Warn = computeAftershockEarlyWarning(15.5, 'chapter2', 7.4);
+  assert.ok(ch2Warn && ch2Warn.active);
+  assert.equal(ch2Warn.secondsLeft, 2.5);
+
+  // Night aftershock starts aftershock loop at 68s, warning at [8.5, 13.0) of 28s cycles
+  assert.equal(computeAftershockEarlyWarning(60, 'campaign', 7.4, 'night_aftershock'), null);
+  const nightWarn = computeAftershockEarlyWarning(68 + 10.5, 'campaign', 7.4, 'night_aftershock');
+  assert.ok(nightWarn && nightWarn.active);
+  assert.equal(nightWarn.secondsLeft, 2.5);
+
+  // Late extended campaign loop warns before waveMod=22
+  const lateWarn = computeAftershockEarlyWarning(TOTAL_QUAKE_DURATION + 20.0, 'campaign', 9.1);
+  assert.ok(lateWarn && lateWarn.active);
+  assert.equal(lateWarn.secondsLeft, 2.0);
+});
+
+test('EarthquakeAudioEngine.computeCadenceSec accelerates monotonically as aftershock nears', () => {
+  assert.equal(EarthquakeAudioEngine.computeCadenceSec(4.0), 1.05);
+  assert.equal(EarthquakeAudioEngine.computeCadenceSec(2.0), 0.8);
+  assert.equal(EarthquakeAudioEngine.computeCadenceSec(1.0), 0.55);
+  assert.ok(
+    EarthquakeAudioEngine.computeCadenceSec(4.0) >
+      EarthquakeAudioEngine.computeCadenceSec(2.0) &&
+      EarthquakeAudioEngine.computeCadenceSec(2.0) >
+        EarthquakeAudioEngine.computeCadenceSec(1.0),
+  );
 });
 
 

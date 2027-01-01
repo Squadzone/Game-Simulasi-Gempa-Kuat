@@ -560,6 +560,8 @@ export function buildSchoolScene(
   const clockTransforms: Array<{ x: number; y: number; z: number; rotY: number }> = [];
   const lightTransforms: Array<{ x: number; y: number; z: number; rotY: number }> = [];
   const teacherTableTransforms: Array<{ x: number; y: number; z: number; rotY: number }> = [];
+  const lockerTransforms: Array<{ x: number; y: number; z: number; rotY: number }> = [];
+  const supplyCabTransforms: Array<{ x: number; y: number; z: number; rotY: number }> = [];
 
   for (const room of SCHOOL_CLASSROOMS) {
     // 3 columns x 2 rows of student desks facing East (chalkboard on East partition wall!)
@@ -616,6 +618,49 @@ export function buildSchoolScene(
     // Trash can near classroom entrance corner
     const trashZ = room.row === 'north' ? room.maxZ - 0.38 : room.minZ + 0.38;
     trashTransforms.push({ x: room.maxX - 0.45, y: 0, z: trashZ, rotY: 0 });
+
+    // Student storage locker tucked against bare West back wall (clear of desks, aisles & existing mading at z=-7.2)
+    const lockerX = room.minX + 0.34;
+    const lockerZ = room.row === 'north' ? room.minZ + 1.35 : room.maxZ - 1.35;
+    lockerTransforms.push({ x: lockerX, y: 0, z: lockerZ, rotY: Math.PI / 2 });
+    solidObstacles.push({
+      id: `sch-locker-${room.id}`,
+      minX: room.minX + 0.12,
+      maxX: room.minX + 0.56,
+      minZ: lockerZ - 0.56,
+      maxZ: lockerZ + 0.56,
+      minY: 0,
+      maxY: 1.52,
+    });
+
+    // Classroom corner supply cabinet along corridor wall East of doorway (clear of doorway & trash can)
+    const supplyCabX = room.maxX - 1.42;
+    supplyCabTransforms.push({
+      x: supplyCabX,
+      y: 0,
+      z: shelfZ,
+      rotY: room.row === 'north' ? Math.PI : 0,
+    });
+    solidObstacles.push({
+      id: `sch-supply-${room.id}`,
+      minX: supplyCabX - 0.32,
+      maxX: supplyCabX + 0.32,
+      minZ: shelfZ - 0.22,
+      maxZ: shelfZ + 0.22,
+      minY: 0,
+      maxY: 0.96,
+    });
+
+    // Back-wall Classroom Mading / Evacuation Bulletin Board centered on bare West partition wall
+    const classMadingTex = makeSignTex('#1e3a5f', '#F5A623', `MADING ${room.label.toUpperCase()}`, 'JALUR EVAKUASI & JADWAL PIKET');
+    const classMading = new THREE.Mesh(
+      new THREE.BoxGeometry(0.04, 0.86, 1.42),
+      new THREE.MeshStandardMaterial({ map: classMadingTex, roughness: 0.78 }),
+    );
+    classMading.position.set(room.minX + 0.13, 1.56, room.centerZ);
+    classMading.matrixAutoUpdate = false;
+    classMading.updateMatrix();
+    schoolGroup.add(classMading);
 
     // Large authentic wall chalkboard centered on East partition wall
     const boardTex = makeChalkboardTex(room.label);
@@ -804,12 +849,80 @@ export function buildSchoolScene(
     mats.wood,
     teacherTableTransforms,
   );
+  // GPU-instanced classroom West-wall lockers (slate metal carcass + recessed door trim)
+  const lockerCarcassInst = makeStaticInstancedBox(
+    1.1,
+    1.48,
+    0.42,
+    new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.56, metalness: 0.38 }),
+    lockerTransforms,
+  );
+  const lockerTopInst = makeStaticInstancedBox(
+    1.12,
+    0.04,
+    0.44,
+    new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.48, metalness: 0.48 }),
+    lockerTransforms.map((t) => ({ ...t, y: 1.48 })),
+  );
+  // GPU-instanced classroom corner supply cabinets (warm wood + light top)
+  const supplyCabInst = makeStaticInstancedBox(
+    0.58,
+    0.92,
+    0.4,
+    new THREE.MeshStandardMaterial({ color: 0x7c5c3e, roughness: 0.72 }),
+    supplyCabTransforms,
+  );
+  const supplyCabTopInst = makeStaticInstancedBox(
+    0.62,
+    0.04,
+    0.42,
+    new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.52 }),
+    supplyCabTransforms.map((t) => ({ ...t, y: 0.92 })),
+  );
   propBatchGroup.add(
     fallbackChairInst,
     fallbackShelfInst,
     fallbackLightInst,
     fallbackTableInst,
+    lockerCarcassInst,
+    lockerTopInst,
+    supplyCabInst,
+    supplyCabTopInst,
   );
+
+  // Corridor East dead-end potted plants & School Evacuation Map Board (strictly east of Kelas 1/5 doors)
+  const corrPotMat = new THREE.MeshStandardMaterial({ color: 0x8b5a3c, roughness: 0.84 });
+  const corrLeafMat = new THREE.MeshStandardMaterial({ color: 0x2f6f44, roughness: 0.86 });
+  for (const [idx, pz] of ([-1.32, 1.32] as const).entries()) {
+    const px = 22.05;
+    const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.16, 0.38, 10), corrPotMat);
+    pot.position.set(px, 0.19, pz);
+    pot.matrixAutoUpdate = false;
+    pot.updateMatrix();
+    const foliage = new THREE.Mesh(new THREE.DodecahedronGeometry(0.32, 0), corrLeafMat);
+    foliage.position.set(px, 0.66, pz);
+    foliage.matrixAutoUpdate = false;
+    foliage.updateMatrix();
+    schoolGroup.add(pot, foliage);
+    solidObstacles.push({
+      id: `sch-east-plant-${idx}`,
+      minX: px - 0.25,
+      maxX: px + 0.25,
+      minZ: pz - 0.25,
+      maxZ: pz + 0.25,
+      minY: 0,
+      maxY: 1.0,
+    });
+  }
+  const eastEvacTex = makeSignTex('#003A70', '#FFFFFF', 'DENAH EVAKUASI SEKOLAH', 'KELUAR KE BARAT → LAPANGAN AMAN');
+  const eastEvacBoard = new THREE.Mesh(
+    new THREE.BoxGeometry(0.05, 0.92, 1.65),
+    new THREE.MeshStandardMaterial({ map: eastEvacTex, roughness: 0.65 }),
+  );
+  eastEvacBoard.position.set(22.36, 1.62, 0);
+  eastEvacBoard.matrixAutoUpdate = false;
+  eastEvacBoard.updateMatrix();
+  schoolGroup.add(eastEvacBoard);
 
   // 5. Interactive Props, Animated Doors, Partial Corridor Obstacle, Crawl Beam & Glass
   // 5a. Kelas 1 Corridor Door: hinged at x = 18.46, z = -1.8, doorW = 1.04m, swings outward into corridor

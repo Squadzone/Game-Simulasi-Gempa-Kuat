@@ -99,3 +99,44 @@ export function probeWebGpuStatus(hasNavigatorGpu: boolean): RenderBackendStatus
     webGpuDeferredReason: hasNavigatorGpu ? 'custom_glsl_shader_pending_tsl' : 'webgpu_unavailable',
   };
 }
+
+export interface DisposableLike {
+  dispose: () => void;
+}
+
+export interface DisposableSceneNode {
+  geometry?: DisposableLike | null;
+  material?: DisposableLike | readonly (DisposableLike | null | undefined)[] | null;
+  traverse: (callback: (obj: DisposableSceneNode) => void) => void;
+}
+
+/**
+ * Traverses a Three.js scene graph and disposes every unique BufferGeometry and Material once,
+ * preventing WebGL GPU memory leaks across mode switches and restarts.
+ */
+export function disposeSceneResources(root: DisposableSceneNode): {
+  geometries: number;
+  materials: number;
+} {
+  const geometries = new Set<DisposableLike>();
+  const materials = new Set<DisposableLike>();
+  root.traverse((obj) => {
+    if (obj.geometry && typeof obj.geometry.dispose === 'function' && !geometries.has(obj.geometry)) {
+      geometries.add(obj.geometry);
+      obj.geometry.dispose();
+    }
+    const mat = obj.material;
+    if (Array.isArray(mat)) {
+      for (const m of mat) {
+        if (m && typeof m.dispose === 'function' && !materials.has(m)) {
+          materials.add(m);
+          m.dispose();
+        }
+      }
+    } else if (mat && typeof (mat as DisposableLike).dispose === 'function' && !materials.has(mat as DisposableLike)) {
+      materials.add(mat as DisposableLike);
+      (mat as DisposableLike).dispose();
+    }
+  });
+  return { geometries: geometries.size, materials: materials.size };
+}

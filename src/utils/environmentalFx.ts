@@ -343,12 +343,22 @@ export function buildDynamicCollapseMesh(
   blockerCenterX: number,
   blockerCenterZ: number,
   theme: 'concrete' | 'wood' | 'rock',
+  opts?: {
+    kind?: 'block' | 'crawl_gypsum' | 'steam_pipe';
+    baseY?: number;
+    clearanceY?: number;
+    valvePos?: { x: number; z: number };
+  },
 ): {
   root: THREE.Group;
   fallingGroup: THREE.Group;
   detourGroup: THREE.Group;
+  steamGroup?: THREE.Group;
+  valveWheel?: THREE.Group;
   dispose: () => void;
 } {
+  const kind = opts?.kind ?? 'block';
+  const baseY = opts?.baseY ?? 0;
   const root = new THREE.Group();
   const fallingGroup = new THREE.Group();
   const detourGroup = new THREE.Group();
@@ -357,76 +367,221 @@ export function buildDynamicCollapseMesh(
 
   const geos: THREE.BufferGeometry[] = [];
   const mats: THREE.Material[] = [];
+  let steamGroup: THREE.Group | undefined;
+  let valveWheel: THREE.Group | undefined;
 
-  const mainColor =
-    theme === 'wood' ? 0x6b4423 : theme === 'rock' ? 0x64625d : 0x7c8085;
-  const subColor =
-    theme === 'wood' ? 0x9c8b78 : theme === 'rock' ? 0x4d4942 : 0x5c6066;
+  if (kind === 'crawl_gypsum') {
+    const clearanceY = opts?.clearanceY ?? 0.94;
+    const gypsumMat = new THREE.MeshStandardMaterial({
+      color: 0xd8dce0,
+      roughness: 0.96,
+      metalness: 0.02,
+    });
+    const edgeMat = new THREE.MeshStandardMaterial({
+      color: 0x9ca3af,
+      roughness: 0.92,
+      metalness: 0.04,
+    });
+    const frameMat = new THREE.MeshStandardMaterial({
+      color: 0x64748b,
+      roughness: 0.45,
+      metalness: 0.72,
+    });
+    const warnMat = new THREE.MeshBasicMaterial({
+      color: 0xf59e0b,
+    });
+    mats.push(gypsumMat, edgeMat, frameMat, warnMat);
 
-  const mainMat = new THREE.MeshStandardMaterial({
-    color: mainColor,
-    roughness: 0.88,
-    metalness: 0.05,
-  });
-  const subMat = new THREE.MeshStandardMaterial({
-    color: subColor,
-    roughness: 0.94,
-    metalness: 0.02,
-  });
-  const steelMat = new THREE.MeshStandardMaterial({
-    color: 0xb45309,
-    roughness: 0.5,
-    metalness: 0.65,
-  });
-  mats.push(mainMat, subMat, steelMat);
+    // Wide sagging overhead gypsum slab resting at y = baseY + clearanceY (player crawls underneath!)
+    const slabH = Math.max(0.28, Math.min(0.45, height * 0.28));
+    const mainSlabGeo = new THREE.BoxGeometry(width * 0.98, slabH, depth * 0.96);
+    geos.push(mainSlabGeo);
+    const mainSlab = new THREE.Mesh(mainSlabGeo, gypsumMat);
+    mainSlab.position.set(0, baseY + clearanceY + slabH * 0.5, 0);
+    mainSlab.rotation.set(0.03, 0, -0.025);
+    mainSlab.castShadow = true;
+    mainSlab.receiveShadow = true;
+    fallingGroup.add(mainSlab);
 
-  // Primary diagonal collapsed beam / boulder mass
-  const beamGeo = new THREE.BoxGeometry(width * 0.96, height * 0.36, depth * 0.42);
-  geos.push(beamGeo);
-  const beam = new THREE.Mesh(beamGeo, mainMat);
-  beam.position.set(0, height * 0.42, 0);
-  beam.rotation.set(0.14, 0.16, -0.22);
-  beam.castShadow = true;
-  beam.receiveShadow = true;
-  fallingGroup.add(beam);
+    // Jagged secondary gypsum sheet hanging slightly down along front/back edge
+    const shardGeo = new THREE.BoxGeometry(width * 0.52, 0.16, depth * 0.62);
+    geos.push(shardGeo);
+    const shardA = new THREE.Mesh(shardGeo, edgeMat);
+    shardA.position.set(-width * 0.18, baseY + clearanceY + 0.08, -depth * 0.12);
+    shardA.rotation.set(0.06, 0.18, -0.05);
+    fallingGroup.add(shardA);
 
-  // Secondary cross slab / timber
-  const slabGeo = new THREE.BoxGeometry(width * 0.64, height * 0.28, depth * 0.82);
-  geos.push(slabGeo);
-  const slab = new THREE.Mesh(slabGeo, subMat);
-  slab.position.set(-width * 0.1, height * 0.22, depth * 0.06);
-  slab.rotation.set(-0.18, -0.24, 0.12);
-  slab.castShadow = true;
-  slab.receiveShadow = true;
-  fallingGroup.add(slab);
+    // Aluminum ceiling grid bars / hanging rods
+    const barGeo = new THREE.BoxGeometry(width * 1.02, 0.04, 0.06);
+    geos.push(barGeo);
+    for (const zOff of [-depth * 0.34, 0, depth * 0.34]) {
+      const bar = new THREE.Mesh(barGeo, frameMat);
+      bar.position.set(0, baseY + clearanceY + 0.02, zOff);
+      fallingGroup.add(bar);
+    }
 
-  // Jagged rubble chunks grounded around base
-  const chunkGeo = new THREE.DodecahedronGeometry(Math.min(width, depth) * 0.24, 0);
-  geos.push(chunkGeo);
-  const chunkOffsets: Array<[number, number, number, number]> = [
-    [-width * 0.28, 0.18, -depth * 0.22, 1.0],
-    [width * 0.26, 0.22, depth * 0.2, 1.15],
-    [width * 0.18, 0.15, -depth * 0.25, 0.85],
-    [-width * 0.22, 0.16, depth * 0.26, 0.92],
-  ];
-  for (const [cx, cy, cz, sc] of chunkOffsets) {
-    const ch = new THREE.Mesh(chunkGeo, subMat);
-    ch.position.set(cx, cy, cz);
-    ch.scale.set(sc * 1.1, sc * 0.78, sc);
-    ch.rotation.set(cx * 2, cz * 3, 0.4);
-    ch.receiveShadow = true;
-    fallingGroup.add(ch);
+    // Amber low-clearance warning strips on both faces so player immediately reads "merangkak!"
+    const stripeGeo = new THREE.BoxGeometry(0.05, 0.09, depth * 0.92);
+    geos.push(stripeGeo);
+    for (const xSign of [-1, 1]) {
+      const stripe = new THREE.Mesh(stripeGeo, warnMat);
+      stripe.position.set(xSign * (width * 0.5), baseY + clearanceY + 0.08, 0);
+      fallingGroup.add(stripe);
+    }
+  } else if (kind === 'steam_pipe') {
+    const pipeMat = new THREE.MeshStandardMaterial({
+      color: 0x475569,
+      roughness: 0.42,
+      metalness: 0.78,
+    });
+    const flangeMat = new THREE.MeshStandardMaterial({
+      color: 0xb91c1c,
+      roughness: 0.46,
+      metalness: 0.5,
+    });
+    const wheelMat = new THREE.MeshStandardMaterial({
+      color: 0xef4444,
+      emissive: 0x7f1d1d,
+      emissiveIntensity: 0.55,
+      roughness: 0.38,
+      metalness: 0.42,
+    });
+    const steamMat = new THREE.MeshBasicMaterial({
+      color: 0xe0f2fe,
+      transparent: true,
+      opacity: 0.38,
+      depthWrite: false,
+    });
+    mats.push(pipeMat, flangeMat, wheelMat, steamMat);
+
+    // Overhead ruptured horizontal steam pipe
+    const pipeGeo = new THREE.CylinderGeometry(0.11, 0.11, depth * 1.15, 10);
+    pipeGeo.rotateX(Math.PI / 2);
+    geos.push(pipeGeo);
+    const pipe = new THREE.Mesh(pipeGeo, pipeMat);
+    pipe.position.set(0, baseY + 1.85, 0);
+    fallingGroup.add(pipe);
+
+    const flangeGeo = new THREE.CylinderGeometry(0.16, 0.16, 0.14, 12);
+    flangeGeo.rotateX(Math.PI / 2);
+    geos.push(flangeGeo);
+    const flange = new THREE.Mesh(flangeGeo, flangeMat);
+    flange.position.set(0, baseY + 1.85, -depth * 0.15);
+    fallingGroup.add(flange);
+
+    // Volumetric puff cluster representing hot steam jet across corridor
+    steamGroup = new THREE.Group();
+    const puffGeo = new THREE.SphereGeometry(0.38, 10, 8);
+    geos.push(puffGeo);
+    const puffCount = 6;
+    for (let i = 0; i < puffCount; i++) {
+      const p = new THREE.Mesh(puffGeo, steamMat);
+      const frac = i / (puffCount - 1);
+      p.position.set(
+        (i % 2 === 0 ? -0.18 : 0.18),
+        baseY + 1.72 - frac * 1.38,
+        (frac - 0.5) * depth * 0.72,
+      );
+      p.scale.set(1.1 + frac * 0.55, 0.9 + frac * 0.4, 1.1 + frac * 0.45);
+      steamGroup.add(p);
+    }
+    fallingGroup.add(steamGroup);
+
+    // Emergency pressure-release valve assembly right beside the accessible lane
+    if (opts?.valvePos) {
+      const vx = opts.valvePos.x - blockerCenterX;
+      const vz = opts.valvePos.z - blockerCenterZ;
+      const postGeo = new THREE.CylinderGeometry(0.055, 0.065, 1.25, 8);
+      geos.push(postGeo);
+      const post = new THREE.Mesh(postGeo, pipeMat);
+      post.position.set(vx, baseY + 0.625, vz);
+      detourGroup.add(post);
+
+      valveWheel = new THREE.Group();
+      valveWheel.position.set(vx, baseY + 1.15, vz + 0.08);
+      const rimGeo = new THREE.TorusGeometry(0.18, 0.032, 8, 16);
+      geos.push(rimGeo);
+      const rim = new THREE.Mesh(rimGeo, wheelMat);
+      valveWheel.add(rim);
+      const spokeGeo = new THREE.BoxGeometry(0.34, 0.03, 0.03);
+      geos.push(spokeGeo);
+      const spokeA = new THREE.Mesh(spokeGeo, wheelMat);
+      const spokeB = new THREE.Mesh(spokeGeo, wheelMat);
+      spokeB.rotation.z = Math.PI / 2;
+      valveWheel.add(spokeA, spokeB);
+      detourGroup.add(valveWheel);
+    }
+  } else {
+    const mainColor =
+      theme === 'wood' ? 0x6b4423 : theme === 'rock' ? 0x64625d : 0x7c8085;
+    const subColor =
+      theme === 'wood' ? 0x9c8b78 : theme === 'rock' ? 0x4d4942 : 0x5c6066;
+
+    const mainMat = new THREE.MeshStandardMaterial({
+      color: mainColor,
+      roughness: 0.88,
+      metalness: 0.05,
+    });
+    const subMat = new THREE.MeshStandardMaterial({
+      color: subColor,
+      roughness: 0.94,
+      metalness: 0.02,
+    });
+    const steelMat = new THREE.MeshStandardMaterial({
+      color: 0xb45309,
+      roughness: 0.5,
+      metalness: 0.65,
+    });
+    mats.push(mainMat, subMat, steelMat);
+
+    // Primary diagonal collapsed beam / boulder mass
+    const beamGeo = new THREE.BoxGeometry(width * 0.96, height * 0.36, depth * 0.42);
+    geos.push(beamGeo);
+    const beam = new THREE.Mesh(beamGeo, mainMat);
+    beam.position.set(0, baseY + height * 0.42, 0);
+    beam.rotation.set(0.14, 0.16, -0.22);
+    beam.castShadow = true;
+    beam.receiveShadow = true;
+    fallingGroup.add(beam);
+
+    // Secondary cross slab / timber
+    const slabGeo = new THREE.BoxGeometry(width * 0.64, height * 0.28, depth * 0.82);
+    geos.push(slabGeo);
+    const slab = new THREE.Mesh(slabGeo, subMat);
+    slab.position.set(-width * 0.1, baseY + height * 0.22, depth * 0.06);
+    slab.rotation.set(-0.18, -0.24, 0.12);
+    slab.castShadow = true;
+    slab.receiveShadow = true;
+    fallingGroup.add(slab);
+
+    // Jagged rubble chunks grounded around base
+    const chunkGeo = new THREE.DodecahedronGeometry(Math.min(width, depth) * 0.24, 0);
+    geos.push(chunkGeo);
+    const chunkOffsets: Array<[number, number, number, number]> = [
+      [-width * 0.28, 0.18, -depth * 0.22, 1.0],
+      [width * 0.26, 0.22, depth * 0.2, 1.15],
+      [width * 0.18, 0.15, -depth * 0.25, 0.85],
+      [-width * 0.22, 0.16, depth * 0.26, 0.92],
+    ];
+    for (const [cx, cy, cz, sc] of chunkOffsets) {
+      const ch = new THREE.Mesh(chunkGeo, subMat);
+      ch.position.set(cx, baseY + cy, cz);
+      ch.scale.set(sc * 1.1, sc * 0.78, sc);
+      ch.rotation.set(cx * 2, cz * 3, 0.4);
+      ch.receiveShadow = true;
+      fallingGroup.add(ch);
+    }
+
+    // Exposed rebar / hazard stripes accent
+    const rebarGeo = new THREE.CylinderGeometry(0.025, 0.025, width * 0.8, 6);
+    geos.push(rebarGeo);
+    const rebar = new THREE.Mesh(rebarGeo, steelMat);
+    rebar.position.set(0.08, baseY + height * 0.62, -0.05);
+    rebar.rotation.set(0.25, 0.3, Math.PI * 0.44);
+    fallingGroup.add(rebar);
   }
 
-  // Exposed rebar / hazard stripes accent
-  const rebarGeo = new THREE.CylinderGeometry(0.025, 0.025, width * 0.8, 6);
-  geos.push(rebarGeo);
-  const rebar = new THREE.Mesh(rebarGeo, steelMat);
-  rebar.position.set(0.08, height * 0.62, -0.05);
-  rebar.rotation.set(0.25, 0.3, Math.PI * 0.44);
-  fallingGroup.add(rebar);
-
-  // Glowing green detour arrow chevron on the safe alternate branch
+  // Glowing detour arrow chevron on the safe alternate / crawl exit point
   const chevShape = new THREE.Shape();
   chevShape.moveTo(0, 0.48);
   chevShape.lineTo(0.42, -0.14);
@@ -440,7 +595,7 @@ export function buildDynamicCollapseMesh(
   geos.push(chevGeo);
 
   const chevMat = new THREE.MeshBasicMaterial({
-    color: 0x00ff88,
+    color: kind === 'crawl_gypsum' ? 0xf59e0b : 0x00ff88,
     transparent: true,
     opacity: 0.9,
     side: THREE.DoubleSide,
@@ -454,7 +609,7 @@ export function buildDynamicCollapseMesh(
   const relX = detourX - blockerCenterX;
   const relZ = detourZ - blockerCenterZ;
   const chevA = new THREE.Mesh(chevGeo, chevMat);
-  chevA.position.set(relX, 0.04, relZ);
+  chevA.position.set(relX, baseY + 0.04, relZ);
   chevA.rotation.y = Math.atan2(relX, relZ);
   detourGroup.add(chevA);
 
@@ -462,7 +617,7 @@ export function buildDynamicCollapseMesh(
   ringGeo.rotateX(-Math.PI / 2);
   geos.push(ringGeo);
   const ring = new THREE.Mesh(ringGeo, chevMat);
-  ring.position.set(relX, 0.035, relZ);
+  ring.position.set(relX, baseY + 0.035, relZ);
   detourGroup.add(ring);
 
   fallingGroup.visible = false;
@@ -472,6 +627,8 @@ export function buildDynamicCollapseMesh(
     root,
     fallingGroup,
     detourGroup,
+    steamGroup,
+    valveWheel,
     dispose() {
       for (const g of geos) g.dispose();
       for (const m of mats) m.dispose();

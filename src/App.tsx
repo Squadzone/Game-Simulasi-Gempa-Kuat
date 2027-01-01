@@ -78,6 +78,7 @@ import {
   createPreviewHazardMap,
 } from './game/cascadingHazards';
 import type { RadioSubtitle } from './utils/radioAlert';
+import { setNpcCueAudioMuted } from './utils/npcCueAudio';
 import { isMobileTouchLayout } from './utils/deviceMode';
 import menuBgBuilding from './assets/images/menu_bg_building_1798722270709.jpg';
 import menuBgSchool from './assets/images/menu_bg_school_1798722269349.jpg';
@@ -199,7 +200,7 @@ function createInitialHud(
         ? 'Bersiap evakuasi ke bukit aman'
         : isStudent
           ? 'Kenali meja kelas, jendela kaca & pintu keluar'
-          : 'Centang SOP di terminal meja',
+          : 'Centang persiapan di terminal meja',
     activeFloor: startFloor,
     objectiveSummary: isHouse
       ? 'Ruang Tamu · Rakit Tas Siaga (0/6)'
@@ -286,6 +287,18 @@ function createInitialHud(
     hazardsSpotTotal: 3,
     obstacleCue: null,
     minimap: null,
+    aftershockWarning:
+      import.meta.env.DEV &&
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('previewWarning') === '1'
+        ? {
+            active: true,
+            secondsLeft: 3.4,
+            progress: 0.24,
+            expectedMagnitude: 6.8,
+            source: 'timeline',
+          }
+        : null,
   };
 }
 
@@ -323,11 +336,17 @@ export default function App() {
   const [mode, setMode] = useState<GameMode>(() => {
     const params = new URLSearchParams(window.location.search);
     if (import.meta.env.DEV && params.get('previewResults') === '1') return 'victory';
+    if (import.meta.env.DEV && params.get('previewWarning') === '1') return 'playing';
     return params.get('autostart') === '1' ? 'playing' : 'title';
   });
   const [splashVisible, setSplashVisible] = useState<boolean>(() => {
     const params = new URLSearchParams(window.location.search);
-    if (import.meta.env.DEV && (params.get('previewResults') === '1' || params.get('nosplash') === '1')) {
+    if (
+      import.meta.env.DEV &&
+      (params.get('previewResults') === '1' ||
+        params.get('previewWarning') === '1' ||
+        params.get('nosplash') === '1')
+    ) {
       return false;
     }
     return params.get('autostart') === '1';
@@ -390,12 +409,34 @@ export default function App() {
   const [hud, setHud] = useState<HudSnapshot>(() =>
     createInitialHud(challengeMode, studentGrade, targetMagnitude),
   );
+  const handleHudUpdate = useCallback((next: HudSnapshot) => {
+    if (
+      import.meta.env.DEV &&
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('previewWarning') === '1'
+    ) {
+      setHud({
+        ...next,
+        workSession: { ...next.workSession, active: false },
+        aftershockWarning: next.aftershockWarning ?? {
+          active: true,
+          secondsLeft: 3.4,
+          progress: 0.24,
+          expectedMagnitude: 6.8,
+          source: 'timeline',
+        },
+      });
+      return;
+    }
+    setHud(next);
+  }, []);
   const [subtitle, setSubtitle] = useState<RadioSubtitle>(INITIAL_SUBTITLE);
   const [stats, setStats] = useState<RunStats | null>(() => {
     const params = new URLSearchParams(window.location.search);
     if (!import.meta.env.DEV || params.get('previewResults') !== '1') return null;
     return {
       scenarioId: FULL_SCENARIO_ID,
+      challengeMode,
       survivedTime: 210,
       peakMagnitude: 6.0,
       shelterAccuracy: 28,
@@ -450,6 +491,68 @@ export default function App() {
         { distanceM: 80, elapsedSec: 204 },
       ],
       hazardMap: createPreviewHazardMap(challengeMode),
+      routeReplay: {
+        mode: challengeMode === 'student' ? 'student' : challengeMode === 'house' ? 'house' : 'building',
+        durationSec: 210,
+        points: [
+          { t: 0, normX: 18, normY: 15, floor: 'floor5', kind: 'start', label: 'Mulai Lt. 5' },
+          { t: 10, normX: 29, normY: 15, floor: 'floor5', kind: 'shelter', label: 'Berlindung di kolong meja' },
+          { t: 24, normX: 46, normY: 15, floor: 'floor5', kind: 'move' },
+          { t: 36, normX: 64, normY: 15, floor: 'floor5', kind: 'move' },
+          { t: 48, normX: 66, normY: 33, floor: 'floor4', kind: 'move' },
+          { t: 60, normX: 55, normY: 33, floor: 'floor4', kind: 'mistake', label: 'Terbentur plafon gypsum runtuh' },
+          { t: 62, normX: 52, normY: 33, floor: 'floor4', kind: 'crawl', label: 'Merangkak presisi di bawah plafon gypsum' },
+          { t: 74, normX: 38, normY: 33, floor: 'floor4', kind: 'calm', label: 'Tenangkan penyintas' },
+          { t: 88, normX: 22, normY: 33, floor: 'floor4', kind: 'move' },
+          { t: 102, normX: 24, normY: 51, floor: 'floor3', kind: 'move' },
+          { t: 118, normX: 44, normY: 51, floor: 'floor3', kind: 'valve', label: 'Tutup katup pipa uap darurat' },
+          { t: 136, normX: 68, normY: 51, floor: 'floor3', kind: 'move' },
+          { t: 154, normX: 66, normY: 69, floor: 'floor2', kind: 'detour', label: 'Ambil jalur alternatif' },
+          { t: 174, normX: 36, normY: 69, floor: 'floor2', kind: 'move' },
+          { t: 192, normX: 38, normY: 87, floor: 'floor1', kind: 'move' },
+          { t: 210, normX: 16, normY: 87, floor: 'floor1', kind: 'finish', label: 'Titik Kumpul Aman' },
+        ],
+        mistakes: [
+          {
+            id: 'prev_err_1',
+            t: 60,
+            normX: 55,
+            normY: 33,
+            floorLabel: 'Lt. 4',
+            kind: 'obstacle',
+            title: 'Terbentur plafon gypsum runtuh',
+            tip: 'Tekan Ctrl / tombol Jongkok untuk merangkak di bawah plafon gypsum.',
+            severity: 'medium',
+          },
+        ],
+        detours: [
+          {
+            id: 'dyn_f4_corridor',
+            label: 'Plafon Gypsum Runtuh Lt. 4',
+            normX: 52,
+            normY: 33,
+            detourNormX: 56,
+            detourNormY: 35,
+            floorLabel: 'Lt. 4',
+            triggered: true,
+            bypassedCleanly: true,
+            kind: 'crawl_gypsum',
+          },
+          {
+            id: 'dyn_f3_corridor',
+            label: 'Pipa Uap Panas Lt. 3',
+            normX: 44,
+            normY: 51,
+            detourNormX: 47,
+            detourNormY: 53,
+            floorLabel: 'Lt. 3',
+            triggered: true,
+            bypassedCleanly: true,
+            kind: 'steam_pipe',
+            valveCleared: true,
+          },
+        ],
+      },
     };
   });
   const [cameraMode, setCameraMode] = useState<'third' | 'first'>('third');
@@ -527,6 +630,10 @@ export default function App() {
       mode === 'victory' || mode === 'gameover' ? 'gameover' : mode;
     document.body.dataset.state = attr;
   }, [mode]);
+
+  useEffect(() => {
+    setNpcCueAudioMuted(muted);
+  }, [muted]);
 
   const resetTouchInputs = useCallback(() => {
     touchInputRef.current.crouching = false;
@@ -985,6 +1092,7 @@ export default function App() {
           breakerCut: Boolean(res.breakerCut),
           completed: res.completed,
         }),
+        routeReplay: res.routeReplay,
       };
       handleGameEnd(statsObj);
     },
@@ -1058,7 +1166,7 @@ export default function App() {
               ? `LPG: ${res.gasClosed ? 'Tutup' : 'Buka'} · MCB: ${res.mcbTripped ? 'Mati' : 'Nyala'} · Api: ${res.stoveFireOut ? 'Padam' : 'Aktif'}`
               : `LPG: ${res.gasClosed ? 'Tutup' : 'Buka'} · MCB: ${res.mcbTripped ? 'Mati' : 'Nyala'}`,
             isSafe: res.gasClosed && res.mcbTripped,
-            impactText: `Tas Siaga: ${res.bagPicked ? `${res.bagEssentialCount}/6 esensial` : 'Belum diambil'}`,
+            impactText: `Tas Siaga: ${res.bagPicked ? `${res.bagEssentialCount}/6 barang penting` : 'Belum diambil'}`,
             lesson: 'Tutup regulator LPG dan matikan MCB sebelum keluar.',
           },
           {
@@ -1086,6 +1194,7 @@ export default function App() {
           stoveFireOut: Boolean(res.stoveFireOut),
           completed: res.completed,
         }),
+        routeReplay: res.routeReplay,
       };
       handleGameEnd(statsObj);
     },
@@ -1140,7 +1249,7 @@ export default function App() {
           healthBarRef={healthBarRef}
           damageVignetteRef={damageVignetteRef}
           tsunamiControlRef={tsunamiControlRef}
-          onHudUpdate={setHud}
+          onHudUpdate={handleHudUpdate}
           onSubtitle={setSubtitle}
           onTogglePause={handleTogglePause}
           onToggleMute={handleToggleMute}
@@ -1165,7 +1274,7 @@ export default function App() {
           seismographValueRef={seismographValueRef}
           healthBarRef={healthBarRef}
           damageVignetteRef={damageVignetteRef}
-          onHudUpdate={setHud}
+          onHudUpdate={handleHudUpdate}
           onSubtitle={setSubtitle}
           onTogglePause={handleTogglePause}
           onToggleMute={handleToggleMute}
@@ -1193,7 +1302,7 @@ export default function App() {
         seismographValueRef={seismographValueRef}
         healthBarRef={healthBarRef}
         damageVignetteRef={damageVignetteRef}
-        onHudUpdate={setHud}
+        onHudUpdate={handleHudUpdate}
         onAssetLoadProgress={handleAssetLoadProgress}
         onSubtitle={setSubtitle}
         onQuizTrigger={handleQuizTrigger}
@@ -1266,6 +1375,7 @@ export default function App() {
           loadProgress={loadProgress}
           challengeMode={challengeMode}
           studentGrade={studentGrade}
+          colorblindMode={colorblindMode}
           onComplete={handleSplashComplete}
         />
       )}

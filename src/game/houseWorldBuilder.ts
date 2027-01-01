@@ -840,6 +840,19 @@ export function buildHouseWorld(options?: {
   const pilA2 = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.36, 0.11, 0.56)), pillowMat);
   pilA2.position.set(-6.38, 0.59, 2.65);
   group.add(pilA2);
+  const rugAnak2 = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.5, 0.012, 1.4)), rugKidsMat);
+  rugAnak2.position.set(-4.55, 0.006, 2.75);
+  group.add(rugAnak2);
+  placeRoomGLB({
+    assetId: 'hanging_picture_frame_01',
+    x: -6.84,
+    y: 1.58,
+    z: 2.65,
+    w: 0.08,
+    h: 0.56,
+    d: 0.72,
+    rotY: Math.PI / 2,
+  });
 
   // Study Desk SHELTER SPOT (X: -6.7..-4.85, Z: 4.25..5.25) — OPEN UNDERNEATH, top = 0.815 for flashlight!
   const deskGroup = new THREE.Group();
@@ -1101,6 +1114,50 @@ export function buildHouseWorld(options?: {
     h: 0.42,
     d: 0.08,
   });
+  // Family North Console Credenza & Wall Art (against KM1 south wall, clear of KM2 & Kamar Utama doors)
+  const consoleFamFallback = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.12, 0.82, 0.46)), woodMat);
+  consoleFamFallback.position.y = 0.41;
+  placeRoomGLB({
+    assetId: 'painted_wooden_cabinet',
+    x: -1.68,
+    z: -4.0,
+    w: 1.12,
+    h: 0.82,
+    d: 0.46,
+    fallback: consoleFamFallback,
+  });
+  placeRoomGLB({
+    assetId: 'hanging_picture_frame_02',
+    x: -1.68,
+    y: 1.58,
+    z: -4.24,
+    w: 0.84,
+    h: 0.6,
+    d: 0.06,
+  });
+  // Hallway accent side table + lamp against solid West partition between Ruang Keluarga & Kamar Anak 2
+  const sideTableHallFallback = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.56, 0.6, 0.44)), woodMat);
+  sideTableHallFallback.position.y = 0.3;
+  placeRoomGLB({
+    assetId: 'WoodenTable_02',
+    x: -2.76,
+    z: 1.48,
+    w: 0.56,
+    h: 0.6,
+    d: 0.44,
+    fallback: sideTableHallFallback,
+  });
+  placeRoomGLB({
+    assetId: 'desk_lamp_arm_01',
+    x: -2.76,
+    y: 0.6,
+    z: 1.48,
+    w: 0.28,
+    h: 0.4,
+    d: 0.28,
+    rotY: Math.PI / 2,
+    shakeable: true,
+  });
 
   // --- 4h. RUANG MAKAN (X: 2.4..7.0, Z: -2.5..1.5) ---
   // Dining Table SHELTER SPOT (X: 3.3..5.3, Z: -1.35..0.35) — OPEN UNDERNEATH, tabletop top EXACTLY y = 0.86!
@@ -1261,6 +1318,20 @@ export function buildHouseWorld(options?: {
     d: 0.72,
     rotY: 0.15,
   });
+  placeRoomGLB({
+    assetId: 'hanging_picture_frame_02',
+    x: 6.84,
+    y: 1.62,
+    z: 3.5,
+    w: 0.08,
+    h: 0.64,
+    d: 0.92,
+    rotY: -Math.PI / 2,
+  });
+  // Entryway welcome mat just inside front double door
+  const entryMat = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.6, 0.01, 0.82)), rugFamilyMat);
+  entryMat.position.set(0.5, 0.005, 4.92);
+  group.add(entryMat);
 
   // --- 4j. TERAS DEPAN FURNITURE (Z: 5.5..8.1, clear of walkway x=0.5 & medkit (-2.8, 6.6)) ---
   placeRoomGLB({
@@ -1279,6 +1350,23 @@ export function buildHouseWorld(options?: {
     w: 1.05,
     h: 0.55,
     d: 0.65,
+  });
+  placeRoomGLB({
+    assetId: 'painted_wooden_bench',
+    x: -4.85,
+    z: 6.15,
+    w: 1.45,
+    h: 0.86,
+    d: 0.62,
+    rotY: 0,
+  });
+  placeRoomGLB({
+    assetId: 'potted_plant_01',
+    x: -3.75,
+    z: 6.05,
+    w: 0.44,
+    h: 0.86,
+    d: 0.44,
   });
   placeRoomGLB({
     assetId: 'shrub_02',

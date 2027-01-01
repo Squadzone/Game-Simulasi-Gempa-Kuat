@@ -1,3 +1,10 @@
+import {
+  FOOTSTEP_SAMPLE_PATHS,
+  getFootstepAudioProfile,
+  type FootstepSampleKey,
+  type FootstepSurface,
+} from '../game/footstepSurface';
+
 export interface MagnitudeRumbleParams {
   freqA: number;
   freqB: number;
@@ -542,6 +549,15 @@ export class EarthquakeAudioEngine {
   private nextShudderWait = 2.6;
   private powerWasOn = true;
   private outcomeNodes: Array<{ osc: OscillatorNode; gain: GainNode }> = [];
+  private footstepBuffers = new Map<FootstepSampleKey, AudioBuffer>();
+  private footstepPending = new Map<FootstepSampleKey, Promise<AudioBuffer | null>>();
+  private lastFootstepIdx: Record<FootstepSurface, number> = {
+    ceramic: -1,
+    carpet: -1,
+    stairs: -1,
+  };
+  private footstepStrideSide: -1 | 1 = 1;
+  private lastFootstepAtCtx = -1;
 
   public isMuted(): boolean {
     return this.muted;
@@ -831,9 +847,45 @@ export class EarthquakeAudioEngine {
       this.sirenStartTime = ctx.currentTime;
 
       this.initialized = true;
+      this.preloadFootstepSamples();
     } catch {
       // Fail gracefully if Web Audio is unavailable
     }
+  }
+
+  private loadFootstepSample(key: FootstepSampleKey): Promise<AudioBuffer | null> {
+    const cached = this.footstepBuffers.get(key);
+    if (cached) return Promise.resolve(cached);
+    const inflight = this.footstepPending.get(key);
+    if (inflight) return inflight;
+    if (!this.ctx || typeof fetch !== 'function') return Promise.resolve(null);
+
+    const ctxRef = this.ctx;
+    const task = (async () => {
+      try {
+        const res = await fetch(FOOTSTEP_SAMPLE_PATHS[key]);
+        if (!res.ok) return null;
+        const arr = await res.arrayBuffer();
+        if (!this.ctx || this.ctx !== ctxRef || ctxRef.state === 'closed') return null;
+        const decoded = await ctxRef.decodeAudioData(arr);
+        this.footstepBuffers.set(key, decoded);
+        return decoded;
+      } catch {
+        return null;
+      } finally {
+        this.footstepPending.delete(key);
+      }
+    })();
+
+    this.footstepPending.set(key, task);
+    return task;
+  }
+
+  private preloadFootstepSamples(): void {
+    if (typeof window === 'undefined') return;
+    (Object.keys(FOOTSTEP_SAMPLE_PATHS) as FootstepSampleKey[]).forEach((key) => {
+      void this.loadFootstepSample(key);
+    });
   }
 
   public setMuted(muted: boolean): void {
@@ -1417,26 +1469,144 @@ export class EarthquakeAudioEngine {
     }
   }
 
-  public playFootstep(isCrouching: boolean): void {
-    if (!this.ctx || !this.noiseBuffer || !this.masterGain || this.muted || this.paused) {
+  public playFootstep(
+    isCrouching: boolean,
+    surface: FootstepSurface = 'ceramic',
+    isSprinting = false,
+  ): void {
+    if (!this.ctx || !this.masterGain || this.muted || this.paused) {
       return;
     }
     const now = this.ctx.currentTime;
+    const profile = getFootstepAudioProfile(surface, isCrouching, isSprinting);
+
+    // Alternate slight left/right foot placement & soften back-to-back rapid steps
+    this.footstepStrideSide = this.footstepStrideSide === 1 ? -1 : 1;
+    const strideDelta = this.lastFootstepAtCtx >= 0 ? now - this.lastFootstepAtCtx : 1;
+    this.lastFootstepAtCtx = now;
+    const cadenceGainFactor = strideDelta < 0.28 ? 0.93 : 1.0;
+    const organicGain = profile.gain * cadenceGainFactor * (0.94 + Math.random() * 0.12);
+    const pan = this.footstepStrideSide * profile.stereoSpread;
+
+    // Pick next non-repeating MP3 variant from the surface's 3-sample pool
+    const prevIdx = this.lastFootstepIdx[surface];
+    const stepOffset = Math.random() < 0.5 ? 1 : 2;
+    const nextIdx = prevIdx < 0 ? Math.floor(Math.random() * 3) : (prevIdx + stepOffset) % 3;
+    this.lastFootstepIdx[surface] = nextIdx;
+    const sampleKey = profile.sampleKeys[nextIdx];
+    const decoded = this.footstepBuffers.get(sampleKey);
+
+    const routeToMaster = (node: AudioNode) => {
+      if (!this.ctx || !this.masterGain) return;
+      if (typeof this.ctx.createStereoPanner === 'function') {
+        const panner = this.ctx.createStereoPanner();
+        panner.pan.setValueAtTime(Math.max(-0.5, Math.min(0.5, pan)), now);
+        node.connect(panner);
+        panner.connect(this.masterGain);
+      } else {
+        node.connect(this.masterGain);
+      }
+    };
+
+    // Subtle tactile heel-floor contact thump layered softly under sample/fallback
+    const thumpOsc = this.ctx.createOscillator();
+    thumpOsc.type = 'sine';
+    const thumpJitter = 0.95 + Math.random() * 0.1;
+    thumpOsc.frequency.setValueAtTime(profile.thumpFreqHz * thumpJitter, now);
+    thumpOsc.frequency.exponentialRampToValueAtTime(
+      Math.max(38, profile.thumpFreqHz * 0.5),
+      now + 0.052,
+    );
+    const thumpGain = this.ctx.createGain();
+    thumpGain.gain.setValueAtTime(0.0005, now);
+    thumpGain.gain.linearRampToValueAtTime(
+      profile.thumpGain * cadenceGainFactor,
+      now + Math.min(0.012, profile.attackFadeSec + 0.004),
+    );
+    thumpGain.gain.exponentialRampToValueAtTime(0.0004, now + 0.068);
+    thumpOsc.connect(thumpGain);
+    routeToMaster(thumpGain);
+    thumpOsc.start(now);
+    thumpOsc.stop(now + 0.075);
+
+    if (decoded) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = decoded;
+      src.playbackRate.value =
+        profile.minRate + Math.random() * (profile.maxRate - profile.minRate);
+
+      // Surface tonal shaping: EQ body/presence + high-frequency material damping
+      const eq = this.ctx.createBiquadFilter();
+      eq.type = profile.eqType;
+      eq.frequency.setValueAtTime(profile.eqFreqHz, now);
+      if (profile.eqType === 'peaking') {
+        eq.Q.setValueAtTime(surface === 'stairs' ? 1.55 : 1.15, now);
+      }
+      eq.gain.setValueAtTime(profile.eqGainDb, now);
+
+      const lp = this.ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(profile.lowpassHz * (0.94 + Math.random() * 0.12), now);
+      lp.Q.setValueAtTime(surface === 'carpet' ? 0.5 : 0.7, now);
+
+      // Smooth onset envelope prevents sharp transient clicks, especially on carpet
+      const env = this.ctx.createGain();
+      env.gain.setValueAtTime(0.001, now);
+      env.gain.linearRampToValueAtTime(organicGain, now + profile.attackFadeSec);
+
+      src.connect(eq);
+      eq.connect(lp);
+      lp.connect(env);
+      routeToMaster(env);
+
+      // Spatially delayed early reflections & stairwell secondary bounce
+      if (this.reverbNode && profile.reverbSend > 0.01) {
+        const wet = this.ctx.createGain();
+        wet.gain.setValueAtTime(organicGain * profile.reverbSend, now);
+        if (typeof this.ctx.createDelay === 'function') {
+          const delay = this.ctx.createDelay(0.2);
+          delay.delayTime.setValueAtTime(profile.wetPreDelaySec, now);
+          lp.connect(delay);
+          delay.connect(wet);
+          if (surface === 'stairs') {
+            const stairEchoDelay = this.ctx.createDelay(0.25);
+            stairEchoDelay.delayTime.setValueAtTime(0.092, now);
+            const stairEchoGain = this.ctx.createGain();
+            stairEchoGain.gain.setValueAtTime(organicGain * 0.19, now);
+            lp.connect(stairEchoDelay);
+            stairEchoDelay.connect(stairEchoGain);
+            stairEchoGain.connect(this.reverbNode);
+          }
+        } else {
+          lp.connect(wet);
+        }
+        wet.connect(this.reverbNode);
+      }
+
+      src.start(now);
+      return;
+    }
+
+    // Trigger background MP3 fetch while using a gentle surface-shaped noise fallback for the very first step
+    void this.loadFootstepSample(sampleKey);
+    if (!this.noiseBuffer) return;
+
     const src = this.ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
 
     const filter = this.ctx.createBiquadFilter();
     filter.type = 'lowpass';
-    filter.frequency.value = isCrouching ? 290 : 520 + Math.random() * 140;
+    filter.frequency.value = profile.fallbackLowpassHz + Math.random() * 90;
 
     const gain = this.ctx.createGain();
-    gain.gain.setValueAtTime(isCrouching ? 0.035 : 0.065, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(organicGain * 0.28, now + profile.attackFadeSec);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + (surface === 'stairs' ? 0.14 : 0.09));
 
     src.connect(filter);
     filter.connect(gain);
-    gain.connect(this.masterGain);
-    src.start(now, Math.random() * 1.5, 0.1);
+    routeToMaster(gain);
+    src.start(now, Math.random() * 1.5, 0.15);
   }
 
   public updateSteamHiss(level: number): void {
@@ -1724,6 +1894,176 @@ export class EarthquakeAudioEngine {
       osc.start(now + i * 0.09);
       osc.stop(now + i * 0.09 + 0.38);
     });
+  }
+
+  /**
+   * Subtle tactile feedback while unwrapping P3K kit & wrapping bandage around a survivor.
+   */
+  public playMedkitApplyStep(stepIndex: 0 | 1, pan = 0): void {
+    if (!this.ctx || !this.masterGain || this.muted || this.paused) return;
+    const now = this.ctx.currentTime;
+    const safePan = Math.max(-0.85, Math.min(0.85, Number.isFinite(pan) ? pan : 0));
+
+    let dest: AudioNode = this.masterGain;
+    if (typeof this.ctx.createStereoPanner === 'function') {
+      const panner = this.ctx.createStereoPanner();
+      panner.pan.setValueAtTime(safePan, now);
+      panner.connect(this.masterGain);
+      dest = panner;
+    }
+
+    // Gentle fabric/gauze rustle
+    if (this.noiseBuffer) {
+      const noise = this.ctx.createBufferSource();
+      noise.buffer = this.noiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(stepIndex === 0 ? 1850 : 1450, now);
+      bp.Q.setValueAtTime(1.6, now);
+      const ng = this.ctx.createGain();
+      ng.gain.setValueAtTime(0.001, now);
+      ng.gain.linearRampToValueAtTime(0.042, now + 0.035);
+      ng.gain.exponentialRampToValueAtTime(0.0008, now + 0.16);
+      noise.connect(bp);
+      bp.connect(ng);
+      ng.connect(dest);
+      noise.start(now, Math.random() * 1.1, 0.18);
+    }
+
+    // Soft soothing confirmation tone (ascending from step 0 -> step 1)
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(stepIndex === 0 ? 440 : 523.25, now + 0.02);
+    const tg = this.ctx.createGain();
+    tg.gain.setValueAtTime(0.0008, now + 0.02);
+    tg.gain.linearRampToValueAtTime(0.048, now + 0.055);
+    tg.gain.exponentialRampToValueAtTime(0.0008, now + 0.28);
+    osc.connect(tg);
+    tg.connect(dest);
+    osc.start(now + 0.02);
+    osc.stop(now + 0.3);
+  }
+
+  /**
+   * Warm, reassuring major-9th harmonic chime played when P3K treatment stabilizes the player & survivors.
+   */
+  public playMedkitReliefChime(pan = 0): void {
+    if (!this.ctx || !this.masterGain || this.muted || this.paused) return;
+    const now = this.ctx.currentTime;
+    const safePan = Math.max(-0.85, Math.min(0.85, Number.isFinite(pan) ? pan : 0));
+
+    let dest: AudioNode = this.masterGain;
+    if (typeof this.ctx.createStereoPanner === 'function') {
+      const panner = this.ctx.createStereoPanner();
+      panner.pan.setValueAtTime(safePan, now);
+      panner.connect(this.masterGain);
+      dest = panner;
+    }
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(1600, now);
+    filter.frequency.linearRampToValueAtTime(2900, now + 0.24);
+    filter.frequency.exponentialRampToValueAtTime(1100, now + 0.85);
+    filter.connect(dest);
+    if (this.reverbNode) {
+      const wet = this.ctx.createGain();
+      wet.gain.setValueAtTime(0.24, now);
+      filter.connect(wet);
+      wet.connect(this.reverbNode);
+    }
+
+    const notes = [523.25, 659.25, 783.99, 1174.66]; // C5 - E5 - G5 - D6
+    notes.forEach((freq, idx) => {
+      if (!this.ctx) return;
+      const startAt = now + idx * 0.068;
+      const osc = this.ctx.createOscillator();
+      osc.type = idx % 2 === 0 ? 'sine' : 'triangle';
+      osc.frequency.setValueAtTime(freq, startAt);
+
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.0008, startAt);
+      g.gain.linearRampToValueAtTime(idx === 3 ? 0.055 : 0.072, startAt + 0.032);
+      g.gain.exponentialRampToValueAtTime(0.0008, startAt + 0.62);
+
+      osc.connect(g);
+      g.connect(filter);
+      osc.start(startAt);
+      osc.stop(startAt + 0.65);
+    });
+  }
+
+  /**
+   * Computes non-spammy seismic early-warning audio ping intervals (in seconds)
+   * that accelerate gently as the predicted aftershock approaches.
+   */
+  public static computeCadenceSec(secondsLeft: number): number {
+    const rem = Math.max(0, Number.isFinite(secondsLeft) ? secondsLeft : 0);
+    if (rem <= 1.4) return 0.55;
+    if (rem <= 2.6) return 0.8;
+    return 1.05;
+  }
+
+  /**
+   * Distinct two-tone Earthquake Early Warning (EEW) chime paired with a subtle
+   * low-frequency P-wave precursor thud so players get clear acoustic preparation time.
+   */
+  public playAftershockEarlyWarning(stage: 'onset' | 'pulse' = 'pulse', urgency01 = 0.5): void {
+    if (!this.ctx || !this.masterGain || this.muted || this.paused) return;
+    const now = this.ctx.currentTime;
+    const u = Math.max(0, Math.min(1, Number.isFinite(urgency01) ? urgency01 : 0.5));
+
+    // Soft bandpass-shaped dual-tone EEW chime (880Hz -> 660Hz -> 988Hz on onset; crisp double-pip on pulse)
+    const tones =
+      stage === 'onset'
+        ? [
+            { f: 880, offset: 0, dur: 0.13, peak: 0.14 },
+            { f: 659.25, offset: 0.12, dur: 0.13, peak: 0.12 },
+            { f: 987.77, offset: 0.25, dur: 0.22, peak: 0.15 },
+          ]
+        : [
+            { f: 784 + u * 80, offset: 0, dur: 0.09, peak: 0.085 + u * 0.04 },
+            { f: 1046.5 + u * 110, offset: 0.095, dur: 0.12, peak: 0.09 + u * 0.04 },
+          ];
+
+    for (const t of tones) {
+      const osc = this.ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(t.f, now + t.offset);
+
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(t.f * 1.15, now + t.offset);
+      bp.Q.value = 1.6;
+
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.001, now + t.offset);
+      gain.gain.linearRampToValueAtTime(t.peak, now + t.offset + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + t.offset + t.dur);
+
+      osc.connect(bp);
+      bp.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(now + t.offset);
+      osc.stop(now + t.offset + t.dur + 0.02);
+    }
+
+    // Subtle P-wave seismic sub-thump signaling primary compressional arrival
+    const sub = this.ctx.createOscillator();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(stage === 'onset' ? 56 : 50 + u * 10, now);
+    sub.frequency.exponentialRampToValueAtTime(34, now + 0.22);
+
+    const subGain = this.ctx.createGain();
+    const subPeak = stage === 'onset' ? 0.2 : 0.1 + u * 0.07;
+    subGain.gain.setValueAtTime(0.001, now);
+    subGain.gain.linearRampToValueAtTime(subPeak, now + 0.02);
+    subGain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+
+    sub.connect(subGain);
+    subGain.connect(this.masterGain);
+    sub.start(now);
+    sub.stop(now + 0.26);
   }
 
   /**
@@ -2178,6 +2518,8 @@ export class EarthquakeAudioEngine {
     } catch {
       // ignore teardown errors
     }
+    this.footstepBuffers.clear();
+    this.footstepPending.clear();
     this.ctx = null;
     this.initialized = false;
   }

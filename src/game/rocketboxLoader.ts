@@ -46,6 +46,8 @@ export interface RocketboxSyncState {
   isInjuredSit: boolean;
   isCrawling: boolean;
   isTurtleProtect?: boolean;
+  handGroundBlend?: number;
+  forearmGroundBlend?: number;
   leftAnkleOverride?: number;
   rightAnkleOverride?: number;
   ankleOverrideBlend?: number;
@@ -504,27 +506,47 @@ export async function loadRocketboxCharacter(
         getRelativeY(rFootBone, pivotY) - footMargin,
       );
 
-      if (state.crouchBlend > 0.25) {
-        minY = Math.min(
-          minY,
+      // Continuous ground-contact probe blending avoids vertical bob/pop during crouch transitions
+      const kneeGroundBlend = THREE.MathUtils.smoothstep(state.crouchBlend, 0.16, 0.44);
+      if (kneeGroundBlend > 0.001) {
+        const kneeMinY = Math.min(
           getRelativeY(lKneeBone, pivotY) - 0.055,
           getRelativeY(rKneeBone, pivotY) - 0.055,
         );
-        if (state.isCrawling) {
-          minY = Math.min(
-            minY,
-            getRelativeY(lForearmBone, pivotY) - 0.042,
-            getRelativeY(rForearmBone, pivotY) - 0.042,
+        if (kneeMinY < minY) {
+          minY = THREE.MathUtils.lerp(minY, kneeMinY, kneeGroundBlend);
+        }
+
+        const forearmBlend =
+          state.forearmGroundBlend !== undefined
+            ? THREE.MathUtils.clamp(state.forearmGroundBlend, 0, 1)
+            : state.isCrawling || state.isTurtleProtect
+              ? kneeGroundBlend
+              : 0;
+        if (forearmBlend > 0.001) {
+          const forearmMinY = Math.min(
+            getRelativeY(lForearmBone, pivotY) - 0.044,
+            getRelativeY(rForearmBone, pivotY) - 0.044,
+          );
+          if (forearmMinY < minY) {
+            minY = THREE.MathUtils.lerp(minY, forearmMinY, forearmBlend);
+          }
+        }
+
+        const handBlend =
+          state.handGroundBlend !== undefined
+            ? THREE.MathUtils.clamp(state.handGroundBlend, 0, 1)
+            : state.isCrawling
+              ? kneeGroundBlend
+              : 0;
+        if (handBlend > 0.001) {
+          const handMinY = Math.min(
             getRelativeY(lHandBone, pivotY) - 0.032,
             getRelativeY(rHandBone, pivotY) - 0.032,
           );
-        } else if (state.isTurtleProtect) {
-          // Ground elbows/forearms cleanly on floor while hands stay raised shielding the head
-          minY = Math.min(
-            minY,
-            getRelativeY(lForearmBone, pivotY) - 0.048,
-            getRelativeY(rForearmBone, pivotY) - 0.048,
-          );
+          if (handMinY < minY) {
+            minY = THREE.MathUtils.lerp(minY, handMinY, handBlend);
+          }
         }
       } else if (state.isInjuredSit) {
         minY = Math.min(minY, getRelativeY(pelvisBone, pivotY) - 0.13);
@@ -543,7 +565,7 @@ export async function loadRocketboxCharacter(
     }
 
     const dt = Math.min(Math.max(state.dt || 0.016, 0.001), 0.05);
-    groundOffsetY = THREE.MathUtils.damp(groundOffsetY, targetGroundOffset, 18, dt);
+    groundOffsetY = THREE.MathUtils.damp(groundOffsetY, targetGroundOffset, 12.5, dt);
     modelPivot.position.y = groundOffsetY;
   };
 

@@ -22,6 +22,15 @@ const bufferCache = new Map<NpcCueKey, AudioBuffer>();
 const pendingLoads = new Map<NpcCueKey, Promise<AudioBuffer | null>>();
 let sharedCtx: AudioContext | null = null;
 let lastPlayedAtMs = 0;
+let globalCueMuted = false;
+
+export function setNpcCueAudioMuted(muted: boolean): void {
+  globalCueMuted = muted;
+}
+
+export function isNpcCueAudioMuted(): boolean {
+  return globalCueMuted;
+}
 
 function getAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
@@ -71,7 +80,7 @@ export function playNpcDialogCueMp3(
   emotion: NpcEmotion,
   options?: { muted?: boolean; pan?: number; volume?: number },
 ): void {
-  if (options?.muted || typeof window === 'undefined') return;
+  if (globalCueMuted || options?.muted || typeof window === 'undefined') return;
   const nowMs = performance.now();
   if (nowMs - lastPlayedAtMs < 420) return;
   lastPlayedAtMs = nowMs;
@@ -87,7 +96,7 @@ export function playNpcDialogCueMp3(
   const vol = Math.max(0.05, Math.min(0.85, options?.volume ?? 0.34));
 
   const playBuf = (buf: AudioBuffer) => {
-    if (ctx.state === 'closed') return;
+    if (globalCueMuted || options?.muted || ctx.state === 'closed') return;
     try {
       const src = ctx.createBufferSource();
       src.buffer = buf;
@@ -115,7 +124,7 @@ export function playNpcDialogCueMp3(
   }
 
   void loadCueBuffer(ctx, key).then((buf) => {
-    if (buf && !options?.muted) playBuf(buf);
+    if (buf && !globalCueMuted && !options?.muted) playBuf(buf);
   });
 }
 

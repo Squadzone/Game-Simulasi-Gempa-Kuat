@@ -14,6 +14,14 @@ import {
   computeJumpArcPose,
   type ActionPose,
 } from './actionPoses';
+import {
+  computeUnderDeskQuakeBrace,
+  createInitialPostureState,
+  createUnderDeskQuakeBrace,
+  sampleSegSmooth,
+  smoothstepRange,
+  stepPostureTransitionState,
+} from './crouchPoseBlending';
 export type { ActionPose } from './actionPoses';
 
 export type LocomotionState = 'idle' | 'walk' | 'run' | 'limp';
@@ -81,7 +89,6 @@ export interface CharacterRig {
 // Pre-allocated math helpers so the render loop allocates zero objects
 const _targetEuler = new THREE.Euler();
 const _targetQuat = new THREE.Quaternion();
-const _identityQuat = new THREE.Quaternion();
 
 function makeQuat(x: number, y: number, z: number): THREE.Quaternion {
   _targetEuler.set(x, y, z, 'XYZ');
@@ -790,20 +797,16 @@ export function buildPlayerCharacter(
     currentLocomotion = next;
   };
 
-  // Persistent procedural blend weights so pose transitions slerp smoothly
-  let hipTargetY = 0.94;
-  let currentHipY = 0.94;
+  // Persistent procedural blend weights so pose transitions slerp smoothly without single-frame jumps
+  const posture = createInitialPostureState();
+  const quakeBrace = createUnderDeskQuakeBrace();
   let smoothedSpeed = 0;
   let wasAirborne = false;
   let airTimeSec = 0;
   let landingRecovery = 0;
   let injuredBlend = 0;
   let escortBlend = 0;
-  let crawlPhase = 0;
   let limpPhase = 0;
-  let poseCrouchWeight = 0; // 0 = standing, 0.5 = half-kneeling, 1 = quadruped hands-and-knees
-  let poseCoverHoldWeight = 0;
-  let poseProtectWeight = 0;
   let posePushWeight = 0;
   let activeActionPose: ActionPose = 'push_door';
   let poseJumpWeight = 0;
@@ -840,14 +843,9 @@ export function buildPlayerCharacter(
                             ? 0.55
                             : 0;
 
-  // Piecewise biomechanical keyframes for Standing (0) <-> Ascent (0.28) <-> Half-Kneel Upright (0.55)
-  // <-> Half-Kneel Weight Shift (0.78) <-> Quadruped Hands-and-Knees (1.0)
-  const sampleSeg = (t: number, v0: number, v1: number, v2: number, v3: number, v4: number): number => {
-    if (t <= 0.28) return THREE.MathUtils.lerp(v0, v1, t / 0.28);
-    if (t <= 0.55) return THREE.MathUtils.lerp(v1, v2, (t - 0.28) / 0.27);
-    if (t <= 0.78) return THREE.MathUtils.lerp(v2, v3, (t - 0.55) / 0.23);
-    return THREE.MathUtils.lerp(v3, v4, (t - 0.78) / 0.22);
-  };
+  // C1-smooth monotone cubic interpolation for Standing (0) <-> Ascent (0.28)
+  // <-> Half-Kneel Upright (0.55) <-> Half-Kneel Weight Shift (0.78) <-> Quadruped (1.0)
+  const sampleSeg = sampleSegSmooth;
 
   const driverJoints: DriverJoints = {
     hips,
@@ -973,8 +971,8 @@ export function buildPlayerCharacter(
         npcRiseProgress = 1;
       }
     } else if (wasGroundedTrapped && npcRiseProgress < 1) {
-      // Smooth assisted rise from floor: push -> half-kneeling -> stand (~0.75s)
-      npcRiseProgress = Math.min(1, npcRiseProgress + dt * 1.35);
+      // Smooth assisted rise from floor: push -> half-kneeling -> stand (~0.95s)
+      npcRiseProgress = Math.min(1, npcRiseProgress + dt * 1.05);
       if (npcRiseProgress >= 1) {
         wasGroundedTrapped = false;
         lastGroundedPose = 'none';
@@ -1035,24 +1033,15 @@ export function buildPlayerCharacter(
     }
     mixer.update(dt);
 
-    if (wantCrouch && input.isMoving && !wantCoverHold) {
-      crawlPhase += dt * (3.0 + smoothedSpeed * 2.2);
-    }
     if (input.isInjured && input.isMoving && !wantCrouch && !wantTrapped) {
       limpPhase += dt * (3.8 + Math.min(2.2, input.speed * 0.65));
     }
 
-    // Smooth linear rate for realistic multi-phase quadruped <-> half-kneeling <-> standing transition
-    const crouchRate = wantCrouch ? 2.15 : input.isMoving ? 2.2 : 1.55;
-    poseCrouchWeight = wantCrouch
-      ? Math.min(1, poseCrouchWeight + crouchRate * dt)
-      : Math.max(0, poseCrouchWeight - crouchRate * dt);
-    poseCoverHoldWeight = THREE.MathUtils.lerp(poseCoverHoldWeight, wantCoverHold ? 1 : 0, blendAlpha);
-    poseProtectWeight = THREE.MathUtils.lerp(poseProtectWeight, wantProtect ? 1 : 0, blendAlpha);
-    posePushWeight = THREE.MathUtils.lerp(
+    posePushWeight = THREE.MathUtils.damp(
       posePushWeight,
       wantPush ? 1 : 0,
-      wantPush ? Math.min(1, 12 * dt) : blendAlpha,
+      wantPush ? 9.5 : 5.8,
+      dt,
     );
     poseJumpWeight = THREE.MathUtils.damp(poseJumpWeight, wantJump ? 1 : 0, wantJump ? 16 : 12, dt);
     const effectiveJumpPhase =
@@ -1096,7 +1085,7 @@ export function buildPlayerCharacter(
       activeTrappedPose = 'none';
     }
 
-    // 3. Hip height synchronized with flat-spine natural human crawl / half-kneeling / action / standing
+    // 3. Continuous posture weights & hip height synchronized across crouch / crawl / protect / cover-hold
     const trappedHipY =
       activeTrappedPose === 'injured_sit'
         ? 0.16
@@ -1116,7 +1105,6 @@ export function buildPlayerCharacter(
           })
         : null;
     const actionHipY = actionPoseOut ? actionPoseOut.hipY : 0.92;
-    const crouchHipCurve = sampleSeg(poseCrouchWeight, 0.94, 0.76, 0.56, 0.44, 0.39);
     const riseHipY = sampleSeg(
       1 - npcRiseProgress,
       0.94,
@@ -1125,31 +1113,40 @@ export function buildPlayerCharacter(
       0.44,
       lastGroundedPose === 'injured_sit' ? 0.16 : lastGroundedPose === 'crouch_cover' ? 0.34 : 0.24,
     );
-    const protectSquat = wantProtect && !wantCrouch && !wantCoverHold && !wantPush;
-    hipTargetY = wantTrapped
-      ? trappedHipY
-      : isRisingFromFloor
-        ? riseHipY
-        : wantCoverHold
-          ? 0.32
-          : poseCrouchWeight > 0.005
-            ? wantProtect
-              ? THREE.MathUtils.lerp(crouchHipCurve, 0.34, poseProtectWeight)
-              : crouchHipCurve
-            : protectSquat
-              ? 0.46
-              : wantPush
-                ? actionHipY
-                : 0.94;
-    currentHipY = THREE.MathUtils.lerp(
-      currentHipY,
-      hipTargetY,
-      isRisingFromFloor || (poseCrouchWeight > 0.005 && !wantTrapped && !wantCoverHold)
-        ? Math.min(1, 14 * dt)
-        : protectSquat || wantPush
-          ? Math.min(1, 11 * dt)
-          : blendAlpha,
+
+    stepPostureTransitionState(posture, {
+      dt,
+      wantCrouch,
+      wantCoverHold,
+      wantProtect,
+      wantPush,
+      wantTrapped,
+      isRisingFromFloor,
+      isMoving: input.isMoving,
+      smoothedSpeed,
+      shakeIntensity: input.shakeIntensity,
+      trappedHipY,
+      riseHipY,
+      actionHipY,
+      poseTrappedWeight,
+      posePushWeight,
+    });
+
+    const poseCrouchWeight = posture.crouchWeight;
+    const poseCoverHoldWeight = posture.coverHoldWeight;
+    const poseProtectWeight = posture.protectWeight;
+    const currentHipY = posture.currentHipY;
+
+    const now = performance.now() * 0.001 + roleOffset;
+    computeUnderDeskQuakeBrace(
+      now,
+      posture.quakeBraceBlend,
+      poseCrouchWeight,
+      poseCoverHoldWeight,
+      poseProtectWeight,
+      quakeBrace,
     );
+
     const landDip = landingRecovery > 0.01 ? jumpArc.landingHipDrop : 0;
     if (
       wantTrapped ||
@@ -1159,13 +1156,15 @@ export function buildPlayerCharacter(
       wantCoverHold ||
       wantProtect ||
       poseProtectWeight > 0.01 ||
+      poseCoverHoldWeight > 0.01 ||
       wantPush ||
       posePushWeight > 0.01 ||
       poseCrouchWeight > 0.005 ||
       landDip > 0.002 ||
-      Math.abs(currentHipY - 0.94) > 0.005
+      quakeBrace.hipDrop > 0.001 ||
+      Math.abs(currentHipY - 0.94) > 0.004
     ) {
-      hips.position.y = currentHipY - landDip;
+      hips.position.y = Math.max(0.14, currentHipY - landDip - quakeBrace.hipDrop);
     }
 
     let leftAnkleOverride: number | undefined;
@@ -1174,8 +1173,6 @@ export function buildPlayerCharacter(
     let pelvisPitch = 0;
     let pelvisYaw = 0;
     let pelvisRoll = 0;
-
-    const now = performance.now() * 0.001 + roleOffset;
 
     // 4. Procedural bone slerping over AnimationMixer output (weight 0..1 blends cleanly to 100%)
     if (isRisingFromFloor) {
@@ -1330,23 +1327,25 @@ export function buildPlayerCharacter(
 
     if (poseCrouchWeight > 0.005) {
       const p = poseCrouchWeight;
-      const crawling = input.isMoving && !wantCoverHold && !wantProtect;
-      const gaitScale = THREE.MathUtils.clamp((p - 0.65) / 0.35, 0, 1);
-      const swing = crawling ? Math.sin(crawlPhase) * gaitScale : 0;
-      const liftL = crawling ? Math.max(0, Math.sin(crawlPhase)) * gaitScale : 0;
-      const liftR = crawling ? Math.max(0, -Math.sin(crawlPhase)) * gaitScale : 0;
-      const yawRock = crawling ? Math.sin(crawlPhase) * 0.04 * gaitScale : 0;
-      const rollRock = crawling ? Math.cos(crawlPhase) * 0.02 * gaitScale : 0;
+      // Smoothly ramped crawl stride (zero instant freeze when stopping or pressing E under a desk)
+      const gaitScale = smoothstepRange(0.56, 0.96, p) * posture.crawlGaitBlend;
+      const swing = Math.sin(posture.crawlPhase) * gaitScale;
+      const liftL = Math.max(0, Math.sin(posture.crawlPhase)) * gaitScale;
+      const liftR = Math.max(0, -Math.sin(posture.crawlPhase)) * gaitScale;
+      const yawRock = Math.sin(posture.crawlPhase) * 0.042 * gaitScale;
+      const rollRock = Math.cos(posture.crawlPhase) * 0.022 * gaitScale;
 
       // Flat horizontal hands-and-knees human crawl (-1.56 rad spine) with slight upward chest curve
       // so head/shoulders stay cleanly below 0.74m desk clearance and hands/knees rest on the floor.
       pelvisPitch = sampleSeg(p, 0.0, -0.22, -0.45, -1.06, -1.56);
-      pelvisYaw = yawRock;
-      pelvisRoll = rollRock;
+      pelvisYaw = yawRock + quakeBrace.pelvisYaw * p;
+      pelvisRoll = rollRock + quakeBrace.pelvisRoll * p;
 
-      const chX = sampleSeg(p, 0.0, 0.0, 0.0, 0.06, 0.14);
-      const nkX = sampleSeg(p, 0.0, 0.10, 0.22, 0.52, wantProtect && !wantCoverHold ? 0.62 : 0.92);
-      const hdX = sampleSeg(p, 0.0, 0.0, 0.0, 0.06, 0.12);
+      const chX = sampleSeg(p, 0.0, 0.0, 0.0, 0.06, 0.14) + quakeBrace.chestPitch * p;
+      const protectNeckTuck = poseProtectWeight * (1 - poseCoverHoldWeight);
+      const neckEndX = THREE.MathUtils.lerp(0.82, 0.56, protectNeckTuck);
+      const nkX = sampleSeg(p, 0.0, 0.08, 0.20, 0.48, neckEndX) + quakeBrace.headPitch * 0.45 * p;
+      const hdX = sampleSeg(p, 0.0, 0.0, 0.0, 0.04, 0.08) + quakeBrace.headPitch * 0.7 * p;
 
       // Vertical thighs straight down from hips to knees; horizontal shins back along floor
       const lhX = sampleSeg(p, 0.02, 0.78, 1.48, 0.56, 0.08 + swing * 0.24);
@@ -1359,8 +1358,14 @@ export function buildPlayerCharacter(
       const rkX = sampleSeg(p, -0.04, -0.34, -1.48, -1.50, -1.50 - liftR * 0.14);
 
       const blendW = THREE.MathUtils.smoothstep(p, 0, 0.22);
-      spine.quaternion.slerp(makeQuat(0.06, -yawRock * 0.3, 0), blendW);
-      chest.quaternion.slerp(makeQuat(chX, -yawRock * 0.5, -rollRock * 0.5), blendW);
+      spine.quaternion.slerp(
+        makeQuat(0.06 + quakeBrace.spinePitch * p, -yawRock * 0.3, quakeBrace.chestRoll * 0.45 * p),
+        blendW,
+      );
+      chest.quaternion.slerp(
+        makeQuat(chX, -yawRock * 0.5, -rollRock * 0.5 + quakeBrace.chestRoll * p),
+        blendW,
+      );
       neck.quaternion.slerp(makeQuat(nkX, 0, 0), blendW);
       head.quaternion.slerp(makeQuat(hdX, 0, 0), blendW);
 
@@ -1378,32 +1383,40 @@ export function buildPlayerCharacter(
         );
       }
 
-      // Vertical straight-down arms supporting torso solidly on the floor (+1.56 cancels -1.56 spine pitch)
-      if (!wantCoverHold && !wantProtect && !wantPush) {
-        const lsX = sampleSeg(p, 0.04, 0.24, 0.58, 1.24, 1.56 - swing * 0.24);
-        const lsZ = sampleSeg(p, -0.09, -0.10, -0.10, -0.08, -0.08);
-        const leX = sampleSeg(p, 0.18, 0.34, 0.52, 0.36, 0.14 + liftR * 0.22 - liftL * 0.10);
+      // Always apply crouch/crawl support arms first so Cover-Hold / Protect-Head / Push slerp
+      // smoothly over them instead of snapping arms back to standing idle on frame 1!
+      const braceWiden = quakeBrace.shoulderWiden * p;
+      const lsX = sampleSeg(p, 0.04, 0.24, 0.58, 1.24, 1.56 - swing * 0.24);
+      const lsZ = sampleSeg(p, -0.09, -0.10, -0.10, -0.08, -0.08) - braceWiden;
+      const leX = sampleSeg(p, 0.18, 0.34, 0.52, 0.36, 0.14 + liftR * 0.22 - liftL * 0.10);
 
-        const rsX = sampleSeg(p, 0.04, 0.06, 0.38, 1.18, 1.56 + swing * 0.24);
-        const rsZ = sampleSeg(p, 0.09, 0.10, 0.10, 0.08, 0.08);
-        const reX = sampleSeg(p, 0.18, 0.28, 0.42, 0.34, 0.14 + liftL * 0.22 - liftR * 0.10);
+      const rsX = sampleSeg(p, 0.04, 0.06, 0.38, 1.18, 1.56 + swing * 0.24);
+      const rsZ = sampleSeg(p, 0.09, 0.10, 0.10, 0.08, 0.08) + braceWiden;
+      const reX = sampleSeg(p, 0.18, 0.28, 0.42, 0.34, 0.14 + liftL * 0.22 - liftR * 0.10);
 
-        leftArm.shoulder.quaternion.slerp(makeQuat(lsX, 0, lsZ), blendW);
-        leftArm.elbow.quaternion.slerp(makeQuat(leX, 0, 0), blendW);
-        rightArm.shoulder.quaternion.slerp(makeQuat(rsX, 0, rsZ), blendW);
-        rightArm.elbow.quaternion.slerp(makeQuat(reX, 0, 0), blendW);
-      }
+      leftArm.shoulder.quaternion.slerp(makeQuat(lsX, 0, lsZ), blendW);
+      leftArm.elbow.quaternion.slerp(makeQuat(leX, 0, 0), blendW);
+      rightArm.shoulder.quaternion.slerp(makeQuat(rsX, 0, rsZ), blendW);
+      rightArm.elbow.quaternion.slerp(makeQuat(reX, 0, 0), blendW);
     }
 
-    if (poseCoverHoldWeight > 0.01) {
+    if (poseCoverHoldWeight > 0.008) {
       // COVER + HOLD ON (under desk): low horizontal kneel tucked cleanly beneath 0.74m tabletop
+      // with stabilized tremor bracing while right hand grips the sturdy table leg
       const w = poseCoverHoldWeight;
       pelvisPitch = THREE.MathUtils.lerp(pelvisPitch, -1.54, w);
-      pelvisYaw = THREE.MathUtils.lerp(pelvisYaw, -0.04, w);
-      spine.quaternion.slerp(makeQuat(0.02, 0, 0), w);
-      chest.quaternion.slerp(makeQuat(0.10, 0.04, 0), w);
-      neck.quaternion.slerp(makeQuat(0.72, 0, 0), w);
-      head.quaternion.slerp(makeQuat(-0.06, 0, 0), w);
+      pelvisYaw = THREE.MathUtils.lerp(pelvisYaw, -0.04 + quakeBrace.pelvisYaw, w);
+      pelvisRoll = THREE.MathUtils.lerp(pelvisRoll, quakeBrace.pelvisRoll, w);
+      spine.quaternion.slerp(
+        makeQuat(0.02 + quakeBrace.spinePitch, 0, quakeBrace.chestRoll * 0.4),
+        w,
+      );
+      chest.quaternion.slerp(
+        makeQuat(0.10 + quakeBrace.chestPitch, 0.04, quakeBrace.chestRoll * 0.8),
+        w,
+      );
+      neck.quaternion.slerp(makeQuat(0.72 + quakeBrace.headPitch * 0.4, 0, 0), w);
+      head.quaternion.slerp(makeQuat(-0.06 + quakeBrace.headPitch * 0.65, 0, 0), w);
       leftLeg.hip.quaternion.slerp(makeQuat(0.18, 0, -0.08), w);
       rightLeg.hip.quaternion.slerp(makeQuat(0.14, 0, 0.08), w);
       leftLeg.knee.quaternion.slerp(makeQuat(-1.76, 0, 0), w);
@@ -1456,56 +1469,88 @@ export function buildPlayerCharacter(
       }
     }
 
-    if (poseProtectWeight > 0.01) {
+    if (poseProtectWeight > 0.008) {
       // PROTECT HEAD:
-      // - When crawling/crouching (player or NPC): tucked kneeling turtle-curl matching reference photo
-      //   (rounded low back, head tucked down, elbows near floor beside knees, hands clasped on back of head).
-      // - When standing: deep flat-footed protective squat (jongkok) covering head/nape.
+      // - When crawling/crouching: tucked kneeling turtle-curl (rounded low back, head tucked down,
+      //   elbows near floor beside knees, hands clasped on nape/crown, reactive tremor bracing).
+      // - When standing still: deep flat-footed protective squat (jongkok) covering head/nape.
+      // - When walking/evacuating: braced low protective hunch so legs stride naturally while arms shield head!
       const w = poseProtectWeight;
-      const crawlBlendFactor = THREE.MathUtils.smoothstep(poseCrouchWeight, 0.05, 0.45);
+      const deepCrouchKeep = smoothstepRange(0.55, 0.85, poseCrouchWeight);
+      const crawlBlendFactor =
+        THREE.MathUtils.smoothstep(poseCrouchWeight, 0.22, 0.65) *
+        (1 - posture.protectMoveBlend * (1 - deepCrouchKeep));
       const curlW = w * crawlBlendFactor;
-      const squatW = w * (1 - crawlBlendFactor);
-      if (squatW > 0.01) {
-        spine.quaternion.slerp(makeQuat(-0.62, 0, 0), squatW);
-        chest.quaternion.slerp(makeQuat(-0.16, 0, 0), squatW);
-        neck.quaternion.slerp(makeQuat(0.16, 0, 0), squatW);
-        leftLeg.hip.quaternion.slerp(makeQuat(1.72, -0.16, -0.18), squatW);
-        rightLeg.hip.quaternion.slerp(makeQuat(1.72, 0.16, 0.18), squatW);
-        leftLeg.knee.quaternion.slerp(makeQuat(-2.14, 0, 0), squatW);
-        rightLeg.knee.quaternion.slerp(makeQuat(-2.14, 0, 0), squatW);
-        leftArm.shoulder.quaternion.slerp(makeQuat(2.38, -0.28, 0.22), squatW);
-        rightArm.shoulder.quaternion.slerp(makeQuat(2.38, 0.28, -0.22), squatW);
-        leftArm.elbow.quaternion.slerp(makeQuat(1.82, 0, 0), squatW);
-        rightArm.elbow.quaternion.slerp(makeQuat(1.82, 0, 0), squatW);
-        head.quaternion.slerp(makeQuat(-0.22, 0, 0), squatW);
-        if (squatW >= ankleOverrideBlend) {
+      const uprightW = w * (1 - crawlBlendFactor);
+      if (uprightW > 0.008) {
+        const moveMix = posture.protectMoveBlend;
+        const squatLegW = uprightW * (1 - moveMix);
+        const walkLegFlexW = uprightW * moveMix * 0.26;
+
+        const spinePitch = THREE.MathUtils.lerp(-0.62, -0.26, moveMix) + quakeBrace.spinePitch;
+        const chestPitch = THREE.MathUtils.lerp(-0.16, -0.12, moveMix) + quakeBrace.chestPitch;
+        const neckPitch = THREE.MathUtils.lerp(0.16, 0.10, moveMix) + quakeBrace.headPitch * 0.35;
+        const headPitch = THREE.MathUtils.lerp(-0.22, -0.16, moveMix) + quakeBrace.headPitch * 0.6;
+
+        pelvisPitch = THREE.MathUtils.lerp(pelvisPitch, 0, uprightW * moveMix);
+        pelvisRoll = THREE.MathUtils.lerp(pelvisRoll, quakeBrace.pelvisRoll * 0.85, uprightW);
+        spine.quaternion.slerp(makeQuat(spinePitch, 0, quakeBrace.chestRoll * 0.45), uprightW);
+        chest.quaternion.slerp(makeQuat(chestPitch, 0, quakeBrace.chestRoll * 0.75), uprightW);
+        neck.quaternion.slerp(makeQuat(neckPitch, 0, 0), uprightW);
+        head.quaternion.slerp(makeQuat(headPitch, 0, 0), uprightW);
+
+        // Stationary protective squat legs blend smoothly into soft knee flex when walking
+        if (squatLegW > 0.008) {
+          leftLeg.hip.quaternion.slerp(makeQuat(1.72, -0.16, -0.18), squatLegW);
+          rightLeg.hip.quaternion.slerp(makeQuat(1.72, 0.16, 0.18), squatLegW);
+          leftLeg.knee.quaternion.slerp(makeQuat(-2.14, 0, 0), squatLegW);
+          rightLeg.knee.quaternion.slerp(makeQuat(-2.14, 0, 0), squatLegW);
+        }
+        if (walkLegFlexW > 0.008) {
+          leftLeg.hip.quaternion.slerp(makeQuat(0.30, -0.04, -0.06), walkLegFlexW);
+          rightLeg.hip.quaternion.slerp(makeQuat(0.30, 0.04, 0.06), walkLegFlexW);
+          leftLeg.knee.quaternion.slerp(makeQuat(-0.42, 0, 0), walkLegFlexW);
+          rightLeg.knee.quaternion.slerp(makeQuat(-0.42, 0, 0), walkLegFlexW);
+        }
+
+        if (squatLegW >= ankleOverrideBlend && squatLegW > 0.02) {
           leftAnkleOverride = 0.36;
           rightAnkleOverride = 0.36;
-          ankleOverrideBlend = squatW;
+          ankleOverrideBlend = squatLegW;
         }
       }
-      if (curlW > 0.01) {
-        const shiver = Math.sin(now * 11.5) * (0.006 + input.shakeIntensity * 0.012);
-        const breath = Math.sin(now * 3.2) * 0.015;
+      if (curlW > 0.008) {
+        const shiver = Math.sin(now * 11.5) * (0.005 + input.shakeIntensity * 0.011);
+        const breath = Math.sin(now * 3.2) * 0.014;
         pelvisPitch = THREE.MathUtils.lerp(pelvisPitch, -1.52, curlW);
-        spine.quaternion.slerp(makeQuat(-0.06 + breath * 0.7, 0, shiver), curlW);
-        chest.quaternion.slerp(makeQuat(-0.10 + breath, 0, shiver * 0.6), curlW);
-        neck.quaternion.slerp(makeQuat(-0.18, 0, 0), curlW);
-        head.quaternion.slerp(makeQuat(-0.22, 0, 0), curlW);
+        pelvisRoll = THREE.MathUtils.lerp(pelvisRoll, quakeBrace.pelvisRoll * 0.75, curlW);
+        pelvisYaw = THREE.MathUtils.lerp(pelvisYaw, quakeBrace.pelvisYaw * 0.6, curlW);
+        spine.quaternion.slerp(
+          makeQuat(-0.06 + breath * 0.7 + quakeBrace.spinePitch, 0, shiver + quakeBrace.chestRoll * 0.45),
+          curlW,
+        );
+        chest.quaternion.slerp(
+          makeQuat(-0.10 + breath + quakeBrace.chestPitch, 0, shiver * 0.6 + quakeBrace.chestRoll * 0.65),
+          curlW,
+        );
+        neck.quaternion.slerp(makeQuat(-0.18 + quakeBrace.headPitch * 0.45, 0, 0), curlW);
+        head.quaternion.slerp(makeQuat(-0.22 + quakeBrace.headPitch * 0.65, 0, 0), curlW);
         leftLeg.hip.quaternion.slerp(makeQuat(0.90, -0.04, -0.07), curlW);
         rightLeg.hip.quaternion.slerp(makeQuat(0.90, 0.04, 0.07), curlW);
         leftLeg.knee.quaternion.slerp(makeQuat(-2.26, 0, 0), curlW);
         rightLeg.knee.quaternion.slerp(makeQuat(-2.26, 0, 0), curlW);
-        leftArm.shoulder.quaternion.slerp(makeQuat(2.38, -0.28, 0.22), curlW);
-        rightArm.shoulder.quaternion.slerp(makeQuat(2.38, 0.28, -0.22), curlW);
-        leftArm.elbow.quaternion.slerp(makeQuat(1.82, 0, 0), curlW);
-        rightArm.elbow.quaternion.slerp(makeQuat(1.82, 0, 0), curlW);
         if (curlW >= ankleOverrideBlend) {
           leftAnkleOverride = -1.08;
           rightAnkleOverride = -1.08;
           ankleOverrideBlend = Math.max(ankleOverrideBlend, curlW * 0.95);
         }
       }
+      // Apply head-shielding arms ONCE at full poseProtectWeight so hands stay firmly locked
+      // over helmet/nape with zero mid-transition droop between squat, walk-hunch, and turtle-curl!
+      leftArm.shoulder.quaternion.slerp(makeQuat(2.38, -0.28, 0.22), w);
+      rightArm.shoulder.quaternion.slerp(makeQuat(2.38, 0.28, -0.22), w);
+      leftArm.elbow.quaternion.slerp(makeQuat(1.82, 0, 0), w);
+      rightArm.elbow.quaternion.slerp(makeQuat(1.82, 0, 0), w);
     }
 
     if (poseJumpWeight > 0.01) {
@@ -1612,6 +1657,20 @@ export function buildPlayerCharacter(
       trappedCrouch ? poseTrappedWeight : 0,
       isRisingFromFloor && lastGroundedPose !== 'injured_sit' ? 1 - npcRiseProgress : 0,
     );
+    const crawlArmSupportFactor =
+      smoothstepRange(0.55, 0.92, poseCrouchWeight) *
+      (1 - poseCoverHoldWeight) *
+      (1 - poseProtectWeight);
+    const handGroundBlend = Math.max(
+      crawlArmSupportFactor,
+      activeTrappedPose === 'crawl_injured' ? poseTrappedWeight : 0,
+    );
+    const forearmGroundBlend = Math.max(
+      handGroundBlend,
+      smoothstepRange(0.32, 0.78, poseCrouchWeight) *
+        Math.max(poseProtectWeight, poseCoverHoldWeight * 0.85),
+      trappedCrouch ? poseTrappedWeight : 0,
+    );
     rocketbox?.syncFromDriver(driverJoints, {
       dt,
       isAirborne: Boolean(input.isAirborne),
@@ -1621,11 +1680,13 @@ export function buildPlayerCharacter(
         (activeTrappedPose === 'injured_sit' && poseTrappedWeight > 0.5) ||
         (isRisingFromFloor && lastGroundedPose === 'injured_sit' && npcRiseProgress < 0.35),
       isCrawling:
-        (poseCrouchWeight > 0.72 && !wantCoverHold && !wantProtect) ||
+        crawlArmSupportFactor > 0.5 ||
         (activeTrappedPose === 'crawl_injured' && poseTrappedWeight > 0.5),
       isTurtleProtect:
         (poseCrouchWeight > 0.35 && poseProtectWeight > 0.35) ||
         (activeTrappedPose === 'crouch_cover' && poseTrappedWeight > 0.5),
+      handGroundBlend,
+      forearmGroundBlend,
       leftAnkleOverride,
       rightAnkleOverride,
       ankleOverrideBlend,
@@ -1652,11 +1713,15 @@ export function buildPlayerCharacter(
     landingRecovery = 0;
     injuredBlend = 0;
     escortBlend = 0;
-    crawlPhase = 0;
     limpPhase = 0;
-    poseCrouchWeight = 0;
-    poseCoverHoldWeight = 0;
-    poseProtectWeight = 0;
+    posture.crouchWeight = 0;
+    posture.coverHoldWeight = 0;
+    posture.protectWeight = 0;
+    posture.protectMoveBlend = 0;
+    posture.crawlGaitBlend = 0;
+    posture.crawlPhase = 0;
+    posture.quakeBraceBlend = 0;
+    posture.currentHipY = 0.94;
     posePushWeight = 0;
     activeActionPose = 'push_door';
     poseJumpWeight = 0;
@@ -1665,7 +1730,6 @@ export function buildPlayerCharacter(
     npcRiseProgress = 1;
     wasGroundedTrapped = false;
     lastGroundedPose = 'none';
-    currentHipY = 0.94;
     hips.position.set(0, 0.94, 0);
     rocketbox?.syncFromDriver(driverJoints);
     if (loadFailed) {

@@ -71,4 +71,15 @@ describe('evacuationGuides', () => {
       });
     }
   });
+
+  it('adapts Tsunami safe elevation copy to magnitude preset and lists valid House bag items', () => {
+    const t74 = getEvacuationGuide('tsunami', 12);
+    assert.equal(t74.routeBadge, 'Pantai → Bukit ≥ 12m');
+    assert.match(t74.steps[3].title, /12m/);
+    assert.match(t74.steps[3].summary, /12 meter/);
+
+    const house = getEvacuationGuide('house');
+    assert.match(house.steps[0].summary, /ransum/i);
+    assert.doesNotMatch(house.steps[0].summary, /masker/i);
+  });
 });

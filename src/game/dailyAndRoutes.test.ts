@@ -11,10 +11,17 @@ import {
   createBuildingDynamicEvents,
   createHouseDynamicEvents,
   createTsunamiDynamicEvents,
+  evaluateDynamicObstaclePassage,
+  isNearDynamicValve,
   pushPointOutOfBox2D,
   resolveActorSeparation,
   stepDynamicCollapseEvent,
 } from './dynamicRoutes';
+import {
+  applyPlayerCalmAction,
+  computeNpcPanicStep,
+  getNpcPanicTier,
+} from './npcDialogues';
 import type { RunStats } from './earthquakeEngine';
 import {
   HOUSE_COLLIDERS,
@@ -103,7 +110,7 @@ test('dailyChallenge generates 3 deterministic missions per date and increments 
 test('dynamicRoutes state machine transitions armed -> falling -> blocked with guaranteed clear bypass', () => {
   for (const seed of [1, 2, 7, 19, 42]) {
     const bEvs = createBuildingDynamicEvents(seed);
-    assert.equal(bEvs.length, 2);
+    assert.equal(bEvs.length, 3);
     for (const ev of bEvs) {
       // Detour waypoint must be strictly outside blockerBox with >= 0.75m clearance
       const insideBlocker =
@@ -129,26 +136,26 @@ test('dynamicRoutes state machine transitions armed -> falling -> blocked with g
 test('house dynamic collapse and post-quake solid obstacles block player & NPCs without trapping detour', () => {
   for (const seed of [1, 2, 8, 15]) {
     const evs = createHouseDynamicEvents(seed);
-    assert.equal(evs.length, 1);
-    const ev = evs[0];
+    assert.equal(evs.length, 2);
+    for (const ev of evs) {
+      // Verify detour waypoint does not collide with static house walls/furniture or blocker
+      const detourCol = resolveHouseCollision(ev.detourWaypoint.x, ev.detourWaypoint.z, 0.34, false, [
+        { id: ev.id, ...ev.blockerBox, kind: 'wall' },
+      ]);
+      assert.ok(
+        Math.hypot(detourCol.x - ev.detourWaypoint.x, detourCol.z - ev.detourWaypoint.z) < 0.05,
+        `House detour (${ev.detourWaypoint.x}, ${ev.detourWaypoint.z}) must be completely unobstructed`,
+      );
 
-    // Verify detour waypoint does not collide with static house walls/furniture or blocker
-    const detourCol = resolveHouseCollision(ev.detourWaypoint.x, ev.detourWaypoint.z, 0.34, false, [
-      { id: ev.id, ...ev.blockerBox, kind: 'wall' },
-    ]);
-    assert.ok(
-      Math.hypot(detourCol.x - ev.detourWaypoint.x, detourCol.z - ev.detourWaypoint.z) < 0.05,
-      `House detour (${ev.detourWaypoint.x}, ${ev.detourWaypoint.z}) must be completely unobstructed`,
-    );
-
-    // Verify blockerBox itself never overlaps HOUSE_COLLIDERS
-    for (const c of HOUSE_COLLIDERS) {
-      const overlaps =
-        ev.blockerBox.minX < c.maxX &&
-        ev.blockerBox.maxX > c.minX &&
-        ev.blockerBox.minZ < c.maxZ &&
-        ev.blockerBox.maxZ > c.minZ;
-      assert.equal(overlaps, false, `House dynamic blocker overlaps static collider ${c.id}`);
+      // Verify blockerBox itself never overlaps HOUSE_COLLIDERS
+      for (const c of HOUSE_COLLIDERS) {
+        const overlaps =
+          ev.blockerBox.minX < c.maxX &&
+          ev.blockerBox.maxX > c.minX &&
+          ev.blockerBox.minZ < c.maxZ &&
+          ev.blockerBox.maxZ > c.minZ;
+        assert.equal(overlaps, false, `House dynamic blocker overlaps static collider ${c.id}`);
+      }
     }
   }
 
@@ -233,4 +240,68 @@ test('resolveActorSeparation and pushPointOutOfBox2D enforce zero clipping betwe
   // Different floor NPC untouched
   assert.equal(actors[3].x, 0);
   assert.equal(actors[3].z, 0);
+});
+
+test('crawl_gypsum requires precise crawling and steam_pipe valve neutralizes steam jet', () => {
+  const evs = createBuildingDynamicEvents(11);
+  const gypsum = evs.find((e) => e.id === 'dyn_f4_corridor')!;
+  const steam = evs.find((e) => e.id === 'dyn_f3_corridor')!;
+  assert.equal(gypsum.kind, 'crawl_gypsum');
+  assert.equal(steam.kind, 'steam_pipe');
+  assert.ok(steam.valvePos);
+
+  stepDynamicCollapseEvent(gypsum, gypsum.triggerCenter.x, gypsum.triggerCenter.z, true, 0.7);
+  const gx = (gypsum.blockerBox.minX + gypsum.blockerBox.maxX) * 0.5;
+  const gz = (gypsum.blockerBox.minZ + gypsum.blockerBox.maxZ) * 0.5;
+
+  const standingHit = evaluateDynamicObstaclePassage(gypsum, gx, gz, false);
+  assert.equal(standingHit.blocksMovement, true);
+  assert.equal(standingHit.hitHead, true);
+
+  const crawlingPass = evaluateDynamicObstaclePassage(gypsum, gx, gz, true);
+  assert.equal(crawlingPass.blocksMovement, false);
+  assert.equal(crawlingPass.underGypsum, true);
+
+  stepDynamicCollapseEvent(steam, steam.triggerCenter.x, steam.triggerCenter.z, true, 0.7);
+  const sx = (steam.blockerBox.minX + steam.blockerBox.maxX) * 0.5;
+  const sz = (steam.blockerBox.minZ + steam.blockerBox.maxZ) * 0.5;
+  assert.equal(evaluateDynamicObstaclePassage(steam, sx, sz, false).inSteamJet, true);
+  assert.equal(isNearDynamicValve(steam, steam.valvePos!.x, steam.valvePos!.z), true);
+
+  steam.valveCleared = true;
+  assert.equal(evaluateDynamicObstaclePassage(steam, sx, sz, false).inSteamJet, false);
+  assert.equal(isNearDynamicValve(steam, steam.valvePos!.x, steam.valvePos!.z), false);
+});
+
+test('interactive NPC panic meter escalates under quake stress and drops sharply when calmed', () => {
+  const highQuake = computeNpcPanicStep({
+    current: 45,
+    role: 'panicked',
+    quakeIntensity: 0.9,
+    aftershockActive: true,
+    inSafeZone: false,
+    nearHazard: true,
+    playerDist: 7.0,
+    isRescued: false,
+    dt: 0.2,
+  });
+  assert.ok(highQuake > 45);
+  assert.equal(getNpcPanicTier(78), 'panic');
+  assert.equal(getNpcPanicTier(48), 'anxious');
+  assert.equal(getNpcPanicTier(20), 'calm');
+
+  const calmed = applyPlayerCalmAction(84);
+  assert.ok(calmed < 40);
+  const safeCool = computeNpcPanicStep({
+    current: calmed,
+    role: 'panicked',
+    quakeIntensity: 0,
+    aftershockActive: false,
+    inSafeZone: true,
+    nearHazard: false,
+    playerDist: 1.5,
+    isRescued: true,
+    dt: 0.2,
+  });
+  assert.ok(safeCool < calmed);
 });

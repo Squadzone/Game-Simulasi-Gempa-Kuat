@@ -1238,6 +1238,7 @@ export interface TsunamiRunResult {
   protectedDuringQuake?: boolean;
   distanceTraveled?: number;
   splitTimes?: Array<{ distanceM: number; elapsedSec: number }>;
+  routeReplay?: import('./routeReplay').RouteReplayData;
 }
 
 export function computeTsunamiScore(params: {

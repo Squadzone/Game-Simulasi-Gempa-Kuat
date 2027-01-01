@@ -192,7 +192,7 @@ export const BUILDING_NPC_SPAWN_POOLS: Record<
   'npc-6': [
     { x: -3.45, z: -3.15, yaw: 0.0, floor: 'floor2', areaLabel: 'Arsip Barat Utara' },
     { x: -3.25, z: -0.85, yaw: 0.35, floor: 'floor2', areaLabel: 'Arsip Barat Tengah' },
-    { x: -3.55, z: -4.85, yaw: 0.5, floor: 'floor2', areaLabel: 'Sudut Barat Arsip' },
+    { x: -3.35, z: -4.25, yaw: 0.5, floor: 'floor2', areaLabel: 'Sudut Barat Arsip' },
   ],
 };
 

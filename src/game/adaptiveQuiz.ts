@@ -22,60 +22,60 @@ export function buildAdaptivePostRunQuiz(stats: RunStats): AdaptiveQuizQuestion[
   if (!checklist.dropCoverHold) {
     pool.push({
       id: 'err_drop_cover',
-      tag: 'Kesalahan: Perlindungan Awal',
-      question: 'Apa tindakan paling aman saat guncangan gempa kuat baru saja dimulai di dalam ruangan?',
+      tag: 'Perlindungan Awal',
+      question: 'Apa tindakan paling aman saat gempa kuat mulai di dalam ruangan?',
       options: [
-        'Langsung berlari kencang menuju pintu keluar',
-        'Merunduk, berlindung di bawah meja kokoh, dan bertahan (Drop, Cover, Hold On)',
-        'Berdiri di dekat jendela kaca untuk melihat keadaan luar',
+        'Langsung lari ke pintu keluar',
+        'Merunduk, berlindung di bawah meja kokoh, dan bertahan',
+        'Berdiri dekat jendela kaca untuk melihat keluar',
       ],
       correctIndex: 1,
-      explanation: 'Mayoritas cedera terjadi akibat benda jatuh atau kaca pecah saat berlari ketika tanah masih berguncang.',
+      explanation: 'Banyak cedera terjadi akibat benda jatuh atau kaca pecah saat berlari di tengah guncangan.',
     });
   }
 
   if (!checklist.stayedInsideDuringPeak) {
     pool.push({
       id: 'err_stayed_inside',
-      tag: 'Kesalahan: Keluar Saat Puncak',
-      question: 'Mengapa tidak disarankan keluar ruangan saat guncangan masih berada pada puncaknya?',
+      tag: 'Keluar Saat Puncak',
+      question: 'Mengapa tidak boleh keluar ruangan saat guncangan sedang memuncak?',
       options: [
-        'Risiko terjatuh serta tertimpa plafon, pecahan kaca, atau fasad bangunan sangat tinggi',
-        'Karena udara di luar ruangan langsung beracun',
-        'Karena pintu darurat hanya bisa terbuka pada malam hari',
+        'Risiko jatuh dan tertimpa plafon atau pecahan kaca sangat tinggi',
+        'Udara luar langsung beracun saat gempa',
+        'Pintu darurat hanya terbuka di malam hari',
       ],
       correctIndex: 0,
-      explanation: 'Tetap berlindung di bawah meja kokoh sampai guncangan mereda, baru bergerak menuju jalur evakuasi.',
+      explanation: 'Tetap di bawah meja kokoh sampai guncangan reda, baru bergerak ke jalur evakuasi.',
     });
   }
 
   if (!checklist.avoidedElevator) {
     pool.push({
       id: 'err_elevator',
-      tag: 'Kesalahan: Memakai Lift',
-      question: 'Mengapa lift dilarang keras digunakan selama dan sesudah gempa bumi?',
+      tag: 'Bahaya Lift',
+      question: 'Mengapa lift dilarang dipakai saat dan sesudah gempa?',
       options: [
-        'Karena lift terlalu lambat dibanding tangga',
-        'Risiko listrik padam, kabel macet, dan terjebak di dalam poros saat gempa susulan',
-        'Karena lift hanya boleh dipakai petugas keamanan',
+        'Lift terlalu lambat dibanding tangga',
+        'Listrik bisa padam dan membuat penumpang terjebak saat susulan',
+        'Lift hanya boleh dipakai petugas keamanan',
       ],
       correctIndex: 1,
-      explanation: 'Selalu gunakan tangga darurat bertanda hijau dan hindari lift hingga struktur gedung dinyatakan aman.',
+      explanation: 'Gunakan tangga darurat hijau sampai gedung dinyatakan aman oleh petugas.',
     });
   }
 
   if (!checklist.protectedDuringAftershock) {
     pool.push({
       id: 'err_aftershock',
-      tag: 'Kesalahan: Gempa Susulan',
-      question: 'Jika gempa susulan terjadi saat kamu sudah di koridor atau sedang menuruni tangga, apa langkah terbaik?',
+      tag: 'Gempa Susulan',
+      question: 'Apa langkah aman saat gempa susulan terjadi di koridor atau tangga?',
       options: [
-        'Lompat menuruni anak tangga supaya cepat sampai',
-        'Segera merunduk, merapat ke dinding kokoh/kolom, dan lindungi kepala',
-        'Berdiri di tengah ruangan tepat di bawah lampu gantung',
+        'Lompat menuruni anak tangga supaya cepat',
+        'Merunduk dekat dinding kokoh dan lindungi kepala',
+        'Berdiri di tengah ruangan di bawah lampu gantung',
       ],
       correctIndex: 1,
-      explanation: 'Gempa susulan bisa meruntuhkan plafon atau kaca yang sudah retak; lindungi kepala di sisi dinding struktural.',
+      explanation: 'Susulan bisa menjatuhkan plafon atau kaca retak. Merapat ke dinding kokoh dan lindungi kepala.',
     });
   }
 
@@ -85,41 +85,41 @@ export function buildAdaptivePostRunQuiz(stats: RunStats): AdaptiveQuizQuestion[
     if (hasElectric) {
       pool.push({
         id: 'err_electric_hazard',
-        tag: 'Kesalahan: Bahaya Listrik',
-        question: 'Saat melihat percikan listrik atau kabel putus di jalur evakuasi, langkah aman yang tepat adalah?',
+        tag: 'Bahaya Listrik',
+        question: 'Apa langkah tepat saat melihat percikan listrik atau kabel putus?',
         options: [
-          'Mematikan panel MCB/listrik bila terjangkau aman dan menjauhi genangan air',
-          'Menyiram percikan listrik menggunakan air',
-          'Menginjak kabel sambil berlari cepat melewatinya',
+          'Matikan panel MCB bila aman dijangkau dan jauhi genangan air',
+          'Siram percikan listrik dengan air',
+          'Injak kabel sambil berlari cepat',
         ],
         correctIndex: 0,
-        explanation: 'Air menghantarkan arus listrik. Putus sumber daya melalui panel MCB atau hindari radius percikan.',
+        explanation: 'Air menghantarkan listrik. Putus daya di panel MCB atau hindari area percikan.',
       });
     } else if (hasGasOrFire) {
       pool.push({
         id: 'err_gas_fire',
-        tag: 'Kesalahan: Gas & Kebakaran',
-        question: 'Apa urutan tepat ketika menemukan kompor menyala atau bau gas saat evakuasi?',
+        tag: 'Gas & Api',
+        question: 'Apa tindakan tepat saat mencium bau gas atau melihat kompor menyala?',
         options: [
-          'Menyalakan sakelar lampu untuk memeriksa kebocoran',
-          'Menutup katup gas/kompor tanpa menyalakan percikan api, lalu segera evakuasi',
-          'Menunggu hingga semua rekan selesai keluar baru mematikan gas',
+          'Nyalakan sakelar lampu untuk memeriksa',
+          'Tutup katup gas tanpa memicu percikan api, lalu evakuasi',
+          'Tunggu semua orang keluar dulu baru tutup gas',
         ],
         correctIndex: 1,
-        explanation: 'Sakelar listrik dapat memicu percikan yang menyambar gas bocor. Tutup katup dan evakuasi segera.',
+        explanation: 'Sakelar listrik bisa memicu percikan api. Tutup katup gas segera lalu keluar.',
       });
     } else {
       pool.push({
         id: 'err_hazards_general',
-        tag: 'Kesalahan: Mitigasi Bahaya',
-        question: 'Jika jalur evakuasi tertutup asap tebal, bagaimana cara melintasinya dengan lebih aman?',
+        tag: 'Jalur Berasap',
+        question: 'Bagaimana cara aman melintasi koridor yang dipenuhi asap tebal?',
         options: [
-          'Berdiri tegak sambil menarik napas dalam-dalam',
-          'Membungkuk atau merangkak rendah di dekat lantai sambil menutup hidung dan mulut',
-          'Membuka semua pintu ruangan agar asap menyebar',
+          'Berdiri tegak sambil menarik napas dalam',
+          'Membungkuk atau merangkak rendah sambil menutup hidung dan mulut',
+          'Buka semua pintu agar asap menyebar',
         ],
         correctIndex: 1,
-        explanation: 'Udara yang lebih bersih dan sejuk berada di dekat lantai karena asap panas naik ke atas.',
+        explanation: 'Asap panas naik ke atas, sehingga udara lebih bersih berada dekat lantai.',
       });
     }
   }
@@ -127,30 +127,30 @@ export function buildAdaptivePostRunQuiz(stats: RunStats): AdaptiveQuizQuestion[
   if (stats.npcsTotal > 0 && stats.npcsSaved < stats.npcsTotal) {
     pool.push({
       id: 'err_npcs_missed',
-      tag: `Evaluasi: Rekan Tersisa (${stats.npcsSaved}/${stats.npcsTotal})`,
-      question: 'Ketika melihat rekan kerja atau teman yang panik atau cedera di jalur aman, apa sikap terbaik?',
+      tag: `Rekan Tersisa (${stats.npcsSaved}/${stats.npcsTotal})`,
+      question: 'Apa sikap tepat saat melihat rekan panik atau cedera di jalur aman?',
       options: [
-        'Meninggalkannya tanpa memberi tahu siapa pun',
-        'Menenangkan dengan singkat, mengajak ke tangga darurat, atau melapor posisi ke petugas',
-        'Menyuruhnya menunggu di dekat jendela kaca sampai tim datang',
+        'Tinggalkan tanpa melapor ke siapa pun',
+        'Tenangkan singkat, ajak ke tangga darurat, atau lapor posisinya',
+        'Suruh menunggu di dekat jendela kaca',
       ],
       correctIndex: 1,
-      explanation: 'Menjaga komunikasi tenang membantu mengurangi kepanikan massal dan memastikan setiap penghuni terdata.',
+      explanation: 'Komunikasi tenang mencegah kepanikan dan memastikan semua penghuni terdata.',
     });
   }
 
   if (!checklist.reachedAssemblyPoint || !stats.completed) {
     pool.push({
       id: 'err_assembly_point',
-      tag: 'Evaluasi: Titik Kumpul',
-      question: 'Mengapa seluruh penyintas harus berkumpul di Titik Kumpul yang terbuka setelah keluar gedung?',
+      tag: 'Titik Kumpul',
+      question: 'Mengapa harus berkumpul di Titik Kumpul terbuka setelah keluar gedung?',
       options: [
-        'Agar mudah terhindar dari reruntuhan susulan dan memudahkan pendataan penghuni',
-        'Karena sinyal ponsel hanya tersedia di Titik Kumpul',
-        'Agar bisa segera kembali masuk mengambil barang berharga',
+        'Aman dari reruntuhan susulan dan mudah didata',
+        'Sinyal ponsel hanya ada di Titik Kumpul',
+        'Agar cepat kembali masuk mengambil barang',
       ],
       correctIndex: 0,
-      explanation: 'Area terbuka jauh dari bangunan, pohon tinggi, dan tiang listrik melindungi dari gempa susulan serta memudahkan absensi.',
+      explanation: 'Area terbuka jauh dari bangunan, pohon, dan tiang listrik melindungi dari susulan.',
     });
   }
 
@@ -158,39 +158,39 @@ export function buildAdaptivePostRunQuiz(stats: RunStats): AdaptiveQuizQuestion[
   const mastery: AdaptiveQuizQuestion[] = [
     {
       id: 'mastery_go_bag',
-      tag: 'Penguatan: Tas Siaga',
-      question: 'Barang apa yang paling prioritas disimpan dalam Tas Siaga Bencana untuk 72 jam pertama?',
+      tag: 'Tas Siaga',
+      question: 'Barang apa yang wajib diprioritaskan dalam Tas Siaga Bencana?',
       options: [
         'Air minum, senter, peluit, kotak P3K, dan salinan dokumen penting',
         'Laptop kerja, album foto berat, dan koleksi buku',
         'Peralatan dapur logam berukuran besar',
       ],
       correctIndex: 0,
-      explanation: 'Tas Siaga harus ringan dan memuat kebutuhan bertahan hidup dasar, komunikasi darurat, serta identitas penting.',
+      explanation: 'Tas Siaga harus ringan dan berisi kebutuhan dasar, komunikasi darurat, serta dokumen penting.',
     },
     {
       id: 'mastery_tsunami',
-      tag: 'Penguatan: Peringatan Alami',
-      question: 'Jika gempa besar di dekat pantai membuat air laut tiba-tiba surut jauh, apa tindakan wajib?',
+      tag: 'Tanda Tsunami',
+      question: 'Jika gempa besar di pantai membuat air laut surut jauh, apa tindakan wajib?',
       options: [
         'Mendekati pantai untuk mengambil ikan dan memotret',
-        'Segera lari ke tempat tinggi/bukit minimal puluhan meter tanpa menunggu sirine',
-        'Tetap di dalam rumah lantai dasar dekat bibir pantai',
+        'Segera lari ke bukit atau tempat tinggi tanpa menunggu sirine',
+        'Tetap di rumah lantai dasar dekat bibir pantai',
       ],
       correctIndex: 1,
-      explanation: 'Air laut surut tajam setelah gempa kuat adalah tanda bahaya tsunami yang dapat datang dalam hitungan menit.',
+      explanation: 'Air laut surut tajam setelah gempa kuat adalah tanda tsunami akan segera datang.',
     },
     {
       id: 'mastery_after_quake',
-      tag: 'Penguatan: Pasca-Gempa',
+      tag: 'Pasca-Gempa',
       question: 'Kapan penghuni boleh kembali masuk ke dalam gedung setelah gempa kuat?',
       options: [
         '5 menit setelah guncangan pertama berhenti',
-        'Hanya setelah petugas resmi memeriksa dan menyatakan struktur gedung aman',
-        'Segera setelah listrik gedung kembali menyala',
+        'Setelah petugas memeriksa dan menyatakan struktur gedung aman',
+        'Segera setelah listrik gedung menyala lagi',
       ],
       correctIndex: 1,
-      explanation: 'Retakan struktural tersembunyi dan gempa susulan dapat menyebabkan runtuhan mendadak meskipun listrik sudah hidup.',
+      explanation: 'Retakan tersembunyi dan gempa susulan tetap bisa meruntuhkan gedung meski listrik menyala.',
     },
   ];
 

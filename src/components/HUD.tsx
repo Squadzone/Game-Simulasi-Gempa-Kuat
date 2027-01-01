@@ -19,7 +19,6 @@ import {
   Flame,
   Flashlight,
   GraduationCap,
-  Hand,
   Hammer,
   HeartPulse,
   HelpCircle,
@@ -61,12 +60,16 @@ import {
   type DailyChallengeState,
   type DailyMissionDef,
 } from '../game/dailyChallenge';
-import {
-  getHazardMapSummary,
-  type HazardMapPoint,
-} from '../game/cascadingHazards';
+import { getHazardMapSummary } from '../game/cascadingHazards';
 import { buildAdaptivePostRunQuiz } from '../game/adaptiveQuiz';
-import { getNpcEmotionLabel } from '../game/npcDialogues';
+import {
+  SCHOOL_STRUCTURAL_CHECKS,
+  evaluateStructuralInspection,
+  getStructuralConditionStyle,
+  type StructuralCondition,
+} from '../game/structuralInspection';
+import { RouteReplayMap } from './RouteReplayMap';
+import { getNpcEmotionLabel, getNpcPanicLabel } from '../game/npcDialogues';
 import {
   CALM_PHASE_DURATION,
   CHALLENGE_MODES,
@@ -114,6 +117,8 @@ import {
   type RunHistoryEntry,
 } from '../game/progression';
 import { createSeededRng } from '../game/runLayout';
+import { getSemanticAlertPalette, resolveHudEmergencyStatus } from '../game/hudStatus';
+import { computeJoystickVector, resolveTouchControlsMetrics } from '../game/touchLayout';
 import type { ActionPose } from '../game/playerCharacter';
 import type { RadioSubtitle } from '../utils/radioAlert';
 import {
@@ -122,13 +127,19 @@ import {
   isMobileTouchLayout,
 } from '../utils/deviceMode';
 import GameIcon from './GameIcon';
+import {
+  CrouchPoseIcon,
+  JumpPoseIcon,
+  ProtectHeadIcon,
+  StandPoseIcon,
+} from './ActionIcons';
 import EvacuationGuideModal from './EvacuationGuideModal';
 import ReturnMenuConfirmModal, { type ExitConfirmSource } from './ReturnMenuConfirmModal';
 import type { HudSnapshot, TouchInputState } from './GameScene';
 import ShowcaseAnimation from './ShowcaseAnimation';
 
-function renderContextualActionIcon(pose?: ActionPose) {
-  const cls = 'w-3.5 h-3.5 shrink-0';
+function renderContextualActionIcon(pose?: ActionPose, sizeClass = 'w-3.5 h-3.5') {
+  const cls = `${sizeClass} shrink-0`;
   switch (pose) {
     case 'flip_switch':
       return <Zap className={cls} />;
@@ -139,6 +150,8 @@ function renderContextualActionIcon(pose?: ActionPose) {
       return <RotateCw className={cls} />;
     case 'help_npc':
       return <Users className={cls} />;
+    case 'use_medkit':
+      return <HeartPulse className={cls} />;
     case 'pickup_low':
       return <Package className={cls} />;
     case 'spray_apar':
@@ -287,7 +300,7 @@ function MiniCompassBar({
           const color = compassMarkerColor(m.kind);
           const shortLabel = m.label
             .replace(/^Ajak\s+/i, '')
-            .replace(/^Stabilkan\s*&\s*/i, '')
+            .replace(/^(Stabilkan|Tenangkan)\s*(&\s*)?/i, '')
             .replace(/^Matikan\s+/i, '')
             .replace(/^Tutup\s+/i, '')
             .replace(/^Ambil\s+/i, '');
@@ -376,22 +389,22 @@ function getWorkTasksMeta(isTouch: boolean): Array<{ index: 0 | 1 | 2; title: st
   return [
     {
       index: 0,
-      title: 'Drop, Cover, Hold On',
+      title: 'Berlindung di Kolong Meja',
       detail: isTouch
-        ? '+2 Focus · Berlindung di kolong meja & tahan Bertahan'
-        : '+2 Focus · Berlindung di kolong meja & tahan E',
+        ? '+2 Fokus · Masuk ke bawah meja & tahan Bertahan'
+        : '+2 Fokus · Masuk ke bawah meja & tahan E',
     },
     {
       index: 1,
-      title: 'Atasi Bahaya & Hindari Lift',
+      title: 'Matikan Bahaya & Jauhi Lift',
       detail: isTouch
-        ? '+2 Focus · Tahan Aksi untuk pintu, gas, MCB & APAR'
-        : '+2 Focus · Tahan F untuk pintu, gas, MCB & APAR',
+        ? '+2 Fokus · Tahan Aksi untuk pintu, gas, MCB & APAR'
+        : '+2 Fokus · Tahan F untuk pintu, gas, MCB & APAR',
     },
     {
       index: 2,
-      title: 'Tangga Hijau & Rekan',
-      detail: '+2 Focus · Ajak rekan ke Titik Kumpul Lt. 1',
+      title: 'Turun Tangga Hijau Bersama',
+      detail: '+2 Fokus · Ajak rekan keluar ke Titik Kumpul Lt. 1',
     },
   ];
 }
@@ -502,13 +515,19 @@ export default function HUD({
   }, [activeQuizFloor, challengeMode, studentGrade, quizSeed]);
   const [minimapOpen, setMinimapOpen] = useState<boolean>(() => !detectTouchLayout());
   const [resultTab, setResultTab] = useState<
-    'evaluasi' | 'kuis' | 'log' | 'timeline' | 'checklist' | 'splits' | 'peta'
+    'evaluasi' | 'struktur' | 'kuis' | 'log' | 'timeline' | 'checklist' | 'splits' | 'peta'
   >('evaluasi');
   const [selectedHazardId, setSelectedHazardId] = useState<string | null>(null);
   const [timelineOnlyMistakes, setTimelineOnlyMistakes] = useState(false);
   const [quizSelected, setQuizSelected] = useState<number | null>(null);
   const [postRunQuizAnswers, setPostRunQuizAnswers] = useState<Record<string, number>>({});
   const adaptiveQuiz = useMemo(() => (stats ? buildAdaptivePostRunQuiz(stats) : []), [stats]);
+  const [structuralAnswers, setStructuralAnswers] = useState<Record<string, StructuralCondition>>({});
+  const [structuralStepIdx, setStructuralStepIdx] = useState(0);
+  const structuralSummary = useMemo(
+    () => evaluateStructuralInspection(structuralAnswers),
+    [structuralAnswers],
+  );
   const [prepChecks, setPrepChecks] = useState<Record<string, boolean>>(() =>
     loadPreparednessChecklist(),
   );
@@ -516,6 +535,15 @@ export default function HUD({
   const [houseBagOpen, setHouseBagOpen] = useState<boolean>(() => !detectTouchLayout());
   const prevTouchLayoutRef = useRef<boolean>(detectTouchLayout());
   const [medkitVisible, setMedkitVisible] = useState(false);
+  const [medkitExiting, setMedkitExiting] = useState(false);
+  const [medkitEdgeKey, setMedkitEdgeKey] = useState(0);
+  const [touchMetrics, setTouchMetrics] = useState(() =>
+    resolveTouchControlsMetrics(
+      typeof window !== 'undefined' ? window.innerWidth : 390,
+      typeof window !== 'undefined' ? window.innerHeight : 844,
+    ),
+  );
+  const [joyActive, setJoyActive] = useState(false);
   const [joystickKnob, setJoystickKnob] = useState({ x: 0, y: 0 });
   const joyOriginRef = useRef<{ id: number; cx: number; cy: number } | null>(null);
   const lookTouchRef = useRef<{ id: number; x: number; y: number } | null>(null);
@@ -559,6 +587,7 @@ export default function HUD({
 
   const resetJoyInput = () => {
     joyOriginRef.current = null;
+    setJoyActive(false);
     setJoystickKnob({ x: 0, y: 0 });
     touchInputRef.current.moveX = 0;
     touchInputRef.current.moveY = 0;
@@ -569,10 +598,12 @@ export default function HUD({
       const touch = detectTouchLayout();
       setIsTouchDevice(touch);
       setIsCompactLandscape(isCompactLandscapeViewport());
+      setTouchMetrics(resolveTouchControlsMetrics(window.innerWidth, window.innerHeight));
       if (touch) setShowHints(false);
       if (touch !== prevTouchLayoutRef.current) {
         prevTouchLayoutRef.current = touch;
         setObjectiveOpen(!touch);
+        setHouseBagOpen(!touch);
       }
     };
     check();
@@ -595,6 +626,8 @@ export default function HUD({
       setResultTab('evaluasi');
       setSelectedHazardId(null);
       setPostRunQuizAnswers({});
+      setStructuralAnswers({});
+      setStructuralStepIdx(0);
     }
     if (mode !== 'playing') {
       setTouchCrouching(false);
@@ -691,16 +724,29 @@ export default function HUD({
   useEffect(() => {
     if (!hud.medkitHealedAt) {
       setMedkitVisible(false);
+      setMedkitExiting(false);
       return;
     }
     const remaining = 3000 - (Date.now() - hud.medkitHealedAt);
     if (remaining <= 0) {
       setMedkitVisible(false);
+      setMedkitExiting(false);
       return;
     }
     setMedkitVisible(true);
-    const t = window.setTimeout(() => setMedkitVisible(false), remaining);
-    return () => window.clearTimeout(t);
+    setMedkitExiting(false);
+    setMedkitEdgeKey(hud.medkitHealedAt);
+    const fadeLeadMs = 340;
+    const exitDelay = Math.max(0, remaining - fadeLeadMs);
+    const tFade = window.setTimeout(() => setMedkitExiting(true), exitDelay);
+    const tHide = window.setTimeout(() => {
+      setMedkitVisible(false);
+      setMedkitExiting(false);
+    }, remaining);
+    return () => {
+      window.clearTimeout(tFade);
+      window.clearTimeout(tHide);
+    };
   }, [hud.medkitHealedAt]);
 
   useEffect(() => {
@@ -753,12 +799,17 @@ export default function HUD({
           const isPeak = hud.magnitude >= 5.5;
           const isWarn = hud.magnitude >= 2.5;
           const glowRatio = Math.max(0, Math.min(1, (hud.magnitude - 2.0) / 7.1));
-          const strokeColor = isPeak ? '#ff4b40' : isWarn ? '#F5A623' : '#38a3ff';
-          const glowColor = isPeak
-            ? 'rgba(217, 45, 32, 0.95)'
+          const palette = getSemanticAlertPalette(colorblindMode);
+          const strokeColor = isPeak
+            ? palette.seismoDangerStroke
             : isWarn
-              ? 'rgba(245, 166, 35, 0.85)'
-              : 'rgba(0, 114, 206, 0.7)';
+              ? palette.seismoWarnStroke
+              : palette.seismoNormalStroke;
+          const glowColor = isPeak
+            ? palette.seismoDangerGlow
+            : isWarn
+              ? palette.seismoWarnGlow
+              : palette.seismoNormalGlow;
 
           ctx.beginPath();
           for (let i = 0; i < hist.length; i++) {
@@ -780,7 +831,11 @@ export default function HUD({
           ctx.restore();
 
           ctx.save();
-          ctx.strokeStyle = isPeak ? '#ffdad6' : isWarn ? '#ffe5ad' : '#9ad0ff';
+          ctx.strokeStyle = isPeak
+            ? palette.seismoDangerCore
+            : isWarn
+              ? palette.seismoWarnCore
+              : palette.seismoNormalCore;
           ctx.lineWidth = 1.5;
           ctx.stroke();
           ctx.restore();
@@ -794,7 +849,7 @@ export default function HUD({
       disposed = true;
       window.clearTimeout(timerId);
     };
-  }, [mode, hud.magnitude, isTouchDevice, seismographValueRef]);
+  }, [mode, hud.magnitude, isTouchDevice, seismographValueRef, colorblindMode]);
 
   const safeSetPointerCapture = (el: HTMLElement, pointerId: number) => {
     try {
@@ -817,17 +872,15 @@ export default function HUD({
   };
 
   const updateJoy = (px: number, py: number, cx: number, cy: number) => {
-    const maxR = isTouchDevice ? 34 : 38;
-    let dx = px - cx;
-    let dy = py - cy;
-    const dist = Math.hypot(dx, dy);
-    if (dist > maxR) {
-      dx = (dx / dist) * maxR;
-      dy = (dy / dist) * maxR;
-    }
-    setJoystickKnob({ x: dx, y: dy });
-    touchInputRef.current.moveX = dx / maxR;
-    touchInputRef.current.moveY = -dy / maxR;
+    const vec = computeJoystickVector(
+      px - cx,
+      py - cy,
+      touchMetrics.joystickMaxRadiusPx,
+      0.1,
+    );
+    setJoystickKnob({ x: vec.knobX, y: vec.knobY });
+    touchInputRef.current.moveX = vec.moveX;
+    touchInputRef.current.moveY = vec.moveY;
   };
 
   const handleJoyStart = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -837,6 +890,7 @@ export default function HUD({
     const cx = rect.left + rect.width / 2;
     const cy = rect.top + rect.height / 2;
     joyOriginRef.current = { id: e.pointerId, cx, cy };
+    setJoyActive(true);
     safeSetPointerCapture(e.currentTarget, e.pointerId);
     updateJoy(e.clientX, e.clientY, cx, cy);
   };
@@ -981,12 +1035,12 @@ export default function HUD({
   const handleShareScore = async () => {
     if (!stats) return;
     const text = statsIsStudent
-      ? `Mode Pelajar ${getStudentGradeConfig(stats.studentGrade ?? studentGrade).shortLabel} (${magLabel}) — ${stats.safetyGrade} · Skor: ${stats.safetyScore}/100, Teman Bersama: ${stats.npcsSaved}/${stats.npcsTotal}, Waktu: ${formatTimeMMSS(stats.survivedTime)}.`
+      ? `Mode Sekolah ${getStudentGradeConfig(stats.studentGrade ?? studentGrade).shortLabel} (${magLabel}) — ${stats.safetyGrade} · Skor: ${stats.safetyScore}/100, Teman Bersama: ${stats.npcsSaved}/${stats.npcsTotal}, Waktu: ${formatTimeMMSS(stats.survivedTime)}.`
       : statsIsTsunami
-        ? `Mode Tsunami (${magLabel}) — Rank ${stats.safetyRank} · Skor: ${stats.safetyScore}/100 (${stats.safetyGrade}), Warga Tugas: ${stats.npcsSaved}/${stats.npcsTotal}, Waktu: ${formatTimeMMSS(stats.survivedTime)}.`
+        ? `Mode Tsunami (${magLabel}) — Peringkat ${stats.safetyRank} · Skor: ${stats.safetyScore}/100 (${stats.safetyGrade}), Warga Dibantu: ${stats.npcsSaved}/${stats.npcsTotal}, Waktu: ${formatTimeMMSS(stats.survivedTime)}.`
         : statsIsHouse
-          ? `Mode Rumah (M ${stats.peakMagnitude.toFixed(1)}) — Rank ${stats.safetyRank} · Skor: ${stats.safetyScore}/100 (${stats.safetyGrade}), Keluarga Selamat: ${stats.npcsSaved}/${stats.npcsTotal}, Waktu: ${formatTimeMMSS(stats.survivedTime)}.`
-          : `Simulasi Gempa Kuat (${magLabel}) — Rank ${stats.safetyRank} · Skor: ${stats.safetyScore}/100 (${stats.safetyGrade}), Rekan Selamat: ${stats.npcsSaved}/${stats.npcsTotal}, Waktu: ${formatTimeMMSS(stats.survivedTime)}.`;
+          ? `Mode Rumah (M ${stats.peakMagnitude.toFixed(1)}) — Peringkat ${stats.safetyRank} · Skor: ${stats.safetyScore}/100 (${stats.safetyGrade}), Keluarga Selamat: ${stats.npcsSaved}/${stats.npcsTotal}, Waktu: ${formatTimeMMSS(stats.survivedTime)}.`
+          : `Simulasi Gempa Kuat (${magLabel}) — Peringkat ${stats.safetyRank} · Skor: ${stats.safetyScore}/100 (${stats.safetyGrade}), Rekan Selamat: ${stats.npcsSaved}/${stats.npcsTotal}, Waktu: ${formatTimeMMSS(stats.survivedTime)}.`;
     try {
       if (navigator.share) {
         await navigator.share({ title: 'Simulasi Gempa Kuat', text });
@@ -1010,11 +1064,54 @@ export default function HUD({
     }, 2400);
   };
 
+  const emergencyStatus = resolveHudEmergencyStatus({
+    health: hud.health,
+    focus: hud.focus,
+    magnitude: hud.magnitude,
+    phase: hud.phase,
+    timeRemaining: hud.timeRemaining,
+    isStudentMode,
+    isTsunamiMode,
+    inShelter: hud.inShelter,
+    isProtectingHead: hud.isProtectingHead,
+    dangerZoneLabel: hud.dangerZoneLabel,
+    stumbling: hud.stumbling,
+    elevatorWarningActive: hud.elevatorWarningActive,
+    aftershockWarningActive: Boolean(hud.aftershockWarning?.active),
+    tsunamiElevationM: hud.tsunamiTelemetry?.elevationM ?? null,
+    tsunamiSafeElevationM: hud.tsunamiTelemetry?.safeElevationM ?? null,
+  });
+
+  const aftershockWarn =
+    mode === 'playing' &&
+    !briefingOpen &&
+    !hud.workSession.active &&
+    !hud.elevatorWarningActive &&
+    hud.aftershockWarning?.active
+      ? hud.aftershockWarning
+      : null;
+  const aftershockCoverReady =
+    hud.isHoldingOn || (hud.isCrouching && hud.isProtectingHead);
+  const aftershockActionHint = aftershockCoverReady
+    ? 'Posisi Berlindung Siap'
+    : hud.isCrouching || hud.inShelter
+      ? isTouchDevice
+        ? 'Tahan tombol Bertahan!'
+        : 'Tahan [E] untuk lindungi kepala!'
+      : isTouchDevice
+        ? 'Ketuk Merunduk & tahan Bertahan'
+        : 'Merunduk [C] & tahan [E] bersiap!';
+
+  const alertPalette = getSemanticAlertPalette(colorblindMode);
   const magColor =
     hud.magnitude >= 6.0
-      ? 'text-[#D92D20]'
+      ? colorblindMode
+        ? 'text-[#ff9c4a]'
+        : 'text-[#ff6b61]'
       : hud.magnitude >= 3.0
-        ? 'text-[#f59e0b]'
+        ? colorblindMode
+          ? 'text-[#f0e442]'
+          : 'text-[#f59e0b]'
         : 'text-[#FFFFFF]';
 
   const statusText = hud.isHoldingOn
@@ -1207,15 +1304,25 @@ export default function HUD({
         ref={damageVignetteRef}
         className="fixed inset-0 z-0 pointer-events-none opacity-0 transition-opacity duration-100"
         style={{
-          background:
-            'radial-gradient(circle at center, rgba(217,45,32,0) 48%, rgba(217,45,32,0.72) 100%)',
+          background: `radial-gradient(circle at center, rgba(${alertPalette.vignetteRgb},0) 48%, rgba(${alertPalette.vignetteRgb},0.72) 100%)`,
         }}
       />
+
+      {/* Smooth soothing perimeter bloom when P3K treatment restores health & calms survivors */}
+      {mode === 'playing' && !briefingOpen && medkitVisible && medkitEdgeKey > 0 && (
+        <div
+          key={`med-edge-${medkitEdgeKey}`}
+          aria-hidden="true"
+          className={`fixed inset-0 z-0 pointer-events-none ${
+            colorblindMode ? 'k3-medkit-heal-edge-cb' : 'k3-medkit-heal-edge'
+          }`}
+        />
+      )}
 
       {/* TITLE SCREEN (Tactile 3D K3 Emergency Console) */}
       {mode === 'title' && (
         <div
-          className="fixed inset-0 pointer-events-auto flex flex-col justify-between p-4 sm:p-5 md:px-8 md:py-5 overflow-y-auto touch-pan-y overscroll-contain ui-screen-enter"
+          className="fixed inset-0 pointer-events-auto flex flex-col justify-between p-2.5 sm:p-5 md:px-8 md:py-5 overflow-y-auto touch-pan-y overscroll-contain ui-screen-enter"
           style={{
             background:
               'linear-gradient(110deg, rgba(15,27,45,0.95) 0%, rgba(19,34,56,0.8) 54%, rgba(10,18,30,0.34) 100%)',
@@ -1234,16 +1341,18 @@ export default function HUD({
                   type="button"
                   data-testid="hints-button"
                   onClick={() => setShowHints((v) => !v)}
-                  className="k3-btn k3-btn-blue h-9 px-3 flex items-center gap-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+                  aria-label="Cara bermain"
+                  title="Cara bermain"
+                  className="k3-btn k3-btn-blue w-9 h-9 flex items-center justify-center rounded-lg cursor-pointer"
                 >
                   <HelpCircle className="w-4 h-4" />
-                  Cara Bermain
                 </button>
               )}
               <button
                 type="button"
                 onClick={onToggleMute}
                 aria-label={muted ? 'Nyalakan suara' : 'Bisukan suara'}
+                title={muted ? 'Nyalakan suara' : 'Bisukan suara'}
                 className="k3-btn k3-btn-blue w-9 h-9 flex items-center justify-center rounded-lg cursor-pointer"
               >
                 {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
@@ -1251,10 +1360,10 @@ export default function HUD({
             </div>
           </div>
 
-          <div className="w-full max-w-[1140px] mx-auto my-auto py-1 flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4 lg:gap-6">
-            <div className="w-full max-w-[540px] shrink-0">
+          <div className="w-full max-w-[1140px] mx-auto my-auto py-0.5 sm:py-1 flex flex-col lg:flex-row [@media(orientation:landscape)_and_(max-height:520px)]:flex-row lg:items-start [@media(orientation:landscape)_and_(max-height:520px)]:items-start lg:justify-between [@media(orientation:landscape)_and_(max-height:520px)]:justify-between gap-2.5 sm:gap-4 lg:gap-6">
+            <div className="w-full max-w-[540px] [@media(orientation:landscape)_and_(max-height:520px)]:max-w-[52%] shrink-0">
               {/* Recessed 3D Title Lockup & Seismic Oscilloscope Plate */}
-              <div className="k3-panel rounded-xl p-2.5 sm:p-3 mb-2 max-w-[496px] ui-panel-enter ui-stagger-1">
+              <div className="k3-panel rounded-xl p-2 sm:p-3 mb-1.5 sm:mb-2 max-w-[496px] ui-panel-enter ui-stagger-1">
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0">
                     <GameIcon size={46} className="shrink-0 hidden sm:block drop-shadow-[0_4px_10px_rgba(0,0,0,0.45)]" />
@@ -1279,12 +1388,12 @@ export default function HUD({
                 </div>
 
                 {/* Live Animated Gameplay Showcase */}
-                <div className="mt-2">
+                <div className="mt-1.5 sm:mt-2 [@media(orientation:landscape)_and_(max-height:520px)]:hidden">
                   <ShowcaseAnimation
                     isStudent={isStudentSelected}
                     isTsunami={isTsunamiSelected}
                     isHouse={isHouseSelected}
-                    height={86}
+                    height={72}
                   />
                 </div>
               </div>
@@ -1298,7 +1407,7 @@ export default function HUD({
                 <div className="flex items-center justify-between mb-1.5 px-0.5">
                   <span className="inline-flex items-center gap-1.5 text-[10px] sm:text-[11px] font-bold text-[#cbd5e1] uppercase tracking-wider">
                     <Layers className="w-3.5 h-3.5 text-[#f59e0b]" />
-                    Pilih Mode Simulasi
+                    Pilih Lokasi Simulasi
                   </span>
                   <span className="k3-rivet" aria-hidden="true" />
                 </div>
@@ -1332,7 +1441,7 @@ export default function HUD({
                           : 'text-[#94a3b8]'
                       }`}
                     >
-                      Gedung 5 Lt.
+                      Kantor 5 Lantai
                     </div>
                   </button>
                   <button
@@ -1364,7 +1473,7 @@ export default function HUD({
                           : 'text-[#94a3b8]'
                       }`}
                     >
-                      8 Kelas 1 Lt.
+                      8 Ruang Kelas
                     </div>
                   </button>
                   <button
@@ -1396,7 +1505,7 @@ export default function HUD({
                           : 'text-[#94a3b8]'
                       }`}
                     >
-                      Pantai → Bukit
+                      Pantai ke Bukit
                     </div>
                   </button>
                   <button
@@ -1428,7 +1537,7 @@ export default function HUD({
                           : 'text-[#94a3b8]'
                       }`}
                     >
-                      Tas Siaga &amp; Kel.
+                      Rumah &amp; Keluarga
                     </div>
                   </button>
                 </div>
@@ -1440,7 +1549,7 @@ export default function HUD({
                   <div className="flex items-center justify-between mb-1.5 px-0.5">
                     <span className="inline-flex items-center gap-1.5 text-[10px] sm:text-[11px] font-bold text-[#cbd5e1] uppercase tracking-wider">
                       <Activity className="w-3.5 h-3.5 text-[#f59e0b]" />
-                      Tingkat Kesulitan · Magnitudo
+                      Kekuatan Gempa (Magnitudo)
                     </span>
                     <span className="k3-rivet" aria-hidden="true" />
                   </div>
@@ -1500,7 +1609,7 @@ export default function HUD({
                   <div className="flex items-center justify-between mb-1.5 px-0.5">
                     <span className="inline-flex items-center gap-1.5 text-[10px] sm:text-[11px] font-bold text-[#cbd5e1] uppercase tracking-wider">
                       <SlidersHorizontal className="w-3.5 h-3.5 text-[#10b981]" />
-                      Mode Latihan &amp; Tantangan
+                      Jenis Latihan
                     </span>
                     <span className="text-[10px] font-mono-num text-[#fbbf24] font-semibold px-1.5 py-0.5 rounded bg-[#0f172a]/60 border border-[#f59e0b]/30">
                       {getChallengeModeConfig(challengeMode).badge}
@@ -1570,10 +1679,10 @@ export default function HUD({
                   <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 mb-1.5">
                     <span className="inline-flex items-center gap-1.5 text-[10px] sm:text-[11px] font-bold text-[#6ee7b7] uppercase tracking-wider">
                       <GraduationCap className="w-3.5 h-3.5" />
-                      Jenjang Sekolah · 8 Ruang Kelas
+                      Pilih Jenjang Sekolah
                     </span>
                     <span className="text-[10px] font-mono-num text-[#cbd5e1] font-semibold">
-                      Tanpa Batas Waktu &amp; HP
+                      Latihan santai · tanpa batas waktu
                     </span>
                   </div>
                   <div className="grid grid-cols-3 gap-2 mb-1.5">
@@ -1641,7 +1750,7 @@ export default function HUD({
                     </span>
                     <span className="inline-flex items-center gap-1 text-[10px] font-mono-num text-[#cbd5e1] font-semibold">
                       <Users className="w-3 h-3 text-[#7dd3fc]" />
-                      6 Warga Tugas · 9 Pantai
+                      Ajak 6 warga · 9 warga sekitar
                     </span>
                   </div>
                   <div className="grid grid-cols-3 gap-2 mb-1.5">
@@ -1687,7 +1796,7 @@ export default function HUD({
                             }`}
                           >
                             <Clock className="w-2.5 h-2.5 shrink-0" />
-                            ETA {etaLabel}
+                            Gelombang {etaLabel}
                           </div>
                         </button>
                       );
@@ -1696,11 +1805,11 @@ export default function HUD({
                   <div className="text-[10.5px] font-mono-num text-[#cbd5e1] flex items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1">
                       <Clock className="w-3 h-3 text-[#fbbf24]" />
-                      Guncangan {getTsunamiPreset(targetMagnitude).quakeDurationSec} dtk
+                      Gempa {getTsunamiPreset(targetMagnitude).quakeDurationSec} detik
                     </span>
                     <span className="inline-flex items-center gap-1">
                       <Mountain className="w-3 h-3 text-[#34d399]" />
-                      Target aman ≥ {getTsunamiPreset(targetMagnitude).safeElevationM} m
+                      Bukit aman ≥ {getTsunamiPreset(targetMagnitude).safeElevationM} m
                     </span>
                   </div>
                 </div>
@@ -1715,37 +1824,39 @@ export default function HUD({
                   <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
                     <span className="text-[10px] sm:text-[11px] font-bold text-[#f59e0b] uppercase tracking-wider flex items-center gap-1.5">
                       <Package className="w-3.5 h-3.5" />
-                      Persiapan Tas Siaga · 02:00
+                      Siapkan Tas Siaga (2 Menit)
                     </span>
                     <div className="flex items-center gap-1">
                       <button
                         type="button"
                         data-testid="house-light-day"
                         onClick={() => onSelectHouseLighting?.('day')}
-                        className={`k3-btn px-2 py-1 rounded text-[10px] font-bold flex items-center gap-1 cursor-pointer ${
+                        aria-label="Pencahayaan siang"
+                        title="Siang"
+                        className={`k3-btn w-7 h-7 rounded flex items-center justify-center cursor-pointer ${
                           houseLighting === 'day' ? 'k3-btn-amber' : 'k3-btn-slate'
                         }`}
                       >
-                        <Sun className="w-3 h-3" />
-                        Siang
+                        <Sun className="w-3.5 h-3.5" />
                       </button>
                       <button
                         type="button"
                         data-testid="house-light-night"
                         onClick={() => onSelectHouseLighting?.('night')}
-                        className={`k3-btn px-2 py-1 rounded text-[10px] font-bold flex items-center gap-1 cursor-pointer ${
+                        aria-label="Pencahayaan malam"
+                        title="Malam"
+                        className={`k3-btn w-7 h-7 rounded flex items-center justify-center cursor-pointer ${
                           houseLighting === 'night' ? 'k3-btn-amber' : 'k3-btn-slate'
                         }`}
                       >
-                        <Moon className="w-3 h-3" />
-                        Malam
+                        <Moon className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-1 text-[10.5px] font-mono-num text-[#cbd5e1]">
-                    <span>Cari {EMERGENCY_BAG_MAX_SLOTS} barang penting ke Tas Siaga</span>
+                    <span>Masukkan {EMERGENCY_BAG_MAX_SLOTS} barang penting sebelum gempa datang</span>
                     <span className="text-[#94a3b8]">
-                      {isTouchDevice ? 'Tombol Aksi' : '[E] Ambil'} · M {targetMagnitude.toFixed(1)}
+                      {isTouchDevice ? 'Pakai Tombol Aksi' : 'Tekan [E] ambil'} · M {targetMagnitude.toFixed(1)}
                     </span>
                   </div>
                 </div>
@@ -1796,10 +1907,10 @@ export default function HUD({
               >
                 <span className="inline-flex items-center gap-2">
                   <BarChart3 className="w-4 h-4 text-[#f59e0b]" />
-                  <span>Statistik &amp; Riwayat Evakuasi</span>
+                  <span>Catatan &amp; Hasil Latihan</span>
                 </span>
                 <span className="inline-flex items-center gap-1.5 font-mono-num text-[#cbd5e1]">
-                  <span>{titleSummary.totalRuns} Sesi</span>
+                  <span>{titleSummary.totalRuns} Kali</span>
                   {titleHistoryOpenMobile ? (
                     <ChevronUp className="w-4 h-4" />
                   ) : (
@@ -1810,7 +1921,7 @@ export default function HUD({
 
               <section
                 data-testid="title-history-panel"
-                aria-label="Statistik dan riwayat evakuasi terbaik"
+                aria-label="Catatan dan hasil latihan evakuasi"
                 className={`${
                   titleHistoryOpenMobile ? 'flex' : 'hidden'
                 } lg:flex k3-panel rounded-xl p-3 flex-col gap-2 lg:max-h-[560px] ui-panel-enter ui-stagger-3`}
@@ -1824,10 +1935,10 @@ export default function HUD({
                     <div className="flex items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#fef08a]">
                         <Target className="w-3.5 h-3.5 text-[#f59e0b]" />
-                        Target Harian ({dailyDoneCount}/{dailyMissions.length})
+                        Misi Harian ({dailyDoneCount}/{dailyMissions.length})
                       </span>
                       <span className="text-[10px] font-mono-num font-bold px-1.5 py-0.5 rounded bg-[#0f1b2d]/85 border border-[#10b981]/40 text-[#6ee7b7]">
-                        Streak {dailyState?.streakDays ?? 0} hari
+                        Beruntun {dailyState?.streakDays ?? 0} hari
                       </span>
                     </div>
                     <div className="flex flex-col gap-1">
@@ -1869,7 +1980,7 @@ export default function HUD({
                   <div className="flex items-center gap-2 min-w-0">
                     <BarChart3 className="w-4 h-4 text-[#f59e0b] shrink-0" />
                     <h2 className="text-xs font-bold uppercase tracking-wider text-[#cbd5e1] truncate">
-                      Statistik &amp; Riwayat Evakuasi
+                      Catatan &amp; Hasil Latihan
                     </h2>
                   </div>
                   <span className="text-[10px] font-mono-num text-[#E2E8F0]/80 shrink-0">
@@ -1881,7 +1992,7 @@ export default function HUD({
                 <div className="grid grid-cols-3 gap-2">
                   <div className="k3-recess rounded-lg px-2.5 py-1.5">
                     <div className="text-[9.5px] text-[#cbd5e1]/80 uppercase tracking-wide">
-                      Skor Terbaik
+                      Nilai Terbaik
                     </div>
                     <div className="font-mono-num text-base font-extrabold text-[#f59e0b] leading-tight">
                       {titleSummary.overallBestScore > 0 ? titleSummary.overallBestScore : '-'}
@@ -1889,7 +2000,7 @@ export default function HUD({
                   </div>
                   <div className="k3-recess rounded-lg px-2.5 py-1.5">
                     <div className="text-[9.5px] text-[#cbd5e1]/80 uppercase tracking-wide">
-                      Tercepat
+                      Waktu Tercepat
                     </div>
                     <div className="font-mono-num text-base font-extrabold text-[#6ee7b7] leading-tight">
                       {titleSummary.overallFastestTime > 0
@@ -1899,7 +2010,7 @@ export default function HUD({
                   </div>
                   <div className="k3-recess rounded-lg px-2.5 py-1.5">
                     <div className="text-[9.5px] text-[#cbd5e1]/80 uppercase tracking-wide">
-                      Tingkat Selamat
+                      Kelulusan
                     </div>
                     <div className="font-mono-num text-base font-extrabold text-[#FFFFFF] leading-tight">
                       {titleSummary.totalRuns > 0
@@ -1913,10 +2024,10 @@ export default function HUD({
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <span className="text-[10px] font-bold uppercase tracking-wider text-[#E2E8F0]/85">
-                      Perbandingan Lintas Mode
+                      Hasil Tiap Mode
                     </span>
                     <span className="text-[10px] font-mono-num text-[#cbd5e1]/80">
-                      {titleSummary.totalCompletions}/{titleSummary.totalRuns} Selesai
+                      {titleSummary.totalCompletions}/{titleSummary.totalRuns} Berhasil
                     </span>
                   </div>
                   <div className="grid grid-cols-2 gap-1.5">
@@ -1942,10 +2053,10 @@ export default function HUD({
                           </div>
                           <div className="flex items-center justify-between gap-1 mt-0.5 text-[10px] font-mono-num text-[#cbd5e1]/85">
                             <span>
-                              {row.bestTime > 0 ? formatTimeMMSS(row.bestTime) : 'Belum selesai'}
+                              {row.bestTime > 0 ? formatTimeMMSS(row.bestTime) : 'Belum pernah'}
                             </span>
                             <span>
-                              {row.runs > 0 ? `${row.completions}/${row.runs} (${row.winRatePct}%)` : '0 sesi'}
+                              {row.runs > 0 ? `${row.completions}/${row.runs} (${row.winRatePct}%)` : '0 kali'}
                             </span>
                           </div>
                         </div>
@@ -1959,7 +2070,7 @@ export default function HUD({
                   <div className="flex items-center justify-between mb-1">
                     <span className="text-[10px] font-bold uppercase tracking-wider text-[#E2E8F0]/85 inline-flex items-center gap-1">
                       <History className="w-3 h-3 text-[#cbd5e1]" />
-                      Riwayat Sesi Terbaru
+                      Latihan Terakhir
                     </span>
                     <span className="text-[10px] font-mono-num text-[#cbd5e1]/80">
                       {titleSummary.recentRuns.length} catatan
@@ -1971,7 +2082,7 @@ export default function HUD({
                       data-testid="title-history-empty"
                       className="k3-recess rounded-lg px-3 py-3 text-[11px] text-[#cbd5e1]/85 leading-snug"
                     >
-                      Belum ada riwayat.
+                      Belum ada catatan latihan. Pilih lokasi di samping untuk mulai simulasi.
                     </div>
                   ) : (
                     <div className="overflow-y-auto touch-pan-y overscroll-contain max-h-[192px] pr-0.5 flex flex-col gap-1.5">
@@ -1980,7 +2091,7 @@ export default function HUD({
                           run.isBestScore
                             ? 'Rekor'
                             : run.scoreDeltaFromBest !== null && run.scoreDeltaFromBest < 0
-                              ? `${run.scoreDeltaFromBest} vs PB`
+                              ? `${run.scoreDeltaFromBest} dari rekor`
                               : null;
                         const timeDeltaText =
                           run.isBestTime
@@ -2028,7 +2139,7 @@ export default function HUD({
                                     : run.challengeMode === 'student'
                                       ? 'Teman'
                                       : 'Rekan'}{' '}
-                                · {run.completed ? 'Selamat' : 'Gagal'}
+                                · {run.completed ? 'Selamat' : 'Belum Selesai'}
                               </span>
                               <span className="flex items-center gap-1.5 shrink-0">
                                 {scoreDeltaText && (
@@ -2077,7 +2188,16 @@ export default function HUD({
 
       {/* PLAYING HUD */}
       {mode === 'playing' && (
-        <div className="fixed inset-0 pointer-events-none ui-hud-fade-enter">
+        <div className="fixed inset-0 flex flex-col justify-between pointer-events-none ui-hud-fade-enter">
+          {aftershockWarn && (
+            <div
+              data-testid="aftershock-warning-edge"
+              aria-hidden="true"
+              className={`fixed inset-0 pointer-events-none z-10 ${
+                colorblindMode ? 'k3-prewarning-edge-cb' : 'k3-prewarning-edge'
+              }`}
+            />
+          )}
           {(cameraMode === 'first' && !hud.workSession.active) && (
             <div
               className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none"
@@ -2151,6 +2271,94 @@ export default function HUD({
             );
           })()}
 
+          {/* Interactive NPC Panic Indicator with quick calm trigger */}
+          {!briefingOpen &&
+            hud.npcPanicIndicator &&
+            !hud.workSession.active &&
+            (!isTouchDevice || (!objectiveOpen && !(hud.houseBagPrep?.active && houseBagOpen))) &&
+            (() => {
+              const p = hud.npcPanicIndicator;
+              const isHighPanic = p.tier === 'panic';
+              const accentBorder = isHighPanic
+                ? alertPalette.dangerBorder
+                : alertPalette.warnBorder;
+              const accentBar = isHighPanic
+                ? alertPalette.seismoDangerStroke
+                : alertPalette.seismoWarnStroke;
+              const accentText = isHighPanic
+                ? alertPalette.seismoDangerCore
+                : alertPalette.seismoWarnCore;
+              const placeBottom =
+                !p.onScreen || (hud.npcBubble?.visible && hud.npcBubble.npcId === p.npcId);
+              return (
+                <div
+                  data-testid="npc-panic-indicator"
+                  className={`fixed z-21 pointer-events-auto ui-panel-swap ${
+                    placeBottom ? '' : '-translate-x-1/2 -translate-y-full'
+                  }`}
+                  style={
+                    placeBottom
+                      ? {
+                          left: '12px',
+                          bottom: isCompactLandscape
+                            ? '84px'
+                            : isTouchDevice
+                              ? '196px'
+                              : '104px',
+                        }
+                      : {
+                          left: `clamp(${isTouchDevice ? 96 : 112}px, ${p.screenX * 100}%, calc(100vw - ${isTouchDevice ? 96 : 112}px))`,
+                          top: `clamp(${isCompactLandscape ? 72 : isTouchDevice ? 150 : 86}px, ${p.screenY * 100}%, calc(100vh - ${isCompactLandscape ? 110 : isTouchDevice ? 225 : 140}px))`,
+                        }
+                  }
+                >
+                  <div
+                    className="rounded-xl border bg-[#0c1a2d]/95 px-2.5 py-1.5 shadow-xl min-w-[172px] max-w-[235px]"
+                    style={{ borderColor: accentBorder }}
+                  >
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <span className="text-[10px] font-bold text-white truncate">
+                        {p.speaker}
+                      </span>
+                      <span
+                        className="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded shrink-0"
+                        style={{
+                          backgroundColor: `${accentBar}26`,
+                          color: accentText,
+                        }}
+                      >
+                        {getNpcPanicLabel(p.tier)} {p.level}%
+                      </span>
+                    </div>
+                    <div className="k3-recess w-full h-1.5 rounded-full overflow-hidden mb-1.5">
+                      <div
+                        className="h-full transition-all duration-150"
+                        style={{
+                          width: `${Math.max(8, Math.min(100, p.level))}%`,
+                          backgroundColor: accentBar,
+                        }}
+                      />
+                    </div>
+                    {p.canCalm && (
+                      <button
+                        type="button"
+                        data-testid="calm-npc-btn"
+                        onClick={() =>
+                          window.dispatchEvent(
+                            new CustomEvent('sgk-calm-npc', { detail: { npcId: p.npcId } }),
+                          )
+                        }
+                        className="w-full py-1 px-2 rounded-lg text-[10px] font-bold bg-[#0ea5e9]/25 hover:bg-[#0ea5e9]/40 border border-[#38bdf8]/60 text-[#e0f2fe] flex items-center justify-center gap-1 cursor-pointer"
+                      >
+                        <HeartPulse className="w-3 h-3 shrink-0" />
+                        <span>{isTouchDevice ? 'Tenangkan' : 'Tenangkan [Q]'}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+
           {/* Educational Zone Micro-Lesson Toast (non-stacking on mobile portrait) */}
           {!briefingOpen &&
             hud.zoneLesson &&
@@ -2182,7 +2390,10 @@ export default function HUD({
           )}
 
           {/* 3D Projected Waypoint Marker */}
-          {!briefingOpen && hud.waypointScreen && hud.waypointScreen.visible && (
+          {!briefingOpen &&
+            hud.waypointScreen &&
+            hud.waypointScreen.visible &&
+            (!isTouchDevice || !(hud.houseBagPrep?.active && houseBagOpen)) && (
             <div
               data-testid="waypoint-indicator"
               className="fixed -translate-x-1/2 -translate-y-1/2 z-10 pointer-events-none"
@@ -2196,8 +2407,10 @@ export default function HUD({
                           : 174
                         : objectiveOpen
                           ? 214
-                          : 108) + (!hud.workSession.active && hud.compassMarkers.length > 0 ? 54 : 0)
-                    }px, ${hud.waypointScreen.y * 100}%, calc(100vh - 230px))`
+                          : 108) +
+                      (!isCompactLandscape && !hud.workSession.active && hud.compassMarkers.length > 0 ? 54 : 0) +
+                      (hud.houseBagPrep?.active ? 48 : 0)
+                    }px, ${hud.waypointScreen.y * 100}%, calc(100vh - ${isCompactLandscape ? 120 : 230}px))`
                   : `clamp(118px, ${hud.waypointScreen.y * 100}%, calc(100vh - 190px))`,
               }}
             >
@@ -2242,13 +2455,33 @@ export default function HUD({
 
           {/* Medkit Heal Notification */}
           {!briefingOpen && medkitVisible && (
-            <div className="fixed top-28 sm:top-[92px] left-1/2 -translate-x-1/2 z-20 bg-[#16263c]/95 border border-[#10b981] rounded px-3.5 py-1.5 flex items-center gap-2 text-xs font-bold text-[#6ee7b7] pointer-events-none whitespace-nowrap">
-              <HeartPulse className="w-4 h-4 shrink-0" />
-              <span>
-                {challengeMode === 'house' || challengeMode === 'tsunami'
-                  ? '+25 HP · Kotak P3K Diambil'
-                  : '+30 HP · Kotak P3K Diambil'}
-              </span>
+            <div
+              key={`med-toast-${hud.medkitHealedAt}`}
+              data-testid="medkit-heal-toast"
+              className={`fixed top-28 sm:top-[92px] left-1/2 -translate-x-1/2 z-20 bg-[#16263c]/95 border rounded-lg px-3.5 pt-1.5 pb-2 flex flex-col gap-1 pointer-events-none whitespace-nowrap k3-hud-surface overflow-hidden ${
+                medkitExiting ? 'k3-medkit-toast-exit' : 'k3-hud-enter-top'
+              }`}
+              style={{
+                borderColor: colorblindMode ? '#56b4e9' : '#10b981',
+                color: colorblindMode ? '#bae6fd' : '#6ee7b7',
+              }}
+            >
+              <div className="flex items-center gap-2 text-xs font-bold">
+                <HeartPulse className="w-4 h-4 shrink-0 animate-pulse" />
+                <span>
+                  {challengeMode === 'house' || challengeMode === 'tsunami'
+                    ? '+25 HP · Luka Dibalut Rapi'
+                    : '+30 HP · Luka Dibalut & Rekan Lebih Tenang'}
+                </span>
+              </div>
+              <div className="w-full h-1 rounded-full bg-white/10 overflow-hidden">
+                <div
+                  className="h-full w-full k3-medkit-drain"
+                  style={{
+                    backgroundColor: colorblindMode ? '#56b4e9' : '#34d399',
+                  }}
+                />
+              </div>
             </div>
           )}
 
@@ -2260,7 +2493,12 @@ export default function HUD({
               onPointerUp={handleLookEnd}
               onPointerCancel={handleLookEnd}
               onLostPointerCapture={handleLookEnd}
-              className="fixed right-0 top-[96px] bottom-[84px] left-[34%] md:left-[24%] pointer-events-auto touch-none select-none"
+              className="fixed right-0 top-[96px] left-[34%] md:left-[24%] pointer-events-auto touch-none select-none"
+              style={{
+                bottom: `calc(env(safe-area-inset-bottom, 0px) + ${
+                  isCompactLandscape ? 92 : touchMetrics.deckBottomOffsetPx + 124
+                }px)`,
+              }}
               aria-label="Area geser kamera"
             />
           )}
@@ -2278,24 +2516,30 @@ export default function HUD({
                 {/* Mobile Portrait & Landscape: Single-Row Tactile 3D Top Bar */}
                 <div
                   data-testid="mobile-top-bar"
+                  data-colorblind-mode={colorblindMode ? 'true' : 'false'}
+                  data-emergency-level={
+                    emergencyStatus.isHealthCritical || emergencyStatus.seismicLevel === 'danger'
+                      ? 'danger'
+                      : emergencyStatus.isFocusCritical || emergencyStatus.seismicLevel === 'warning'
+                        ? 'warning'
+                        : 'normal'
+                  }
                   className={`${
                     isCompactLandscape ? 'h-9' : 'h-11'
-                  } k3-panel rounded-lg px-2.5 flex items-center justify-between gap-2 pointer-events-auto`}
-                  style={{
-                    borderColor:
-                      !isStudentMode && hud.health <= 25
-                        ? 'rgba(248, 113, 113, 0.78)'
-                        : hud.magnitude >= 5.5
-                          ? 'rgba(217, 45, 32, 0.9)'
-                          : !isStudentMode && !isTsunamiMode && hud.focus < 40
-                            ? 'rgba(251, 146, 60, 0.74)'
-                            : hud.magnitude >= 2.5
-                              ? 'rgba(245, 166, 35, 0.8)'
-                              : undefined,
-                  }}
+                  } k3-panel k3-seismo-panel rounded-lg px-2.5 flex items-center justify-between gap-2 pointer-events-auto ${
+                    emergencyStatus.isHealthCritical || emergencyStatus.seismicLevel === 'danger'
+                      ? colorblindMode
+                        ? 'k3-cb-seismo-danger'
+                        : 'k3-seismo-danger'
+                      : emergencyStatus.isFocusCritical || emergencyStatus.seismicLevel === 'warning'
+                        ? colorblindMode
+                          ? 'k3-cb-seismo-warning'
+                          : 'k3-seismo-warning'
+                        : ''
+                  }`}
                 >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className={`font-mono-num text-xs font-extrabold leading-none shrink-0 ${magColor}`}>
+                  <div className="relative z-10 flex items-center gap-2 min-w-0">
+                    <span className={`font-mono-num text-xs font-extrabold leading-none shrink-0 transition-colors duration-200 ${magColor}`}>
                       M {hud.magnitude.toFixed(1)}
                     </span>
                     <div className="k3-recess rounded px-1 py-0.5 shrink-0">
@@ -2308,12 +2552,20 @@ export default function HUD({
                       />
                     </div>
                     <span
-                      className={`text-[10px] font-semibold truncate ${
-                        hud.phase === 'p_wave'
-                          ? 'text-[#f59e0b]'
-                          : hud.evacuationOpen
-                            ? 'text-[#7ef0b3]'
-                            : 'text-[#E2E8F0]'
+                      className={`text-[10px] font-semibold truncate transition-colors duration-200 ${
+                        emergencyStatus.isCountdownUrgent
+                          ? colorblindMode
+                            ? 'text-[#fdba74]'
+                            : 'text-[#ff8e86]'
+                          : hud.phase === 'p_wave'
+                            ? colorblindMode
+                              ? 'text-[#f0e442]'
+                              : 'text-[#f59e0b]'
+                            : hud.evacuationOpen
+                              ? colorblindMode
+                                ? 'text-[#7dd3fc]'
+                                : 'text-[#7ef0b3]'
+                              : 'text-[#E2E8F0]'
                       }`}
                     >
                       {hud.timeRemaining !== null
@@ -2351,28 +2603,30 @@ export default function HUD({
                               ? 'Ubah ke kamera First-Person'
                               : 'Ubah ke kamera Third-Person'
                       }
-                      className={`k3-btn k3-btn-slate h-6 px-1.5 flex items-center gap-0.5 rounded-md text-[10px] font-bold font-mono-num whitespace-nowrap ${
+                      title={
+                        isTsunamiMode
+                          ? hud.tsunamiTelemetry?.lookingAtSea
+                            ? 'Hadap Bukit'
+                            : 'Lihat Laut'
+                          : hud.workSession.active || cameraMode === 'first'
+                            ? 'Kamera 1P'
+                            : 'Kamera 3P'
+                      }
+                      className={`k3-btn k3-btn-slate w-6 h-6 flex items-center justify-center rounded-md ${
                         hud.workSession.active ? 'opacity-80 cursor-default' : 'cursor-pointer'
                       }`}
                     >
                       {isTsunamiMode ? (
-                        <Waves className={`w-3 h-3 ${hud.tsunamiTelemetry?.lookingAtSea ? 'text-[#38bdf8]' : 'text-[#6ee7b7]'}`} />
+                        hud.tsunamiTelemetry?.lookingAtSea ? (
+                          <Mountain className="w-3.5 h-3.5 text-[#6ee7b7]" />
+                        ) : (
+                          <Waves className="w-3.5 h-3.5 text-[#38bdf8]" />
+                        )
                       ) : hud.workSession.active || cameraMode === 'first' ? (
-                        <Eye className="w-3 h-3 text-[#6ee7b7]" />
+                        <Eye className="w-3.5 h-3.5 text-[#6ee7b7]" />
                       ) : (
-                        <User className="w-3 h-3 text-[#f59e0b]" />
+                        <User className="w-3.5 h-3.5 text-[#f59e0b]" />
                       )}
-                      <span>
-                        {isTsunamiMode
-                          ? hud.tsunamiTelemetry?.lookingAtSea
-                            ? 'Bukit'
-                            : 'Laut'
-                          : hud.workSession.active
-                            ? '1P'
-                            : cameraMode === 'third'
-                              ? '3P'
-                              : '1P'}
-                      </span>
                     </button>
                     {isTsunamiMode && (
                       <button
@@ -2388,14 +2642,14 @@ export default function HUD({
                             ? 'Ubah ke kamera First-Person'
                             : 'Ubah ke kamera Third-Person'
                         }
-                        className="k3-btn k3-btn-slate h-6 px-1.5 flex items-center gap-0.5 rounded-md text-[10px] font-bold font-mono-num whitespace-nowrap cursor-pointer"
+                        title={cameraMode === 'first' ? 'Kamera 1P' : 'Kamera 3P'}
+                        className="k3-btn k3-btn-slate w-6 h-6 flex items-center justify-center rounded-md cursor-pointer"
                       >
                         {cameraMode === 'first' ? (
-                          <Eye className="w-3 h-3 text-[#6ee7b7]" />
+                          <Eye className="w-3.5 h-3.5 text-[#6ee7b7]" />
                         ) : (
-                          <User className="w-3 h-3 text-[#f59e0b]" />
+                          <User className="w-3.5 h-3.5 text-[#f59e0b]" />
                         )}
-                        <span>{cameraMode === 'first' ? '1P' : '3P'}</span>
                       </button>
                     )}
                     <button
@@ -2407,6 +2661,7 @@ export default function HUD({
                         handleZoomStep(0.2);
                       }}
                       aria-label="Perkecil tampilan kamera"
+                      title="Zoom Out"
                       className="k3-btn k3-btn-slate w-6 h-6 flex items-center justify-center rounded-md cursor-pointer"
                     >
                       <ZoomOut className="w-3 h-3" />
@@ -2420,6 +2675,7 @@ export default function HUD({
                         handleZoomStep(-0.2);
                       }}
                       aria-label="Perbesar tampilan kamera"
+                      title="Zoom In"
                       className="k3-btn k3-btn-slate w-6 h-6 flex items-center justify-center rounded-md cursor-pointer"
                     >
                       <ZoomIn className="w-3 h-3" />
@@ -2432,6 +2688,7 @@ export default function HUD({
                         onToggleMute();
                       }}
                       aria-label={muted ? 'Nyalakan suara' : 'Bisukan suara'}
+                      title={muted ? 'Nyalakan suara' : 'Bisukan suara'}
                       className="k3-btn k3-btn-slate w-6 h-6 flex items-center justify-center rounded-md cursor-pointer"
                     >
                       {muted ? <VolumeX className="w-3 h-3" /> : <Volume2 className="w-3 h-3" />}
@@ -2444,6 +2701,7 @@ export default function HUD({
                         onTogglePause();
                       }}
                       aria-label="Jeda permainan"
+                      title="Jeda"
                       className="k3-btn k3-btn-slate w-6 h-6 flex items-center justify-center rounded-md cursor-pointer"
                     >
                       <Pause className="w-3 h-3" />
@@ -2467,7 +2725,7 @@ export default function HUD({
                 {!briefingOpen && (
                   <div
                     data-testid="objective-list"
-                    className="w-full k3-panel rounded-lg pointer-events-auto"
+                    className="w-full k3-panel k3-hud-surface rounded-lg pointer-events-auto"
                   >
                     <button
                       type="button"
@@ -2492,18 +2750,18 @@ export default function HUD({
                             } ${hud.npcsSaved}/${hud.npcsTotal}`
                           : `${activeLocationLabel} · ${cleanTouchControlText(activeObjectiveStep?.label ?? 'Evakuasi')} · ${hud.npcsSaved}/${hud.npcsTotal}`}
                       </span>
-                      {objectiveOpen ? (
-                        <ChevronUp className="w-3.5 h-3.5 text-[#E2E8F0] shrink-0" />
-                      ) : (
-                        <ChevronDown className="w-3.5 h-3.5 text-[#E2E8F0] shrink-0" />
-                      )}
+                      <ChevronDown
+                        className={`w-3.5 h-3.5 text-[#E2E8F0] shrink-0 transition-transform duration-200 ${
+                          objectiveOpen ? 'rotate-180' : ''
+                        }`}
+                      />
                     </button>
                     {objectiveOpen && (
-                      <div className="px-2.5 pb-2 pt-1 border-t border-slate-400/20 flex flex-col gap-1">
+                      <div className="px-2.5 pb-2 pt-1 border-t border-slate-400/20 flex flex-col gap-1 k3-drawer-body">
                         {hud.objectiveSteps.map((step) => (
                           <div
                             key={step.id}
-                            className={`flex items-start gap-1.5 text-[11px] leading-tight ${
+                            className={`flex items-start gap-1.5 text-[11px] leading-tight transition-colors duration-200 ${
                               step.status === 'done'
                                 ? 'text-[#86efac]/95 line-through decoration-[#22c55e]/75'
                                 : step.status === 'active'
@@ -2515,7 +2773,7 @@ export default function HUD({
                               <Check className="w-3 h-3 text-[#00c462] shrink-0 mt-0.5" />
                             ) : (
                               <span
-                                className={`w-2 h-2 rounded-sm shrink-0 mt-1 ${
+                                className={`w-2 h-2 rounded-sm shrink-0 mt-1 transition-colors duration-200 ${
                                   step.status === 'active' ? 'bg-[#F5A623]' : 'bg-[#E2E8F0]/40'
                                 }`}
                               />
@@ -2537,10 +2795,10 @@ export default function HUD({
                   hud.hazardsSpotTotal > 0 && (
                   <div
                     data-testid="prequake-spot-badge"
-                    className="k3-panel rounded-md px-2 py-0.5 flex items-center justify-between gap-2 text-[10px] font-semibold text-[#fef08a] pointer-events-none"
+                    className="k3-panel k3-hud-enter-top rounded-md px-2 py-0.5 flex items-center justify-between gap-2 text-[10px] font-semibold text-[#fef08a] pointer-events-none"
                   >
                     <span className="truncate">
-                      Inspeksi Ruangan (Tahan Aksi)
+                      Cek Kondisi Ruang (Tahan Aksi)
                       {hud.phase === 'calm'
                         ? ` · ${Math.max(0, Math.ceil(CALM_PHASE_DURATION - hud.elapsed))}d`
                         : ''}
@@ -2553,27 +2811,99 @@ export default function HUD({
 
                 {/* Mobile Single-Slot Alert (prevents stacked banners from covering the player in portrait mode) */}
                 {hud.elevatorWarningActive ? (
-                  <div className="bg-[#D92D20]/95 border border-white/40 rounded px-2.5 py-1 text-center w-full pointer-events-none">
-                    <div className="flex items-center justify-center gap-1 text-[10.5px] font-bold text-[#FFFFFF]">
+                  <div
+                    className={`border border-white/40 rounded px-2.5 py-1 text-center w-full pointer-events-none k3-hud-enter-top k3-alert-beacon ${
+                      colorblindMode ? 'k3-cb-alert-danger' : 'k3-alert-beacon-danger'
+                    }`}
+                    style={{ backgroundColor: alertPalette.dangerBannerBg }}
+                  >
+                    <div className="relative z-10 flex items-center justify-center gap-1 text-[10.5px] font-bold text-[#FFFFFF]">
                       <AlertTriangle className="w-3 h-3 shrink-0" />
                       Jangan gunakan lift! Lewat tangga darurat!
                     </div>
                   </div>
+                ) : aftershockWarn ? (
+                  <div
+                    data-testid="aftershock-warning-banner"
+                    role="alert"
+                    aria-live="assertive"
+                    className="k3-panel rounded-lg px-2.5 py-1.5 w-full pointer-events-none k3-hud-enter-top border"
+                    style={{
+                      borderColor: aftershockCoverReady
+                        ? alertPalette.safeBorder
+                        : alertPalette.warnBorder,
+                    }}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-[10.5px] font-bold">
+                      <span
+                        className="inline-flex items-center gap-1 truncate"
+                        style={{
+                          color: aftershockCoverReady
+                            ? alertPalette.safeBorder
+                            : alertPalette.seismoWarnCore,
+                        }}
+                      >
+                        <ShieldAlert className="w-3.5 h-3.5 shrink-0 animate-pulse" />
+                        <span>Susulan ~M {aftershockWarn.expectedMagnitude.toFixed(1)}</span>
+                      </span>
+                      <span className="font-mono-num text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-[#0a1628]/85 text-white shrink-0">
+                        {aftershockWarn.secondsLeft.toFixed(1)} dtk
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 mt-0.5 text-[10px] font-semibold">
+                      <span
+                        className={
+                          aftershockCoverReady
+                            ? colorblindMode
+                              ? 'text-[#bae6fd]'
+                              : 'text-[#a7f3d0]'
+                            : 'text-[#fef3c7]'
+                        }
+                      >
+                        {aftershockActionHint}
+                      </span>
+                      {aftershockCoverReady && (
+                        <Check
+                          className={`w-3.5 h-3.5 shrink-0 ${
+                            colorblindMode ? 'text-[#56b4e9]' : 'text-[#34d399]'
+                          }`}
+                        />
+                      )}
+                    </div>
+                    <div className="k3-recess w-full h-1 rounded-full overflow-hidden mt-1">
+                      <div
+                        className="h-full w-full origin-left k3-gauge-fill-fast"
+                        style={{
+                          backgroundColor: aftershockCoverReady
+                            ? alertPalette.safeBorder
+                            : alertPalette.seismoWarnStroke,
+                          transform: `scaleX(${Math.max(0, Math.min(1, 1 - aftershockWarn.progress))})`,
+                        }}
+                      />
+                    </div>
+                  </div>
                 ) : subtitle.active ? (
                   <div
-                    className="k3-panel rounded-lg px-2 py-1 w-full pointer-events-none"
+                    key={`${subtitle.tone}-${subtitle.channel}`}
+                    className={`k3-panel k3-alert-beacon k3-hud-enter-top rounded-lg px-2 py-1 w-full pointer-events-none ${
+                      subtitle.tone === 'danger'
+                        ? colorblindMode
+                          ? 'k3-cb-alert-danger'
+                          : 'k3-alert-beacon-danger'
+                        : ''
+                    }`}
                     style={{
                       borderColor:
                         subtitle.tone === 'danger'
-                          ? '#D92D20'
+                          ? alertPalette.dangerBorder
                           : subtitle.tone === 'safe'
-                            ? '#10b981'
-                            : '#f59e0b',
+                            ? alertPalette.safeBorder
+                            : alertPalette.warnBorder,
                     }}
                     role="status"
                     aria-live="polite"
                   >
-                    <div className="text-[10px] leading-tight line-clamp-2">
+                    <div className="relative z-10 text-[10px] leading-tight line-clamp-2">
                       <span
                         className="inline-flex items-center gap-0.5 font-bold tracking-wide px-1 py-px rounded mr-1"
                         style={{
@@ -2591,13 +2921,213 @@ export default function HUD({
                                 : '#fbbf24',
                         }}
                       >
-                        {subtitle.channel !== 'home' && <Radio className="w-2.5 h-2.5 shrink-0" />}
+                        {subtitle.channel !== 'home' && <Radio className="w-2.5 h-2.5 shrink-0 k3-radio-pulse" />}
                         {subtitle.tone === 'danger' ? 'BAHAYA' : subtitle.tone === 'safe' ? 'AMAN' : 'SIAGA'}
                       </span>
                       <span className="text-[#FFFFFF]">{cleanTouchControlText(subtitle.text)}</span>
                     </div>
                   </div>
                 ) : null}
+
+                {/* Mobile Mode Rumah: Collapsible Tas Siaga Tray stacked cleanly inside top column (zero overlap) */}
+                {hud.houseBagPrep?.active && (
+                  <div
+                    data-testid="house-bag-prep-panel"
+                    className={`w-full pointer-events-auto k3-panel-amber !bg-[#142235]/96 rounded-xl shadow-xl ui-panel-swap ${
+                      houseBagOpen
+                        ? isCompactLandscape
+                          ? 'p-2 max-h-[calc(100dvh-190px)] overflow-y-auto'
+                          : 'p-2 max-h-[calc(100dvh-320px)] overflow-y-auto'
+                        : 'px-2.5 py-1.5'
+                    }`}
+                  >
+                    {!houseBagOpen ? (
+                      <div className="flex items-center justify-between gap-1.5">
+                        <button
+                          type="button"
+                          data-testid="house-bag-toggle"
+                          onClick={() => setHouseBagOpen(true)}
+                          className="flex items-center gap-1.5 min-w-0 text-left cursor-pointer"
+                        >
+                          <Package className="w-3.5 h-3.5 text-[#f59e0b] shrink-0" />
+                          <span className="text-[10.5px] font-bold text-[#f59e0b] whitespace-nowrap">
+                            Tas {hud.houseBagPrep.packedIds.length}/{hud.houseBagPrep.maxSlots}
+                          </span>
+                          <span className="text-[10px] font-mono-num text-[#6ee7b7] whitespace-nowrap">
+                            Utama {hud.houseBagPrep.essentialCount}/6
+                          </span>
+                          <span className="text-[9.5px] font-mono-num text-[#cbd5e1] hidden xs:inline whitespace-nowrap">
+                            · {hud.houseBagPrep.totalWeightKg} kg
+                          </span>
+                          <ChevronDown className="w-3.5 h-3.5 text-[#f59e0b] shrink-0" />
+                        </button>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {hud.contextualPrompt?.eligible && (
+                            <button
+                              type="button"
+                              onClick={() => onHouseInteractPrep?.()}
+                              aria-label={
+                                hud.houseBagPrep.carriedItemId && hud.houseBagPrep.nearBagDrop
+                                  ? 'Masukkan ke tas siaga'
+                                  : 'Ambil barang'
+                              }
+                              title={
+                                hud.houseBagPrep.carriedItemId && hud.houseBagPrep.nearBagDrop
+                                  ? 'Masukkan Tas'
+                                  : 'Ambil Barang'
+                              }
+                              className="k3-btn k3-btn-blue w-7 h-7 flex items-center justify-center rounded-md cursor-pointer"
+                            >
+                              <Package className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            data-testid="house-finish-prep"
+                            onClick={() => onHouseFinishPrep?.()}
+                            aria-label={
+                              hud.houseBagPrep.packedIds.length >= hud.houseBagPrep.maxSlots
+                                ? 'Siap dan mulai gempa'
+                                : 'Selesai persiapan awal'
+                            }
+                            title={
+                              hud.houseBagPrep.packedIds.length >= hud.houseBagPrep.maxSlots
+                                ? 'Mulai Gempa'
+                                : 'Selesai Awal'
+                            }
+                            className={`k3-btn w-7 h-7 flex items-center justify-center rounded-md cursor-pointer ${
+                              hud.houseBagPrep.packedIds.length >= hud.houseBagPrep.maxSlots
+                                ? 'k3-btn-green'
+                                : 'k3-btn-amber'
+                            }`}
+                          >
+                            {hud.houseBagPrep.packedIds.length >= hud.houseBagPrep.maxSlots ? (
+                              <Play className="w-3.5 h-3.5 fill-current" />
+                            ) : (
+                              <Check className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="flex items-center justify-between gap-2 mb-1.5">
+                          <span className="text-[10px] font-bold text-[#f59e0b] uppercase tracking-wider flex items-center gap-1">
+                            <Package className="w-3.5 h-3.5 shrink-0" />
+                            Tas Siaga {hud.houseBagPrep.packedIds.length}/{hud.houseBagPrep.maxSlots}
+                          </span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="text-[9.5px] font-mono-num font-bold text-[#6ee7b7]">
+                              Utama {hud.houseBagPrep.essentialCount}/6
+                            </span>
+                            <span className="text-[10px] font-mono-num text-[#E2E8F0]">
+                              {hud.houseBagPrep.totalWeightKg} kg
+                            </span>
+                            <button
+                              type="button"
+                              data-testid="house-bag-collapse"
+                              aria-label="Tutup panel tas siaga"
+                              title="Tutup panel"
+                              onClick={() => setHouseBagOpen(false)}
+                              className="k3-btn k3-btn-slate p-0.5 rounded cursor-pointer"
+                            >
+                              <ChevronUp className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+
+                        {hud.houseBagPrep.carriedItemId && (() => {
+                          const carried = getEmergencyBagItem(hud.houseBagPrep.carriedItemId!);
+                          if (!carried) return null;
+                          return (
+                            <div className="mb-1.5 px-2 py-1.5 rounded-lg bg-slate-600/25 border border-[#38bdf8]/60 flex items-center justify-between gap-1.5">
+                              <div className="min-w-0">
+                                <div className="text-[9px] font-bold uppercase text-[#cbd5e1] leading-tight">
+                                  Sedang Dibawa
+                                </div>
+                                <div className="text-[10.5px] font-semibold text-white truncate">
+                                  {carried.label}
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                data-testid="house-drop-carried"
+                                onClick={() => onHouseDropItem?.()}
+                                aria-label="Lepas barang"
+                                title="Lepas barang"
+                                className="k3-btn k3-btn-slate w-7 h-7 flex items-center justify-center rounded shrink-0 cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          );
+                        })()}
+
+                        <div className="grid grid-cols-3 gap-1 mb-1.5">
+                          {Array.from({ length: hud.houseBagPrep.maxSlots }).map((_, idx) => {
+                            const id = hud.houseBagPrep!.packedIds[idx];
+                            const def = id ? getEmergencyBagItem(id) : undefined;
+                            return def ? (
+                              <button
+                                key={`${id}-${idx}`}
+                                type="button"
+                                title={`Keluarkan ${def.label}`}
+                                onClick={() => onHouseRemoveBagItem?.(def.id)}
+                                className="k3-btn k3-btn-blue px-1.5 py-1 rounded text-[9.5px] font-semibold flex items-center justify-between gap-1 min-w-0 cursor-pointer"
+                              >
+                                <span className="truncate">{def.label.split(' ')[0]}</span>
+                                <X className="w-2.5 h-2.5 shrink-0 opacity-80" />
+                              </button>
+                            ) : (
+                              <div
+                                key={`slot-${idx}`}
+                                className="k3-recess px-1.5 py-1 rounded text-[9.5px] text-[#94a3b8] text-center border border-dashed border-white/15"
+                              >
+                                Slot {idx + 1}
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        <div className="flex gap-1.5">
+                          {hud.contextualPrompt?.eligible && (
+                            <button
+                              type="button"
+                              onClick={() => onHouseInteractPrep?.()}
+                              aria-label={
+                                hud.houseBagPrep.carriedItemId && hud.houseBagPrep.nearBagDrop
+                                  ? 'Masukkan ke tas siaga'
+                                  : 'Ambil barang'
+                              }
+                              title={
+                                hud.houseBagPrep.carriedItemId && hud.houseBagPrep.nearBagDrop
+                                  ? 'Masukkan Tas'
+                                  : 'Ambil Barang'
+                              }
+                              className="k3-btn k3-btn-blue w-9 h-8 flex items-center justify-center rounded-lg shrink-0 cursor-pointer"
+                            >
+                              <Package className="w-4 h-4" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            data-testid="house-finish-prep"
+                            onClick={() => onHouseFinishPrep?.()}
+                            className={`k3-btn flex-1 py-1.5 px-2 rounded-lg text-[10.5px] font-bold cursor-pointer ${
+                              hud.houseBagPrep.packedIds.length >= hud.houseBagPrep.maxSlots
+                                ? 'k3-btn-green'
+                                : 'k3-btn-amber'
+                            }`}
+                          >
+                            {hud.houseBagPrep.packedIds.length >= hud.houseBagPrep.maxSlots
+                              ? 'Siap · Mulai Gempa'
+                              : 'Selesai Awal'}
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
               </>
             ) : (
               /* Desktop Header Layout */
@@ -2605,24 +3135,49 @@ export default function HUD({
                 <div className="flex flex-col gap-1.5 shrink-0">
                   {/* Top-left Tactile 3D Seismograph Panel */}
                   <div
-                    className="k3-panel rounded-xl px-3.5 py-2.5 min-w-[208px] transition-shadow duration-150"
-                    style={{
-                      borderColor:
-                        hud.magnitude >= 5.5
-                          ? 'rgba(217, 45, 32, 0.9)'
-                          : hud.magnitude >= 2.5
-                            ? 'rgba(245, 166, 35, 0.8)'
-                            : undefined,
-                    }}
+                    data-testid="seismograph-panel"
+                    data-colorblind-mode={colorblindMode ? 'true' : 'false'}
+                    data-emergency-level={emergencyStatus.seismicLevel}
+                    className={`k3-panel k3-seismo-panel rounded-xl px-3.5 py-2.5 min-w-[208px] ${
+                      emergencyStatus.seismicLevel === 'danger'
+                        ? colorblindMode
+                          ? 'k3-cb-seismo-danger'
+                          : 'k3-seismo-danger'
+                        : emergencyStatus.seismicLevel === 'warning'
+                          ? colorblindMode
+                            ? 'k3-cb-seismo-warning'
+                            : 'k3-seismo-warning'
+                          : ''
+                    }`}
                   >
-                      <div className="flex items-baseline justify-between gap-4 mb-1.5">
-                        <div className={`font-mono-num text-2xl font-extrabold leading-none ${magColor}`}>
-                          M {hud.magnitude.toFixed(1)}
+                      <div className="relative z-10 flex items-baseline justify-between gap-3 mb-1.5">
+                        <div className="flex items-center gap-1.5">
+                          <div className={`font-mono-num text-2xl font-extrabold leading-none transition-colors duration-200 ${magColor}`}>
+                            M {hud.magnitude.toFixed(1)}
+                          </div>
+                          {emergencyStatus.seismoBadgeLabel && (
+                            <span
+                              key={emergencyStatus.seismoBadgeLabel}
+                              className={`k3-badge-enter text-[9px] font-extrabold tracking-wider px-1.5 py-0.5 rounded border ${
+                                emergencyStatus.seismicLevel === 'danger'
+                                  ? colorblindMode
+                                    ? 'bg-[#d55e00]/32 border-[#fdba74]/75 text-[#ffedd5]'
+                                    : 'bg-[#dc2626]/28 border-[#f87171]/60 text-[#fecaca]'
+                                  : colorblindMode
+                                    ? 'bg-[#ca8a04]/30 border-[#f0e442]/75 text-[#fefce8]'
+                                    : 'bg-[#d97706]/26 border-[#fbbf24]/55 text-[#fde68a]'
+                              }`}
+                            >
+                              {emergencyStatus.seismoBadgeLabel}
+                            </span>
+                          )}
                         </div>
                         <div
-                          className={`text-xs font-mono-num font-bold ${
-                            hud.timeRemaining !== null && hud.timeRemaining <= 60
-                              ? 'text-[#ff8e86]'
+                          className={`text-xs font-mono-num font-bold transition-colors duration-200 ${
+                            emergencyStatus.isCountdownUrgent
+                              ? colorblindMode
+                                ? 'text-[#fdba74]'
+                                : 'text-[#ff8e86]'
                               : 'text-[#E2E8F0]'
                           }`}
                         >
@@ -2631,7 +3186,7 @@ export default function HUD({
                             : formatTimeMMSS(hud.elapsed)}
                         </div>
                       </div>
-                    <div className="k3-recess rounded-md px-1.5 py-1 mb-1.5">
+                    <div className="relative z-10 k3-recess rounded-md px-1.5 py-1 mb-1.5">
                       <canvas
                         ref={seismoCanvasRef}
                         width={176}
@@ -2640,17 +3195,21 @@ export default function HUD({
                         aria-label="Grafik seismograf"
                       />
                     </div>
-                    <div className="text-[11px] font-semibold text-[#FFFFFF] flex items-center justify-between gap-2">
+                    <div className="relative z-10 text-[11px] font-semibold text-[#FFFFFF] flex items-center justify-between gap-2">
                       <span
-                        className={
+                        className={`transition-colors duration-200 ${
                           hud.phase === 'p_wave'
-                            ? 'text-[#f59e0b]'
+                            ? colorblindMode
+                              ? 'text-[#f0e442]'
+                              : 'text-[#f59e0b]'
                             : hud.phase === 's_wave'
                               ? 'text-[#FFFFFF]'
                               : hud.evacuationOpen
-                                ? 'text-[#7ef0b3]'
+                                ? colorblindMode
+                                  ? 'text-[#7dd3fc]'
+                                  : 'text-[#7ef0b3]'
                                 : 'text-[#E2E8F0]'
-                        }
+                        }`}
                       >
                         {hud.phaseLabel}
                       </span>
@@ -2666,7 +3225,7 @@ export default function HUD({
                   {!briefingOpen && (
                     <div
                       data-testid="objective-list"
-                      className="k3-panel rounded-lg max-w-[268px] pointer-events-auto"
+                      className="k3-panel k3-hud-surface rounded-lg max-w-[268px] pointer-events-auto"
                     >
                       <button
                         type="button"
@@ -2676,10 +3235,10 @@ export default function HUD({
                           e.currentTarget.blur();
                           setObjectiveOpen((v) => !v);
                         }}
-                        className="w-full px-2.5 py-1.5 flex items-center justify-between gap-2 text-left text-[11px] font-semibold text-[#FFFFFF] hover:bg-[#004c92]/60 cursor-pointer"
+                        className="w-full px-2.5 py-1.5 flex items-center justify-between gap-2 text-left text-[11px] font-semibold text-[#FFFFFF] hover:bg-[#004c92]/60 transition-colors duration-150 cursor-pointer"
                       >
                         <span className="truncate">
-                          {activeLocationLabel} · Objektif ·{' '}
+                          {activeLocationLabel} · Tugas ·{' '}
                           {challengeMode === 'house'
                             ? 'Keluarga'
                             : challengeMode === 'tsunami'
@@ -2689,18 +3248,18 @@ export default function HUD({
                                 : 'Rekan'}{' '}
                           {hud.npcsSaved}/{hud.npcsTotal}
                         </span>
-                        {objectiveOpen ? (
-                          <ChevronUp className="w-3.5 h-3.5 text-[#E2E8F0] shrink-0" />
-                        ) : (
-                          <ChevronDown className="w-3.5 h-3.5 text-[#E2E8F0] shrink-0" />
-                        )}
+                        <ChevronDown
+                          className={`w-3.5 h-3.5 text-[#E2E8F0] shrink-0 transition-transform duration-200 ${
+                            objectiveOpen ? 'rotate-180' : ''
+                          }`}
+                        />
                       </button>
                       {objectiveOpen && (
-                        <div className="px-2.5 pb-2 pt-0.5 border-t border-slate-400/20 flex flex-col gap-1">
+                        <div className="px-2.5 pb-2 pt-0.5 border-t border-slate-400/20 flex flex-col gap-1 k3-drawer-body">
                           {hud.objectiveSteps.map((step) => (
                             <div
                               key={step.id}
-                              className={`flex items-start gap-1.5 text-[11px] leading-tight ${
+                              className={`flex items-start gap-1.5 text-[11px] leading-tight transition-colors duration-200 ${
                                 step.status === 'done'
                                   ? 'text-[#6ee7b7]/80 line-through'
                                   : step.status === 'active'
@@ -2712,7 +3271,7 @@ export default function HUD({
                                 <Check className="w-3 h-3 text-[#00c462] shrink-0 mt-0.5" />
                               ) : (
                                 <span
-                                  className={`w-2 h-2 rounded-sm shrink-0 mt-1 ${
+                                  className={`w-2 h-2 rounded-sm shrink-0 mt-1 transition-colors duration-200 ${
                                     step.status === 'active'
                                       ? 'bg-[#F5A623]'
                                       : 'bg-[#E2E8F0]/40'
@@ -2736,12 +3295,12 @@ export default function HUD({
                     hud.hazardsSpotTotal > 0 && (
                     <div
                       data-testid="prequake-spot-badge"
-                      className="k3-panel rounded-lg px-2.5 py-1.5 max-w-[268px] flex items-center justify-between gap-2 text-[11px] font-semibold text-[#fef08a] pointer-events-none"
+                      className="k3-panel k3-hud-enter-top rounded-lg px-2.5 py-1.5 max-w-[268px] flex items-center justify-between gap-2 text-[11px] font-semibold text-[#fef08a] pointer-events-none"
                     >
                       <span className="flex items-center gap-1.5 truncate">
                         <Wrench className="w-3.5 h-3.5 text-[#f59e0b] shrink-0" />
                         <span>
-                          {isTouchDevice ? 'Inspeksi Ruangan (Tahan Aksi)' : 'Inspeksi Ruangan [F]'}
+                          {isTouchDevice ? 'Cek Kondisi Ruang (Tahan Aksi)' : 'Cek Kondisi Ruang [F]'}
                           {hud.phase === 'calm'
                             ? ` · ${Math.max(0, Math.ceil(CALM_PHASE_DURATION - hud.elapsed))}d`
                             : ''}
@@ -2766,6 +3325,7 @@ export default function HUD({
                       setMinimapOpen((v) => !v);
                     }}
                     aria-label={minimapOpen ? 'Sembunyikan peta lantai' : 'Tampilkan peta lantai'}
+                    title={minimapOpen ? 'Sembunyikan denah' : 'Tampilkan denah'}
                     className={`k3-btn h-9 w-9 flex items-center justify-center rounded-lg cursor-pointer ${
                       minimapOpen ? 'k3-btn-green' : 'k3-btn-blue'
                     }`}
@@ -2786,6 +3346,7 @@ export default function HUD({
                           ? 'Matikan mode kontras tinggi ramah buta warna'
                           : 'Aktifkan mode kontras tinggi ramah buta warna'
                       }
+                      title={colorblindMode ? 'Matikan kontras tinggi' : 'Aktifkan kontras tinggi'}
                       aria-pressed={colorblindMode}
                       className={`k3-btn h-9 w-9 flex items-center justify-center rounded-lg cursor-pointer ${
                         colorblindMode ? 'k3-btn-amber' : 'k3-btn-blue'
@@ -2810,42 +3371,38 @@ export default function HUD({
                     aria-label={
                       isTsunamiMode
                         ? hud.tsunamiTelemetry?.lookingAtSea
-                          ? 'Hadap kembali ke arah bukit aman'
-                          : isTouchDevice
-                            ? 'Lihat arah laut dan gelombang'
-                            : 'Lihat arah laut dan gelombang (B)'
+                          ? 'Hadap kembali ke arah bukit aman (B)'
+                          : 'Lihat arah laut dan gelombang (B)'
                         : hud.workSession.active
                           ? 'Kamera First-Person terkunci saat duduk bekerja'
                           : cameraMode === 'third'
-                            ? 'Ubah ke kamera First-Person'
-                            : 'Ubah ke kamera Third-Person'
+                            ? 'Ubah ke kamera First-Person (V)'
+                            : 'Ubah ke kamera Third-Person (V)'
                     }
-                    className={`k3-btn k3-btn-blue h-9 px-2.5 flex items-center gap-1 rounded-lg text-xs font-bold font-mono-num whitespace-nowrap ${
+                    title={
+                      isTsunamiMode
+                        ? hud.tsunamiTelemetry?.lookingAtSea
+                          ? 'Hadap Bukit [B]'
+                          : 'Lihat Laut [B]'
+                        : hud.workSession.active || cameraMode === 'first'
+                          ? 'Kamera 1P [V]'
+                          : 'Kamera 3P [V]'
+                    }
+                    className={`k3-btn k3-btn-blue w-9 h-9 flex items-center justify-center rounded-lg ${
                       hud.workSession.active ? 'opacity-80 cursor-default' : 'cursor-pointer'
                     }`}
                   >
                     {isTsunamiMode ? (
-                      <Waves className={`w-3.5 h-3.5 ${hud.tsunamiTelemetry?.lookingAtSea ? 'text-[#38bdf8]' : 'text-[#6ee7b7]'}`} />
+                      hud.tsunamiTelemetry?.lookingAtSea ? (
+                        <Mountain className="w-4 h-4 text-[#6ee7b7]" />
+                      ) : (
+                        <Waves className="w-4 h-4 text-[#38bdf8]" />
+                      )
                     ) : hud.workSession.active || cameraMode === 'first' ? (
-                      <Eye className="w-3.5 h-3.5 text-[#6ee7b7]" />
+                      <Eye className="w-4 h-4 text-[#6ee7b7]" />
                     ) : (
-                      <User className="w-3.5 h-3.5 text-[#f59e0b]" />
+                      <User className="w-4 h-4 text-[#f59e0b]" />
                     )}
-                    <span>
-                      {isTsunamiMode
-                        ? hud.tsunamiTelemetry?.lookingAtSea
-                          ? isTouchDevice
-                            ? 'Bukit'
-                            : 'Bukit [B]'
-                          : isTouchDevice
-                            ? 'Laut'
-                            : 'Laut [B]'
-                        : hud.workSession.active
-                          ? '1P'
-                          : cameraMode === 'third'
-                            ? '3P'
-                            : '1P'}
-                    </span>
                   </button>
                   {isTsunamiMode && (
                     <button
@@ -2861,22 +3418,14 @@ export default function HUD({
                           ? 'Ubah ke kamera First-Person (V)'
                           : 'Ubah ke kamera Third-Person (V)'
                       }
-                      className="k3-btn k3-btn-blue h-9 px-2.5 flex items-center gap-1 rounded-lg text-xs font-bold font-mono-num whitespace-nowrap cursor-pointer"
+                      title={cameraMode === 'first' ? 'Kamera 1P [V]' : 'Kamera 3P [V]'}
+                      className="k3-btn k3-btn-blue w-9 h-9 flex items-center justify-center rounded-lg cursor-pointer"
                     >
                       {cameraMode === 'first' ? (
-                        <Eye className="w-3.5 h-3.5 text-[#6ee7b7]" />
+                        <Eye className="w-4 h-4 text-[#6ee7b7]" />
                       ) : (
-                        <User className="w-3.5 h-3.5 text-[#f59e0b]" />
+                        <User className="w-4 h-4 text-[#f59e0b]" />
                       )}
-                      <span>
-                        {isTouchDevice
-                          ? cameraMode === 'first'
-                            ? '1P'
-                            : '3P'
-                          : cameraMode === 'first'
-                            ? '1P [V]'
-                            : '3P [V]'}
-                      </span>
                     </button>
                   )}
                   <button
@@ -2915,11 +3464,11 @@ export default function HUD({
                       e.currentTarget.blur();
                       setShowHints((v) => !v);
                     }}
-                    aria-label="Cara bermain"
-                    className="k3-btn k3-btn-blue h-9 px-2.5 flex items-center gap-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap"
+                    aria-label="Panduan kontrol"
+                    title="Panduan kontrol"
+                    className="k3-btn k3-btn-blue w-9 h-9 flex items-center justify-center rounded-lg cursor-pointer"
                   >
                     <HelpCircle className="w-4 h-4" />
-                    <span className="hidden sm:inline">Hints</span>
                   </button>
                   <button
                     type="button"
@@ -2929,6 +3478,7 @@ export default function HUD({
                       onToggleMute();
                     }}
                     aria-label={muted ? 'Nyalakan suara' : 'Bisukan suara'}
+                    title={muted ? 'Nyalakan suara [M]' : 'Bisukan suara [M]'}
                     className="k3-btn k3-btn-blue w-9 h-9 flex items-center justify-center rounded-lg cursor-pointer"
                   >
                     {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
@@ -2941,6 +3491,7 @@ export default function HUD({
                       onTogglePause();
                     }}
                     aria-label="Jeda permainan"
+                    title="Jeda [P]"
                     className="k3-btn k3-btn-blue w-9 h-9 flex items-center justify-center rounded-lg cursor-pointer"
                   >
                     <Pause className="w-4 h-4" />
@@ -2965,7 +3516,7 @@ export default function HUD({
                     return (
                       <div
                         data-testid="floorplan-minimap"
-                        className="k3-panel rounded-lg p-1.5 shadow-lg pointer-events-none"
+                        className="k3-panel k3-hud-enter-right rounded-lg p-1.5 shadow-lg pointer-events-none"
                       >
                         <div className="flex items-center justify-between text-[9px] font-bold text-[#cbd5e1] mb-1 px-0.5">
                           <span className="truncate max-w-[100px]">{mm.floorLabel}</span>
@@ -3143,7 +3694,7 @@ export default function HUD({
 
           {/* Desktop Top-Center Mini Compass Bar */}
           {!isTouchDevice && !briefingOpen && !hud.workSession.active && hud.compassMarkers.length > 0 && (
-            <div className="fixed top-[66px] xl:top-3 left-1/2 -translate-x-1/2 z-20 pointer-events-none">
+            <div className="fixed top-[66px] xl:top-3 left-1/2 -translate-x-1/2 z-20 pointer-events-none k3-hud-enter-top">
               <MiniCompassBar
                 headingDeg={hud.compassHeadingDeg}
                 markers={hud.compassMarkers}
@@ -3151,184 +3702,189 @@ export default function HUD({
             </div>
           )}
 
-          {/* Desktop Center-Top Elevator Danger Banner or Floor Educational Lesson */}
-          {!isTouchDevice && hud.elevatorWarningActive && (
-            <div className="fixed top-[116px] xl:top-[92px] left-1/2 -translate-x-1/2 z-20 max-w-md w-[92vw] bg-[#D92D20]/95 border border-white/40 rounded px-4 py-2.5 text-center">
-              <div className="flex items-center justify-center gap-2 text-sm font-bold text-[#FFFFFF]">
-                <AlertTriangle className="w-4 h-4" />
+          {/* Desktop Center-Top Elevator Danger Banner or Aftershock Early Warning */}
+          {!isTouchDevice && hud.elevatorWarningActive ? (
+            <div
+              className={`fixed top-[116px] xl:top-[92px] left-1/2 -translate-x-1/2 z-20 max-w-md w-[92vw] border border-white/40 rounded-lg px-4 py-2.5 text-center k3-hud-enter-top k3-alert-beacon ${
+                colorblindMode ? 'k3-cb-alert-danger' : 'k3-alert-beacon-danger'
+              }`}
+              style={{ backgroundColor: alertPalette.dangerBannerBg }}
+            >
+              <div className="relative z-10 flex items-center justify-center gap-2 text-sm font-bold text-[#FFFFFF]">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
                 Jangan gunakan lift! Lewat tangga darurat!
               </div>
             </div>
-          )}
-
-          {/* Mode Rumah: Live 3D Tas Siaga Packing Tray (collapsible 1-line bar on mobile portrait so center view stays wide open) */}
-          {hud.houseBagPrep?.active && (
+          ) : !isTouchDevice && aftershockWarn ? (
             <div
-              data-testid="house-bag-prep-panel"
-              className={`fixed z-20 pointer-events-auto k3-panel-amber rounded-xl shadow-xl ui-panel-swap ${
-                isTouchDevice
-                  ? houseBagOpen
-                    ? 'left-2.5 right-2.5 top-[140px] p-2 max-h-[calc(100vh-310px)] overflow-y-auto'
-                    : 'left-2.5 right-2.5 top-[140px] px-2.5 py-1.5'
-                  : 'right-4 bottom-24 w-[284px] p-2.5'
-              }`}
+              data-testid="aftershock-warning-banner"
+              role="alert"
+              aria-live="assertive"
+              className="fixed top-[116px] xl:top-[92px] left-1/2 -translate-x-1/2 z-20 max-w-md w-[92vw] k3-panel rounded-xl px-4 py-2.5 pointer-events-none k3-hud-enter-top border shadow-2xl"
+              style={{
+                borderColor: aftershockCoverReady
+                  ? alertPalette.safeBorder
+                  : alertPalette.warnBorder,
+              }}
             >
-              {isTouchDevice && !houseBagOpen ? (
-                <div className="flex items-center justify-between gap-1.5">
-                  <button
-                    type="button"
-                    data-testid="house-bag-toggle"
-                    onClick={() => setHouseBagOpen(true)}
-                    className="flex items-center gap-1.5 min-w-0 text-left cursor-pointer"
-                  >
-                    <Package className="w-3.5 h-3.5 text-[#f59e0b] shrink-0" />
-                    <span className="text-[10.5px] font-bold text-[#f59e0b] whitespace-nowrap">
-                      Tas {hud.houseBagPrep.packedIds.length}/{hud.houseBagPrep.maxSlots}
-                    </span>
-                    <span className="text-[10px] font-mono-num text-[#6ee7b7] whitespace-nowrap">
-                      Ess {hud.houseBagPrep.essentialCount}/6
-                    </span>
-                    <span className="text-[9.5px] font-mono-num text-[#cbd5e1] hidden xs:inline whitespace-nowrap">
-                      · {hud.houseBagPrep.totalWeightKg} kg
-                    </span>
-                    <ChevronDown className="w-3.5 h-3.5 text-[#f59e0b] shrink-0" />
-                  </button>
-                  <div className="flex items-center gap-1 shrink-0">
-                    {hud.contextualPrompt?.eligible && (
-                      <button
-                        type="button"
-                        onClick={() => onHouseInteractPrep?.()}
-                        className="k3-btn k3-btn-blue px-2 py-1 rounded-md text-[10px] font-bold whitespace-nowrap cursor-pointer"
-                      >
-                        {hud.houseBagPrep.carriedItemId && hud.houseBagPrep.nearBagDrop
-                          ? 'Masuk'
-                          : 'Ambil'}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      data-testid="house-finish-prep"
-                      onClick={() => onHouseFinishPrep?.()}
-                      className={`k3-btn px-2 py-1 rounded-md text-[10px] font-bold whitespace-nowrap cursor-pointer ${
-                        hud.houseBagPrep.packedIds.length >= hud.houseBagPrep.maxSlots
-                          ? 'k3-btn-green'
-                          : 'k3-btn-amber'
-                      }`}
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 min-w-0">
+                  <ShieldAlert
+                    className="w-4 h-4 shrink-0 animate-pulse"
+                    style={{
+                      color: aftershockCoverReady
+                        ? alertPalette.safeBorder
+                        : alertPalette.seismoWarnCore,
+                    }}
+                  />
+                  <div className="min-w-0">
+                    <div
+                      className="text-[10px] font-extrabold uppercase tracking-wider leading-none"
+                      style={{
+                        color: aftershockCoverReady
+                          ? alertPalette.safeBorder
+                          : alertPalette.seismoWarnCore,
+                      }}
                     >
-                      {hud.houseBagPrep.packedIds.length >= hud.houseBagPrep.maxSlots
-                        ? 'Mulai'
-                        : 'Selesai'}
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <>
-                  <div className="flex items-center justify-between gap-2 mb-1.5">
-                    <span className="text-[10px] font-bold text-[#f59e0b] uppercase tracking-wider flex items-center gap-1">
-                      <Package className="w-3.5 h-3.5 shrink-0" />
-                      Tas Siaga {hud.houseBagPrep.packedIds.length}/{hud.houseBagPrep.maxSlots}
-                    </span>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <span className="text-[9.5px] font-mono-num font-bold text-[#6ee7b7]">
-                        Ess {hud.houseBagPrep.essentialCount}/6
+                      Peringatan Dini Gempa Susulan
+                    </div>
+                    <div className="text-xs font-bold text-white mt-0.5 truncate">
+                      Perkiraan ~M {aftershockWarn.expectedMagnitude.toFixed(1)} ·{' '}
+                      <span
+                        className={
+                          aftershockCoverReady
+                            ? colorblindMode
+                              ? 'text-[#bae6fd]'
+                              : 'text-[#a7f3d0]'
+                            : 'text-[#fef3c7]'
+                        }
+                      >
+                        {aftershockActionHint}
                       </span>
-                      <span className="text-[10px] font-mono-num text-[#E2E8F0]">
-                        {hud.houseBagPrep.totalWeightKg} kg
-                      </span>
-                      {isTouchDevice && (
-                        <button
-                          type="button"
-                          data-testid="house-bag-collapse"
-                          aria-label="Tutup panel tas siaga"
-                          onClick={() => setHouseBagOpen(false)}
-                          className="k3-btn k3-btn-slate p-0.5 rounded cursor-pointer"
-                        >
-                          <ChevronUp className="w-3.5 h-3.5" />
-                        </button>
-                      )}
                     </div>
                   </div>
-
-                  {hud.houseBagPrep.carriedItemId && (() => {
-                    const carried = getEmergencyBagItem(hud.houseBagPrep.carriedItemId!);
-                    if (!carried) return null;
-                    return (
-                      <div className="mb-1.5 px-2 py-1.5 rounded-lg bg-slate-600/25 border border-[#38bdf8]/60 flex items-center justify-between gap-1.5">
-                        <div className="min-w-0">
-                          <div className="text-[9px] font-bold uppercase text-[#cbd5e1] leading-tight">
-                            Sedang Dibawa
-                          </div>
-                          <div className="text-[10.5px] font-semibold text-white truncate">
-                            {carried.label}
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          data-testid="house-drop-carried"
-                          onClick={() => onHouseDropItem?.()}
-                          className="k3-btn k3-btn-slate px-1.5 py-1 rounded text-[9px] font-bold shrink-0 cursor-pointer"
-                        >
-                          Lepas
-                        </button>
-                      </div>
-                    );
-                  })()}
-
-                  <div className={`grid gap-1 mb-1.5 ${isTouchDevice ? 'grid-cols-3' : 'grid-cols-2'}`}>
-                    {Array.from({ length: hud.houseBagPrep.maxSlots }).map((_, idx) => {
-                      const id = hud.houseBagPrep!.packedIds[idx];
-                      const def = id ? getEmergencyBagItem(id) : undefined;
-                      return def ? (
-                        <button
-                          key={`${id}-${idx}`}
-                          type="button"
-                          title={`Keluarkan ${def.label}`}
-                          onClick={() => onHouseRemoveBagItem?.(def.id)}
-                          className="k3-btn k3-btn-blue px-1.5 py-1 rounded text-[9.5px] font-semibold flex items-center justify-between gap-1 min-w-0 cursor-pointer"
-                        >
-                          <span className="truncate">{def.label.split(' ')[0]}</span>
-                          <X className="w-2.5 h-2.5 shrink-0 opacity-80" />
-                        </button>
-                      ) : (
-                        <div
-                          key={`slot-${idx}`}
-                          className="k3-recess px-1.5 py-1 rounded text-[9.5px] text-[#94a3b8] text-center border border-dashed border-white/15"
-                        >
-                          Slot {idx + 1}
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  <div className="flex gap-1.5">
-                    {hud.contextualPrompt?.eligible && isTouchDevice && (
-                      <button
-                        type="button"
-                        onClick={() => onHouseInteractPrep?.()}
-                        className="k3-btn k3-btn-blue flex-1 py-1.5 rounded-lg text-[10px] font-bold cursor-pointer"
-                      >
-                        {hud.houseBagPrep.carriedItemId && hud.houseBagPrep.nearBagDrop
-                          ? 'Masukkan Tas'
-                          : 'Ambil Barang'}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      data-testid="house-finish-prep"
-                      onClick={() => onHouseFinishPrep?.()}
-                      className={`k3-btn flex-1 py-1.5 px-2 rounded-lg text-[10.5px] font-bold cursor-pointer ${
-                        hud.houseBagPrep.packedIds.length >= hud.houseBagPrep.maxSlots
-                          ? 'k3-btn-green'
-                          : 'k3-btn-amber'
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {aftershockCoverReady && (
+                    <span
+                      className={`inline-flex items-center justify-center w-5 h-5 rounded-full border ${
+                        colorblindMode
+                          ? 'bg-[#56b4e9]/25 border-[#56b4e9]/70 text-[#bae6fd]'
+                          : 'bg-[#10b981]/25 border-[#34d399]/60 text-[#6ee7b7]'
                       }`}
                     >
-                      {hud.houseBagPrep.packedIds.length >= hud.houseBagPrep.maxSlots
-                        ? 'Siap · Mulai Gempa'
-                        : 'Selesai Awal'}
+                      <Check className="w-3 h-3" />
+                    </span>
+                  )}
+                  <span className="font-mono-num text-sm font-extrabold px-2 py-0.5 rounded-md bg-[#091526]/90 border border-white/15 text-white">
+                    {aftershockWarn.secondsLeft.toFixed(1)} dtk
+                  </span>
+                </div>
+              </div>
+              <div className="k3-recess w-full h-1.5 rounded-full overflow-hidden mt-2">
+                <div
+                  className="h-full w-full origin-left k3-gauge-fill-fast"
+                  style={{
+                    backgroundColor: aftershockCoverReady
+                      ? alertPalette.safeBorder
+                      : alertPalette.seismoWarnStroke,
+                    transform: `scaleX(${Math.max(0, Math.min(1, 1 - aftershockWarn.progress))})`,
+                  }}
+                />
+              </div>
+            </div>
+          ) : null}
+
+          {/* Desktop Mode Rumah: Live 3D Tas Siaga Packing Tray */}
+          {!isTouchDevice && hud.houseBagPrep?.active && (
+            <div
+              data-testid="house-bag-prep-panel"
+              className="fixed z-20 pointer-events-auto k3-panel-amber rounded-xl shadow-xl ui-panel-swap right-4 bottom-24 w-[284px] p-2.5"
+            >
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <span className="text-[10px] font-bold text-[#f59e0b] uppercase tracking-wider flex items-center gap-1">
+                  <Package className="w-3.5 h-3.5 shrink-0" />
+                  Tas Siaga {hud.houseBagPrep.packedIds.length}/{hud.houseBagPrep.maxSlots}
+                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <span className="text-[9.5px] font-mono-num font-bold text-[#6ee7b7]">
+                    Utama {hud.houseBagPrep.essentialCount}/6
+                  </span>
+                  <span className="text-[10px] font-mono-num text-[#E2E8F0]">
+                    {hud.houseBagPrep.totalWeightKg} kg
+                  </span>
+                </div>
+              </div>
+
+              {hud.houseBagPrep.carriedItemId && (() => {
+                const carried = getEmergencyBagItem(hud.houseBagPrep.carriedItemId!);
+                if (!carried) return null;
+                return (
+                  <div className="mb-1.5 px-2 py-1.5 rounded-lg bg-slate-600/25 border border-[#38bdf8]/60 flex items-center justify-between gap-1.5">
+                    <div className="min-w-0">
+                      <div className="text-[9px] font-bold uppercase text-[#cbd5e1] leading-tight">
+                        Sedang Dibawa
+                      </div>
+                      <div className="text-[10.5px] font-semibold text-white truncate">
+                        {carried.label}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="house-drop-carried"
+                      onClick={() => onHouseDropItem?.()}
+                      aria-label="Lepas barang"
+                      title="Lepas barang"
+                      className="k3-btn k3-btn-slate w-7 h-7 flex items-center justify-center rounded shrink-0 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
                     </button>
                   </div>
-                </>
-              )}
+                );
+              })()}
+
+              <div className="grid grid-cols-2 gap-1 mb-1.5">
+                {Array.from({ length: hud.houseBagPrep.maxSlots }).map((_, idx) => {
+                  const id = hud.houseBagPrep!.packedIds[idx];
+                  const def = id ? getEmergencyBagItem(id) : undefined;
+                  return def ? (
+                    <button
+                      key={`${id}-${idx}`}
+                      type="button"
+                      title={`Keluarkan ${def.label}`}
+                      onClick={() => onHouseRemoveBagItem?.(def.id)}
+                      className="k3-btn k3-btn-blue px-1.5 py-1 rounded text-[9.5px] font-semibold flex items-center justify-between gap-1 min-w-0 cursor-pointer"
+                    >
+                      <span className="truncate">{def.label.split(' ')[0]}</span>
+                      <X className="w-2.5 h-2.5 shrink-0 opacity-80" />
+                    </button>
+                  ) : (
+                    <div
+                      key={`slot-${idx}`}
+                      className="k3-recess px-1.5 py-1 rounded text-[9.5px] text-[#94a3b8] text-center border border-dashed border-white/15"
+                    >
+                      Slot {idx + 1}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="flex gap-1.5">
+                <button
+                  type="button"
+                  data-testid="house-finish-prep"
+                  onClick={() => onHouseFinishPrep?.()}
+                  className={`k3-btn flex-1 py-1.5 px-2 rounded-lg text-[10.5px] font-bold cursor-pointer ${
+                    hud.houseBagPrep.packedIds.length >= hud.houseBagPrep.maxSlots
+                      ? 'k3-btn-green'
+                      : 'k3-btn-amber'
+                  }`}
+                >
+                  {hud.houseBagPrep.packedIds.length >= hud.houseBagPrep.maxSlots
+                    ? 'Siap · Mulai Gempa'
+                    : 'Selesai Awal'}
+                </button>
+              </div>
             </div>
           )}
 
@@ -3344,23 +3900,64 @@ export default function HUD({
               p.id === 'ts_breaker' ||
               p.id.startsWith('ts_med_') ||
               p.id.startsWith('ts_task_');
+            const isMedicalAction =
+              p.actionPose === 'use_medkit' || p.actionPose === 'help_npc';
+            const isMedHoldPhase2 = isMedicalAction && p.progress > 0.68;
+            const isMedHoldActive = isMedicalAction && p.progress > 0.08;
+            const medicalPhaseLabel =
+              p.actionPose === 'use_medkit'
+                ? p.progress > 0.68
+                  ? 'Merekatkan perban agar aman...'
+                  : p.progress > 0.22
+                    ? 'Membuka P3K & membalut luka...'
+                    : null
+                : p.actionPose === 'help_npc' && p.progress > 0.22
+                  ? p.progress > 0.68
+                    ? 'Membantu penyintas berdiri perlahan...'
+                    : 'Menenangkan & membantu penyintas...'
+                  : null;
             return (
-              <div className="fixed left-1/2 -translate-x-1/2 bottom-36 z-20 k3-panel-amber rounded-xl px-4 py-2.5 min-w-[260px] text-center">
-                <div className="text-xs font-bold text-[#f59e0b] mb-1.5 flex items-center justify-center gap-1.5">
+              <div
+                className={`fixed left-1/2 -translate-x-1/2 bottom-36 z-20 k3-hud-enter-bottom k3-hud-surface rounded-xl px-4 py-2.5 min-w-[260px] text-center ${
+                  isMedHoldPhase2 && !colorblindMode
+                    ? 'k3-panel-green'
+                    : isMedHoldPhase2 && colorblindMode
+                      ? 'k3-panel border-[#56b4e9]'
+                      : 'k3-panel-amber'
+                }`}
+              >
+                <div
+                  className={`text-xs font-bold mb-1.5 flex items-center justify-center gap-1.5 transition-colors duration-200 ${
+                    isMedHoldPhase2
+                      ? colorblindMode
+                        ? 'text-[#bae6fd]'
+                        : 'text-[#6ee7b7]'
+                      : 'text-[#f59e0b]'
+                  }`}
+                >
                   {p.eligible && renderContextualActionIcon(p.actionPose)}
                   <span>
                     {p.eligible
-                      ? isInstantPrompt
-                        ? p.label
-                        : `${p.label} · Tahan [F]`
+                      ? medicalPhaseLabel ?? (isInstantPrompt ? p.label : `${p.label} · Tahan [F]`)
                       : p.blockedMessage}
                   </span>
+                  {p.eligible && isMedHoldActive && !isInstantPrompt && (
+                    <span className="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-black/30 text-white/90">
+                      {isMedHoldPhase2 ? '2/2' : '1/2'}
+                    </span>
+                  )}
                 </div>
                 {p.eligible && !isInstantPrompt && (
                   <div className="k3-recess w-full h-2.5 rounded-sm overflow-hidden">
                     <div
-                      className="h-full bg-gradient-to-r from-[#f59e0b] to-[#fde047] transition-[width] duration-75"
-                      style={{ width: `${Math.round(p.progress * 100)}%` }}
+                      className={`h-full w-full origin-left k3-gauge-fill-fast ${
+                        isMedicalAction
+                          ? colorblindMode
+                            ? 'bg-gradient-to-r from-[#56b4e9] to-[#bae6fd]'
+                            : 'bg-gradient-to-r from-[#10b981] to-[#6ee7b7]'
+                          : 'bg-gradient-to-r from-[#f59e0b] to-[#fde047]'
+                      }`}
+                      style={{ transform: `scaleX(${Math.max(0, Math.min(1, p.progress))})` }}
                     />
                   </div>
                 )}
@@ -3371,22 +3968,31 @@ export default function HUD({
           {/* Desktop Radio Emergency Broadcast Subtitle Banner */}
           {!isTouchDevice && subtitle.active && (
             <div
+              key={`${subtitle.tone}-${subtitle.channel}`}
               className={`fixed left-1/2 -translate-x-1/2 ${
-                hud.workSession.active ? 'top-3 max-w-xl' : 'bottom-24 max-w-2xl'
-              } w-[92vw] k3-panel rounded-xl px-4 py-2.5 z-20`}
+                hud.workSession.active
+                  ? 'top-3 max-w-xl k3-hud-enter-top'
+                  : 'bottom-24 max-w-2xl k3-hud-enter-bottom'
+              } w-[92vw] k3-panel k3-alert-beacon rounded-xl px-4 py-2.5 z-20 ${
+                subtitle.tone === 'danger'
+                  ? colorblindMode
+                    ? 'k3-cb-alert-danger'
+                    : 'k3-alert-beacon-danger'
+                  : ''
+              }`}
               style={{
                 borderColor:
                   subtitle.tone === 'danger'
-                    ? '#ef4444'
+                    ? alertPalette.dangerBorder
                     : subtitle.tone === 'safe'
-                      ? '#10b981'
-                      : '#f59e0b',
+                      ? alertPalette.safeBorder
+                      : alertPalette.warnBorder,
               }}
               role="status"
               aria-live="polite"
             >
               <span
-                className="inline-flex items-center gap-1.5 text-xs font-bold tracking-wide mr-2"
+                className="relative z-10 inline-flex items-center gap-1.5 text-xs font-bold tracking-wide mr-2"
                 style={{
                   color:
                     subtitle.tone === 'danger'
@@ -3396,7 +4002,7 @@ export default function HUD({
                         : '#fbbf24',
                 }}
               >
-                {subtitle.channel !== 'home' && <Radio className="w-3.5 h-3.5 shrink-0 animate-pulse" />}
+                {subtitle.channel !== 'home' && <Radio className="w-3.5 h-3.5 shrink-0 k3-radio-pulse" />}
                 {subtitle.channel === 'home' || challengeMode === 'house'
                   ? 'INFO RUMAH:'
                   : subtitle.channel === 'walkie' || challengeMode === 'tsunami'
@@ -3405,7 +4011,7 @@ export default function HUD({
                       ? 'INTERKOM SEKOLAH:'
                       : 'INTERKOM GEDUNG:'}
               </span>
-              <span className="text-xs md:text-sm text-[#FFFFFF] leading-snug">
+              <span className="relative z-10 text-xs md:text-sm text-[#FFFFFF] leading-snug">
                 {subtitle.text}
               </span>
             </div>
@@ -3416,7 +4022,7 @@ export default function HUD({
             <div className="fixed inset-x-2.5 sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 bottom-[98px] sm:bottom-[88px] z-20 sm:w-full sm:max-w-[460px] pointer-events-auto">
               <div
                 data-testid="work-terminal-panel"
-                className="k3-panel rounded-xl overflow-hidden"
+                className="k3-panel k3-hud-enter-bottom rounded-xl overflow-hidden"
               >
                 <div className="bg-[#0b3563] px-3 py-1.5 sm:py-2 border-b border-white/15 flex items-center justify-between gap-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]">
                   <div className="flex items-center gap-2 min-w-0">
@@ -3428,12 +4034,12 @@ export default function HUD({
                       }`}
                     />
                     <span className="text-[11px] sm:text-xs font-bold text-[#FFFFFF] tracking-wide truncate">
-                      SOP Evakuasi Gempabumi · Lt. 5
+                      Persiapan di Meja Kerja · Lt. 5
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
                     <span className="text-[10px] sm:text-[11px] font-mono-num font-semibold text-[#6ee7b7]">
-                      {hud.workSession.tasksCompleted.filter(Boolean).length}/3 SOP
+                      {hud.workSession.tasksCompleted.filter(Boolean).length}/3 Cek
                     </span>
                     <span className="k3-recess text-[10px] sm:text-[11px] font-mono-num px-1.5 sm:px-2 py-0.5 rounded-md text-[#f59e0b]">
                       -{formatTimeMMSS(Math.max(0, hud.workSession.duration - hud.workSession.elapsed))}
@@ -3442,7 +4048,7 @@ export default function HUD({
                 </div>
 
                 {hud.workSession.warningTriggered && (
-                  <div className="bg-[#F5A623]/20 border-b border-[#F5A623]/55 px-3 py-1 flex items-center gap-2 text-[10.5px] sm:text-[11px] font-semibold text-[#f59e0b]">
+                  <div className="bg-[#F5A623]/20 border-b border-[#F5A623]/55 px-3 py-1 flex items-center gap-2 text-[10.5px] sm:text-[11px] font-semibold text-[#f59e0b] k3-hud-enter-top">
                     <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                     <span>Getaran awal! Bersiap berlindung</span>
                   </div>
@@ -3504,51 +4110,65 @@ export default function HUD({
           {/* Bottom Bar (Tactile 3D Status & Gauges) */}
           <div
             className={`flex items-end ${
-              isTouchDevice && isCompactLandscape
-                ? 'fixed bottom-2.5 left-1/2 -translate-x-1/2 z-20 justify-center pointer-events-none'
+              isTouchDevice
+                ? isCompactLandscape
+                  ? 'fixed bottom-2.5 left-1/2 -translate-x-1/2 z-20 justify-center pointer-events-none'
+                  : 'fixed z-20 pointer-events-none'
                 : 'justify-between px-2 pb-2 pt-0.5 sm:p-4 md:p-6 gap-3'
             }`}
+            style={
+              isTouchDevice && !isCompactLandscape
+                ? {
+                    left: `${touchMetrics.deckSidePaddingPx}px`,
+                    bottom: `calc(env(safe-area-inset-bottom, 0px) + ${
+                      hud.workSession.active ? 10 : touchMetrics.statusBottomOffsetPx
+                    }px)`,
+                  }
+                : undefined
+            }
           >
             {(() => {
-              const isHealthCritical = !isStudentMode && hud.health <= 25;
-              const isHealthWarning = !isStudentMode && hud.health > 25 && hud.health <= 50;
-              const isFocusCritical = !isStudentMode && !isTsunamiMode && hud.focus < 40;
-              const criticalState =
-                isHealthCritical && isFocusCritical
-                  ? 'both'
-                  : isHealthCritical
-                    ? 'hp'
-                    : isFocusCritical
-                      ? 'focus'
-                      : 'normal';
+              const {
+                isHealthCritical,
+                isHealthWarning,
+                isFocusCritical,
+                criticalState,
+                panelLevel,
+                statusBadgeLabel,
+              } = emergencyStatus;
               const criticalPanelClass = isHealthCritical
                 ? 'k3-panel-critical-hp'
                 : isFocusCritical
                   ? 'k3-panel-critical-focus'
-                  : '';
+                  : panelLevel === 'warning' || panelLevel === 'danger'
+                    ? 'k3-panel-warning'
+                    : '';
               return (
             <div
               data-testid="status-hud-panel"
               data-critical-state={criticalState}
+              data-emergency-level={panelLevel}
               className={`k3-panel k3-hud-status-panel rounded-xl ${criticalPanelClass} ${
                 isTouchDevice
                   ? isCompactLandscape
                     ? 'px-2 py-1 min-w-[144px] max-w-[184px]'
-                    : 'px-2 py-1.5 min-w-[136px] max-w-[162px]'
+                    : touchMetrics.isCompactPortrait
+                      ? 'px-2 py-1 min-w-[126px] max-w-[148px]'
+                      : 'px-2 py-1.5 min-w-[136px] max-w-[162px]'
                   : 'px-3.5 py-2.5 min-w-[228px]'
               }`}
             >
               <div className="relative z-10 flex items-center justify-between gap-2 mb-1">
                 <div className="flex items-center gap-1 min-w-0">
                   {hud.inShelter || hud.isProtectingHead ? (
-                    <Shield className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#34d399] shrink-0" />
+                    <Shield className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#34d399] shrink-0 transition-colors duration-200" />
                   ) : hud.dangerZoneLabel || hud.stumbling || isHealthCritical ? (
-                    <ShieldAlert className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#ff6b61] shrink-0" />
+                    <ShieldAlert className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#ff6b61] shrink-0 transition-colors duration-200" />
                   ) : (
-                    <Shield className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#E2E8F0] shrink-0" />
+                    <Shield className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#E2E8F0] shrink-0 transition-colors duration-200" />
                   )}
                   <span
-                    className={`text-[11px] sm:text-xs font-bold truncate transition-colors duration-300 ${
+                    className={`text-[11px] sm:text-xs font-bold truncate transition-colors duration-200 ${
                       hud.inShelter || hud.isProtectingHead
                         ? 'text-[#6ee7b7]'
                         : hud.dangerZoneLabel || hud.stumbling || isHealthCritical
@@ -3559,27 +4179,41 @@ export default function HUD({
                     {statusText}
                   </span>
                 </div>
-                <span
-                  data-testid="hp-value"
-                  className={`font-mono-num text-[11px] sm:text-xs font-bold shrink-0 transition-colors duration-300 ${
-                    isHealthCritical
-                      ? 'text-[#fca5a5]'
-                      : isHealthWarning
-                        ? 'text-[#fcd34d]'
-                        : 'text-[#6ee7b7]'
-                  }`}
-                >
-                  {isStudentMode ? `${activeGradeConfig.shortLabel} · Aman` : `${Math.round(hud.health)} HP`}
-                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {statusBadgeLabel && !isTouchDevice && (
+                    <span
+                      key={statusBadgeLabel}
+                      className={`k3-badge-enter text-[9px] font-extrabold tracking-wider px-1.5 py-px rounded border ${
+                        panelLevel === 'danger'
+                          ? 'bg-[#dc2626]/28 border-[#f87171]/60 text-[#fecaca]'
+                          : 'bg-[#d97706]/26 border-[#fbbf24]/55 text-[#fde68a]'
+                      }`}
+                    >
+                      {statusBadgeLabel}
+                    </span>
+                  )}
+                  <span
+                    data-testid="hp-value"
+                    className={`font-mono-num text-[11px] sm:text-xs font-bold shrink-0 transition-colors duration-200 ${
+                      isHealthCritical
+                        ? 'text-[#fca5a5]'
+                        : isHealthWarning
+                          ? 'text-[#fcd34d]'
+                          : 'text-[#6ee7b7]'
+                    }`}
+                  >
+                    {isStudentMode ? `${activeGradeConfig.shortLabel} · Aman` : `${Math.round(hud.health)} HP`}
+                  </span>
+                </div>
               </div>
               <div
-                className={`relative z-10 k3-recess w-full h-2.5 rounded-sm overflow-hidden transition-all duration-300 ${
+                className={`relative z-10 k3-recess w-full h-2.5 rounded-sm overflow-hidden transition-[border-color,box-shadow] duration-200 ${
                   isHealthCritical ? 'k3-recess-critical-hp' : ''
                 }`}
               >
                 <div
                   ref={healthBarRef}
-                  className="h-full w-full origin-left transition-colors duration-200"
+                  className="h-full w-full origin-left k3-gauge-fill"
                   style={{
                     background: isStudentMode
                       ? 'linear-gradient(180deg, #34d399 0%, #008c45 100%)'
@@ -3597,11 +4231,11 @@ export default function HUD({
                   {isStudentMode ? (
                     isTouchDevice ? (
                       <>
-                        Santai · <span className="text-[#6ee7b7] font-bold">0 Penalti</span>
+                        Santai · <span className="text-[#6ee7b7] font-bold">Nyawa Penuh</span>
                       </>
                     ) : (
                       <>
-                        Mode Santai · <span className="text-[#6ee7b7] font-bold">Tanpa Penalti HP</span>
+                        Latihan Santai · <span className="text-[#6ee7b7] font-bold">Nyawa Tetap Penuh</span>
                       </>
                     )
                   ) : isTsunamiMode && hud.tsunamiTelemetry ? (
@@ -3609,11 +4243,11 @@ export default function HUD({
                       <span className="sm:hidden">Elev · </span>
                       <span className="hidden sm:inline">Elevasi · </span>
                       <span
-                        className={
+                        className={`transition-colors duration-200 ${
                           hud.tsunamiTelemetry.elevationM >= hud.tsunamiTelemetry.safeElevationM
                             ? 'text-[#6ee7b7] font-bold'
                             : 'text-[#f59e0b] font-bold'
-                        }
+                        }`}
                       >
                         <span className="hidden sm:inline">Warga </span>
                         {hud.tsunamiTelemetry.crowdSafe}/{hud.tsunamiTelemetry.crowdTotal}
@@ -3621,9 +4255,9 @@ export default function HUD({
                     </>
                   ) : (
                     <>
-                      Focus ·{' '}
+                      Fokus ·{' '}
                       <span
-                        className={`transition-colors duration-300 ${
+                        className={`transition-colors duration-200 ${
                           hud.focus >= 65
                             ? 'text-[#6ee7b7] font-bold'
                             : hud.focus >= 40
@@ -3646,13 +4280,13 @@ export default function HUD({
                 </span>
               </div>
               <div
-                className={`relative z-10 k3-recess w-full h-2 rounded-sm overflow-hidden transition-all duration-300 ${
+                className={`relative z-10 k3-recess w-full h-2 rounded-sm overflow-hidden transition-[border-color,box-shadow] duration-200 ${
                   isFocusCritical ? 'k3-recess-critical-focus' : ''
                 }`}
               >
                 <div
                   data-testid="focus-bar"
-                  className="h-full w-full origin-left transition-colors duration-200"
+                  className="h-full w-full origin-left k3-gauge-fill"
                   style={{
                     background:
                       isStudentMode ||
@@ -3686,8 +4320,9 @@ export default function HUD({
               <div className="flex flex-col items-center gap-1.5">
                 {hud.obstacleCue && !hud.contextualPrompt && (
                   <div
+                    key={hud.obstacleCue}
                     data-testid="obstacle-cue"
-                    className={`flex items-center gap-1.5 px-3 py-1 rounded-lg border-2 text-xs font-black tracking-wide shadow-lg ${
+                    className={`flex items-center gap-1.5 px-3 py-1 rounded-lg border-2 text-xs font-black tracking-wide shadow-lg k3-hud-enter-bottom k3-hud-surface ${
                       hud.obstacleCue === 'crouch'
                         ? colorblindMode
                           ? 'bg-[#0b3b5c] border-[#56b4e9] text-[#e0f2fe]'
@@ -3703,7 +4338,7 @@ export default function HUD({
                   >
                     {hud.obstacleCue === 'crouch' ? (
                       <>
-                        <ArrowDown className="w-4 h-4 shrink-0" />
+                        <CrouchPoseIcon className="w-4 h-4 shrink-0" />
                         <span>
                           {hud.smokeLevel >= 0.42 && !hud.isCrouching
                             ? 'ASAP TEBAL · MERUNDUK [C]'
@@ -3712,7 +4347,7 @@ export default function HUD({
                       </>
                     ) : hud.obstacleCue === 'jump' ? (
                       <>
-                        <ArrowUp className="w-4 h-4 shrink-0" />
+                        <JumpPoseIcon className="w-4 h-4 shrink-0" />
                         <span>LOMPAT [SPASI]</span>
                       </>
                     ) : (
@@ -3724,7 +4359,7 @@ export default function HUD({
                   </div>
                 )}
                 {hud.hint && !hud.contextualPrompt && (
-                  <div className="hidden md:block text-xs font-medium text-[#FFFFFF] k3-panel rounded-lg px-3.5 py-2 max-w-md text-center">
+                  <div className="hidden md:block text-xs font-medium text-[#FFFFFF] k3-panel k3-hud-enter-bottom rounded-lg px-3.5 py-2 max-w-md text-center">
                     {hud.hint}
                   </div>
                 )}
@@ -3734,7 +4369,7 @@ export default function HUD({
             {!isTouchDevice && (
               <div className="text-[11px] text-[#E2E8F0] k3-panel rounded-lg px-3 py-2 text-right whitespace-nowrap shrink-0">
                 {hud.workSession.active
-                  ? 'Centang SOP · atau Mengerti & Mulai'
+                  ? 'Centang persiapan · atau Mengerti & Mulai'
                   : hud.pointerLocked
                     ? 'ESC lepas kursor · Tahan E bertahan'
                     : 'Klik / geser untuk melihat'}
@@ -3745,13 +4380,15 @@ export default function HUD({
           {/* Mobile Obstacle Cue centered cleanly above bottom touch controls */}
           {isTouchDevice && !briefingOpen && !hud.workSession.active && hud.obstacleCue && !hud.contextualPrompt && (
             <div
-              className={`fixed left-1/2 -translate-x-1/2 ${
-                isCompactLandscape ? 'bottom-[74px]' : 'bottom-[206px]'
-              } z-20 pointer-events-none`}
+              className="fixed left-1/2 -translate-x-1/2 z-20 pointer-events-none"
+              style={{
+                bottom: `calc(env(safe-area-inset-bottom, 0px) + ${touchMetrics.obstacleCueBottomPx}px)`,
+              }}
             >
               <div
+                key={hud.obstacleCue}
                 data-testid="obstacle-cue"
-                className={`flex items-center gap-1.5 px-3 py-1 rounded-lg border-2 text-[11px] font-black tracking-wide shadow-lg whitespace-nowrap ${
+                className={`flex items-center gap-1.5 px-3 py-1 rounded-lg border-2 text-[11px] font-black tracking-wide shadow-lg whitespace-nowrap k3-hud-enter-bottom k3-hud-surface ${
                   hud.obstacleCue === 'crouch'
                     ? colorblindMode
                       ? 'bg-[#0b3b5c] border-[#56b4e9] text-[#e0f2fe]'
@@ -3767,16 +4404,16 @@ export default function HUD({
               >
                 {hud.obstacleCue === 'crouch' ? (
                   <>
-                    <ArrowDown className="w-3.5 h-3.5 shrink-0" />
+                    <CrouchPoseIcon className="w-4 h-4 shrink-0" />
                     <span>
                       {hud.smokeLevel >= 0.42 && !hud.isCrouching
-                        ? 'ASAP TEBAL · KETUK MERUNDUK'
+                        ? 'ASAP TEBAL · MERUNDUK'
                         : 'MERUNDUK'}
                     </span>
                   </>
                 ) : hud.obstacleCue === 'jump' ? (
                   <>
-                    <ArrowUp className="w-3.5 h-3.5 shrink-0" />
+                    <JumpPoseIcon className="w-4 h-4 shrink-0" />
                     <span>LOMPAT</span>
                   </>
                 ) : (
@@ -3789,12 +4426,17 @@ export default function HUD({
             </div>
           )}
 
-          {/* Mobile Touch Controls (Ergonomic portrait & landscape positioning without overlap) */}
+          {/* Mobile Touch Controls (Ergonomic thumb-zone deck for small portrait & landscape screens) */}
           {isTouchDevice && !briefingOpen && !hud.workSession.active && (
             <div
-              className={`fixed inset-x-0 ${
-                isCompactLandscape ? 'bottom-2.5 px-3' : 'bottom-[96px] px-3'
-              } z-20 flex items-end justify-between pointer-events-none gap-3`}
+              data-testid="touch-controls-deck"
+              data-touch-profile={touchMetrics.profile}
+              className="fixed inset-x-0 z-20 flex items-end justify-between pointer-events-none gap-2.5"
+              style={{
+                bottom: `calc(env(safe-area-inset-bottom, 0px) + ${touchMetrics.deckBottomOffsetPx}px)`,
+                paddingLeft: `${touchMetrics.deckSidePaddingPx}px`,
+                paddingRight: `${touchMetrics.deckSidePaddingPx}px`,
+              }}
             >
               <div
                 data-joy-zone="true"
@@ -3803,107 +4445,179 @@ export default function HUD({
                 onPointerUp={handleJoyEnd}
                 onPointerCancel={handleJoyEnd}
                 onLostPointerCapture={handleJoyEnd}
-                className={`${
-                  isCompactLandscape ? 'w-[76px] h-[76px]' : 'w-[88px] h-[88px]'
-                } shrink-0 rounded-full k3-panel relative flex items-center justify-center pointer-events-auto touch-none select-none shadow-xl`}
+                className={`shrink-0 rounded-full k3-panel relative flex items-center justify-center pointer-events-auto touch-none select-none shadow-xl transition-[border-color,box-shadow] duration-150 ${
+                  joyActive
+                    ? 'border-[#f59e0b]/80 shadow-[0_0_0_2px_rgba(245,158,11,0.3),0_10px_24px_rgba(0,0,0,0.5)]'
+                    : ''
+                }`}
+                style={{
+                  width: `${touchMetrics.joystickSizePx}px`,
+                  height: `${touchMetrics.joystickSizePx}px`,
+                }}
                 aria-label="Joystick gerak"
               >
+                {/* Invisible extended hit halo for forgiving thumb landings on small phones */}
+                <span className="absolute -inset-2.5 rounded-full pointer-events-auto" aria-hidden="true" />
                 <div
-                  className={`${
-                    isCompactLandscape ? 'w-12 h-12' : 'w-14 h-14'
-                  } rounded-full k3-recess pointer-events-none`}
-                />
-                <div
-                  className={`absolute ${
-                    isCompactLandscape ? 'w-9 h-9' : 'w-11 h-11'
-                  } rounded-full k3-btn-amber pointer-events-none shadow-md`}
+                  className="rounded-full k3-recess pointer-events-none relative"
                   style={{
-                    transform: `translate(${joystickKnob.x}px, ${joystickKnob.y}px)`,
+                    width: `${touchMetrics.joystickInnerPx}px`,
+                    height: `${touchMetrics.joystickInnerPx}px`,
+                  }}
+                >
+                  <span className="absolute top-1 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-slate-300/45" />
+                  <span className="absolute bottom-1 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-slate-300/45" />
+                  <span className="absolute left-1 top-1/2 -translate-y-1/2 w-1 h-1 rounded-full bg-slate-300/45" />
+                  <span className="absolute right-1 top-1/2 -translate-y-1/2 w-1 h-1 rounded-full bg-slate-300/45" />
+                </div>
+                <div
+                  className={`absolute rounded-full k3-btn-amber pointer-events-none shadow-md ${
+                    joyActive ? '' : 'transition-transform duration-150 ease-out'
+                  }`}
+                  style={{
+                    width: `${touchMetrics.joystickKnobPx}px`,
+                    height: `${touchMetrics.joystickKnobPx}px`,
+                    transform: `translate3d(${joystickKnob.x}px, ${joystickKnob.y}px, 0)`,
                   }}
                 />
               </div>
 
               <div
-                className={`flex flex-col items-end ${
-                  isCompactLandscape ? 'gap-1.5 max-w-[230px]' : 'gap-2 max-w-[58vw] md:max-w-[300px]'
-                } pointer-events-auto`}
+                data-testid="touch-action-cluster"
+                className={`flex flex-col items-end pointer-events-auto ${
+                  touchMetrics.isCompactLandscape ? 'gap-1.5' : 'gap-2'
+                }`}
+                style={{
+                  maxWidth: `${touchMetrics.actionClusterMaxWidthPx}px`,
+                }}
               >
-                {/* Blocked hint or inline progress bar + contextual action button */}
+                {/* Blocked hint above icon cluster when interaction is unavailable */}
                 {hud.contextualPrompt && !hud.contextualPrompt.eligible && hud.contextualPrompt.blockedMessage && (
-                  <div className="k3-panel-amber rounded-lg px-2.5 py-1 text-[10px] font-semibold text-[#f59e0b] text-right pointer-events-none">
+                  <div className="k3-panel-amber k3-hud-enter-bottom rounded-lg px-2 py-1 text-[10px] font-semibold text-[#f59e0b] text-right pointer-events-none max-w-[160px] leading-tight">
                     {cleanTouchControlText(hud.contextualPrompt.blockedMessage)}
                   </div>
                 )}
-                {hud.contextualPrompt && hud.contextualPrompt.eligible && (
-                  <div className="w-full flex flex-col gap-1">
-                    {hud.contextualPrompt.progress > 0.01 && (
-                      <div className="k3-recess w-full h-2 rounded-sm overflow-hidden pointer-events-none">
-                        <div
-                          className="h-full bg-gradient-to-r from-[#f59e0b] to-[#fde047] transition-[width] duration-75"
-                          style={{ width: `${Math.round(hud.contextualPrompt.progress * 100)}%` }}
-                        />
-                      </div>
-                    )}
-                    <button
-                      type="button"
-                      data-testid="touch-contextual-action"
-                      onPointerDown={handleInteractStart}
-                      onPointerUp={handleInteractEnd}
-                      onPointerCancel={handleInteractEnd}
-                      onLostPointerCapture={handleInteractEnd}
-                      onContextMenu={(e) => e.preventDefault()}
-                      className={`k3-btn w-full ${
-                        isCompactLandscape ? 'min-h-[38px] px-3 py-1.5 text-[11px]' : 'min-h-[44px] px-3.5 py-2 text-xs'
-                      } rounded-xl font-bold flex items-center justify-center gap-1.5 touch-none select-none whitespace-nowrap ${
-                        touchInteracting ? 'k3-btn-amber k3-btn-pressed' : 'k3-btn-amber'
-                      }`}
-                    >
-                      {renderContextualActionIcon(hud.contextualPrompt.actionPose)}
-                      <span className="truncate">{cleanTouchControlText(hud.contextualPrompt.label)}</span>
-                    </button>
-                  </div>
-                )}
-                <button
-                  type="button"
-                  onPointerDown={handleHoldStart}
-                  onPointerUp={handleHoldEnd}
-                  onPointerCancel={handleHoldEnd}
-                  onLostPointerCapture={handleHoldEnd}
-                  onContextMenu={(e) => e.preventDefault()}
-                  className={`k3-btn w-full ${
-                    isCompactLandscape ? 'min-h-[38px] px-3 py-1.5 text-[11px]' : 'min-h-[44px] px-3.5 py-2 text-xs'
-                  } rounded-xl font-bold flex items-center justify-center gap-1.5 touch-none select-none whitespace-nowrap ${
-                    touchHolding ? 'k3-btn-green k3-btn-pressed' : 'k3-btn-blue'
-                  }`}
-                >
-                  <Hand className="w-4 h-4 shrink-0" />
-                  {hud.evacuationOpen ? 'Lindungi' : 'Bertahan'}
-                </button>
-                <div className="flex gap-2 w-full">
+
+                {/* Top Icon Row: Contextual Action (when eligible) + Bertahan / Lindungi Kepala */}
+                <div className={`flex items-center justify-end ${touchMetrics.isCompactLandscape ? 'gap-1.5' : 'gap-2.5'}`}>
+                  {hud.contextualPrompt && hud.contextualPrompt.eligible && (
+                    <div className="relative flex flex-col items-center k3-hud-enter-bottom">
+                      <button
+                        type="button"
+                        data-testid="touch-contextual-action"
+                        onPointerDown={handleInteractStart}
+                        onPointerUp={handleInteractEnd}
+                        onPointerCancel={handleInteractEnd}
+                        onLostPointerCapture={handleInteractEnd}
+                        onContextMenu={(e) => e.preventDefault()}
+                        aria-label={cleanTouchControlText(hud.contextualPrompt.label)}
+                        title={cleanTouchControlText(hud.contextualPrompt.label)}
+                        className={`k3-btn rounded-2xl flex items-center justify-center touch-none select-none shadow-lg ${
+                          touchInteracting ? 'k3-btn-amber k3-btn-pressed' : 'k3-btn-amber'
+                        }`}
+                        style={{
+                          width: `${touchMetrics.actionButtonSizePx}px`,
+                          height: `${touchMetrics.actionButtonSizePx}px`,
+                        }}
+                      >
+                        {renderContextualActionIcon(
+                          hud.contextualPrompt.actionPose,
+                          touchMetrics.isCompactLandscape ? 'w-5 h-5' : 'w-6 h-6',
+                        )}
+                      </button>
+                      {hud.contextualPrompt.progress > 0.01 && (
+                        <div className="k3-recess w-full h-1.5 rounded-sm overflow-hidden pointer-events-none mt-1">
+                          <div
+                            className="h-full w-full origin-left bg-gradient-to-r from-[#f59e0b] to-[#fde047] k3-gauge-fill-fast"
+                            style={{ transform: `scaleX(${Math.max(0, Math.min(1, hud.contextualPrompt.progress))})` }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   <button
                     type="button"
-                    onPointerDown={handleTouchJumpDown}
+                    data-testid="touch-hold-btn"
+                    onPointerDown={handleHoldStart}
+                    onPointerUp={handleHoldEnd}
+                    onPointerCancel={handleHoldEnd}
+                    onLostPointerCapture={handleHoldEnd}
                     onContextMenu={(e) => e.preventDefault()}
-                    className={`k3-btn k3-btn-blue flex-1 ${
-                      isCompactLandscape ? 'min-h-[38px] px-2.5 py-1.5 text-[11px]' : 'min-h-[44px] px-3 py-2 text-xs'
-                    } rounded-xl font-bold flex items-center justify-center gap-1 touch-none select-none whitespace-nowrap`}
-                    aria-label="Lompat"
+                    aria-label={hud.evacuationOpen ? 'Lindungi kepala' : 'Bertahan'}
+                    title={hud.evacuationOpen ? 'Lindungi kepala' : 'Bertahan'}
+                    aria-pressed={touchHolding}
+                    className={`k3-btn rounded-2xl flex items-center justify-center touch-none select-none shadow-lg ${
+                      touchHolding
+                        ? 'k3-btn-green k3-btn-pressed ring-2 ring-[#6ee7b7]/80'
+                        : aftershockWarn
+                          ? colorblindMode
+                            ? 'k3-btn-blue ring-2 ring-[#f0e442] animate-pulse'
+                            : 'k3-btn-blue ring-2 ring-[#f59e0b] animate-pulse'
+                          : 'k3-btn-blue'
+                    }`}
+                    style={{
+                      width: `${touchMetrics.actionButtonSizePx}px`,
+                      height: `${touchMetrics.actionButtonSizePx}px`,
+                    }}
                   >
-                    <ArrowUp className="w-4 h-4 shrink-0" />
-                    Lompat
+                    <ProtectHeadIcon
+                      className={touchMetrics.isCompactLandscape ? 'w-5 h-5' : 'w-6 h-6'}
+                    />
                   </button>
+                </div>
+
+                {/* Bottom Icon Row: Merunduk / Berdiri + Melompat */}
+                <div className={`flex items-center justify-end ${touchMetrics.isCompactLandscape ? 'gap-1.5' : 'gap-2.5'}`}>
                   <button
                     type="button"
+                    data-testid="touch-crouch-btn"
                     onPointerDown={handleTouchCrouchDown}
                     onContextMenu={(e) => e.preventDefault()}
-                    className={`k3-btn flex-1 ${
-                      isCompactLandscape ? 'min-h-[38px] px-2.5 py-1.5 text-[11px]' : 'min-h-[44px] px-3 py-2 text-xs'
-                    } rounded-xl font-bold flex items-center justify-center gap-1 touch-none select-none whitespace-nowrap ${
-                      touchCrouching ? 'k3-btn-green' : 'k3-btn-blue'
+                    aria-label={touchCrouching ? 'Berdiri' : 'Merunduk'}
+                    title={touchCrouching ? 'Berdiri' : 'Merunduk'}
+                    aria-pressed={touchCrouching}
+                    className={`k3-btn rounded-2xl flex items-center justify-center touch-none select-none shadow-lg ${
+                      touchCrouching
+                        ? 'k3-btn-green ring-2 ring-[#6ee7b7]/80'
+                        : aftershockWarn
+                          ? colorblindMode
+                            ? 'k3-btn-blue ring-2 ring-[#f0e442] animate-pulse'
+                            : 'k3-btn-blue ring-2 ring-[#f59e0b] animate-pulse'
+                          : 'k3-btn-blue'
                     }`}
+                    style={{
+                      width: `${touchMetrics.actionButtonSizePx}px`,
+                      height: `${touchMetrics.actionButtonSizePx}px`,
+                    }}
                   >
-                    <ArrowDown className="w-4 h-4 shrink-0" />
-                    {touchCrouching ? 'Berdiri' : 'Merunduk'}
+                    {touchCrouching ? (
+                      <StandPoseIcon
+                        className={touchMetrics.isCompactLandscape ? 'w-5 h-5' : 'w-6 h-6'}
+                      />
+                    ) : (
+                      <CrouchPoseIcon
+                        className={touchMetrics.isCompactLandscape ? 'w-5 h-5' : 'w-6 h-6'}
+                      />
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="touch-jump-btn"
+                    onPointerDown={handleTouchJumpDown}
+                    onContextMenu={(e) => e.preventDefault()}
+                    aria-label="Melompat"
+                    title="Melompat"
+                    className="k3-btn k3-btn-blue rounded-2xl flex items-center justify-center touch-none select-none shadow-lg"
+                    style={{
+                      width: `${touchMetrics.actionButtonSizePx}px`,
+                      height: `${touchMetrics.actionButtonSizePx}px`,
+                    }}
+                  >
+                    <JumpPoseIcon
+                      className={touchMetrics.isCompactLandscape ? 'w-5 h-5' : 'w-6 h-6'}
+                    />
                   </button>
                 </div>
               </div>
@@ -3915,6 +4629,7 @@ export default function HUD({
             <EvacuationGuideModal
               challengeMode={challengeMode}
               magLabel={magLabel}
+              targetMagnitude={targetMagnitude}
               gradeLabel={isStudentMode ? activeGradeConfig.shortLabel : undefined}
               isTouchDevice={isTouchDevice}
               onDismiss={onDismissBriefing}
@@ -3925,7 +4640,12 @@ export default function HUD({
 
       {/* PAUSED MODAL */}
       {mode === 'paused' && (
-        <div className="fixed inset-0 bg-[#091220]/82 flex items-center justify-center p-4 sm:p-6 pointer-events-auto ui-overlay-enter">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Simulasi dijeda"
+          className="fixed inset-0 bg-[#091220]/82 flex items-center justify-center p-4 sm:p-6 pointer-events-auto ui-overlay-enter"
+        >
           <div
             data-scrollable="true"
             className="w-full max-w-sm max-h-[90dvh] overflow-y-auto k3-panel rounded-xl text-center ui-modal-enter"
@@ -3937,7 +4657,7 @@ export default function HUD({
                   : challengeMode === 'tsunami'
                     ? 'Mode Tsunami · Evakuasi Pesisir ke Bukit Aman'
                     : isStudentMode
-                      ? `Mode Pelajar ${activeGradeConfig.shortLabel} · Sekolah 1 Lantai (8 Kelas)`
+                      ? `Mode Sekolah ${activeGradeConfig.shortLabel} · Sekolah 1 Lantai (8 Kelas)`
                       : 'Simulasi Gempa Kuat · Gedung 5 Lantai'}
               </div>
               <h2 className="font-display text-3xl font-bold tracking-wide text-[#FFFFFF]">
@@ -3995,7 +4715,12 @@ export default function HUD({
         const answered = quizSelected !== null;
         const isCorrect = quizSelected === quiz.correctIndex;
         return (
-          <div className="fixed inset-0 z-30 bg-[#091220]/84 flex items-center justify-center p-4 pointer-events-auto ui-overlay-enter">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={quiz.title}
+            className="fixed inset-0 z-30 bg-[#091220]/84 flex items-center justify-center p-4 pointer-events-auto ui-overlay-enter"
+          >
             <div
               data-testid="floor-quiz-modal"
               data-scrollable="true"
@@ -4055,7 +4780,7 @@ export default function HUD({
                     }`}
                   >
                     <div className="font-bold mb-0.5">
-                      {isCorrect ? 'Benar! (+5 Focus)' : 'Salah.'}
+                      {isCorrect ? 'Benar! (+5 Fokus)' : 'Salah.'}
                     </div>
                     <div>{quiz.explanation}</div>
                   </div>
@@ -4081,7 +4806,10 @@ export default function HUD({
         <div className="fixed inset-0 z-30 bg-[#091220]/86 flex items-center justify-center p-3 sm:p-5 pointer-events-auto ui-overlay-enter">
           <div
             data-testid="results-modal"
-            className="w-full max-w-2xl k3-panel rounded-xl overflow-hidden max-h-[88vh] sm:max-h-[90vh] flex flex-col ui-modal-enter"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Hasil evaluasi simulasi"
+            className="w-full max-w-2xl k3-panel rounded-xl overflow-hidden max-h-[90dvh] flex flex-col ui-modal-enter"
           >
             {/* Compact Sticky Header */}
             <div className="bg-[#16263c]/92 px-4 py-3 sm:px-5 sm:py-3.5 border-b border-slate-400/25 flex items-center justify-between gap-3 shrink-0">
@@ -4127,7 +4855,7 @@ export default function HUD({
                   }`}
                 >
                   <span className="text-[8px] uppercase tracking-wider leading-none opacity-90">
-                    Rank
+                    Peringkat
                   </span>
                   <span className="font-display text-xl sm:text-2xl font-extrabold leading-none">
                     {stats.safetyRank}
@@ -4167,7 +4895,7 @@ export default function HUD({
                 {!statsIsTsunami && (
                   <>
                     <div className="k3-recess rounded-lg px-2 py-1.5">
-                      <div className="text-[10px] text-[#E2E8F0]/80 leading-tight">Focus</div>
+                      <div className="text-[10px] text-[#E2E8F0]/80 leading-tight">Fokus</div>
                       <div className="font-mono-num text-xs sm:text-sm font-semibold text-[#6ee7b7]">
                         {Math.round(stats.finalFocus)}%
                       </div>
@@ -4185,7 +4913,7 @@ export default function HUD({
                     {statsIsStudent
                       ? 'Teman'
                       : statsIsTsunami
-                        ? 'Warga Tugas'
+                        ? 'Warga Dibantu'
                         : statsIsHouse
                           ? 'Keluarga'
                           : 'Rekan Selamat'}
@@ -4201,7 +4929,7 @@ export default function HUD({
                       : statsIsTsunami
                         ? 'Kuis Pesisir'
                         : statsIsHouse
-                          ? 'Mitigasi'
+                          ? 'Pengamanan'
                           : 'Bahaya'}
                   </div>
                   <div className="font-mono-num text-xs sm:text-sm font-semibold text-[#f59e0b]">
@@ -4229,7 +4957,7 @@ export default function HUD({
                 )}
                 {(stats.hazardsSpotTotal ?? 0) > 0 && (
                   <span className="k3-recess rounded px-2 py-0.5 text-[#fef08a]">
-                    Inspeksi Ruangan: {stats.hazardsSpotted ?? 0}/{stats.hazardsSpotTotal}
+                    Cek Ruangan: {stats.hazardsSpotted ?? 0}/{stats.hazardsSpotTotal}
                   </span>
                 )}
                 {(recordFlags?.isNewBestScore || recordFlags?.isNewBestTime) && (
@@ -4281,10 +5009,10 @@ export default function HUD({
                   <div className="flex items-center justify-between gap-2 text-[10.5px]">
                     <span className="inline-flex items-center gap-1 font-bold text-[#fef08a]">
                       <Target className="w-3 h-3 text-[#f59e0b]" />
-                      Target Harian: {dailyDoneCount}/{dailyMissions.length}
+                      Misi Harian: {dailyDoneCount}/{dailyMissions.length}
                     </span>
                     <span className="font-mono-num font-bold text-[#6ee7b7]">
-                      Streak {dailyState?.streakDays ?? 0} hari
+                      Beruntun {dailyState?.streakDays ?? 0} hari
                     </span>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-1">
@@ -4341,6 +5069,23 @@ export default function HUD({
                 >
                   Evaluasi ({checklistRows.filter((c) => c.ok).length}/{checklistRows.length})
                 </button>
+                {statsIsStudent && (
+                  <button
+                    type="button"
+                    role="tab"
+                    data-testid="tab-struktur"
+                    aria-selected={resultTab === 'struktur'}
+                    onClick={() => setResultTab('struktur')}
+                    className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold transition-all cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap flex-1 min-w-fit ${
+                      resultTab === 'struktur'
+                        ? 'k3-btn k3-btn-green text-[#052e23] font-bold'
+                        : 'k3-btn k3-btn-slate text-[#6ee7b7]'
+                    }`}
+                  >
+                    <Building2 className="w-3 h-3 shrink-0" />
+                    Cek Struktur ({structuralSummary.inspectedCount}/{structuralSummary.totalCount})
+                  </button>
+                )}
                 <button
                   type="button"
                   role="tab"
@@ -4355,7 +5100,7 @@ export default function HUD({
                       : 'k3-btn k3-btn-slate text-[#E2E8F0]'
                   }`}
                 >
-                  Peta ({getHazardMapSummary(stats.hazardMap).missed > 0 ? `${getHazardMapSummary(stats.hazardMap).missed} Lewat` : 'Aman'})
+                  Peta &amp; Rute
                 </button>
                 <button
                   type="button"
@@ -4443,15 +5188,240 @@ export default function HUD({
 
             {/* Single Clean Scrollable Body */}
             <div data-scrollable="true" className="flex-1 min-h-0 overflow-y-auto touch-pan-y overscroll-contain px-3.5 py-2.5 sm:px-5 sm:py-3.5">
-              {resultTab === 'kuis' ? (
+              {resultTab === 'struktur' && statsIsStudent ? (
+                <div data-testid="structural-inspection-section" className="flex flex-col gap-3 ui-panel-swap">
+                  <div className="k3-recess rounded-lg px-3 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-bold text-[#6ee7b7] flex items-center gap-1.5">
+                        <Building2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>Panduan Cek Keamanan Struktur Sekolah</span>
+                      </div>
+                      <div className="text-[11px] text-[#cbd5e1]">
+                        Periksa 5 bagian bangunan sekolah sebelum memutuskan apakah kelas boleh dimasuki kembali.
+                      </div>
+                    </div>
+                    <span className="font-mono-num text-xs font-bold px-2 py-1 rounded bg-[#0f1b2d] border border-[#10b981]/40 text-[#a7f3d0] shrink-0">
+                      {structuralSummary.inspectedCount}/{structuralSummary.totalCount} Diperiksa
+                    </span>
+                  </div>
+
+                  {/* Stepper Dots (1..5) */}
+                  <div className="grid grid-cols-5 gap-1.5" role="group" aria-label="Titik pemeriksaan struktur sekolah">
+                    {SCHOOL_STRUCTURAL_CHECKS.map((chk, idx) => {
+                      const picked = structuralAnswers[chk.id];
+                      const isActive = idx === structuralStepIdx;
+                      const isRight = picked && picked === chk.expectedCondition;
+                      return (
+                        <button
+                          key={chk.id}
+                          type="button"
+                          data-testid={`struct-step-${idx}`}
+                          onClick={() => setStructuralStepIdx(idx)}
+                          className={`py-1.5 px-1 rounded-lg text-[10.5px] font-bold border transition-all cursor-pointer flex items-center justify-center gap-1 ${
+                            isActive
+                              ? 'bg-[#213754] border-[#38bdf8] text-white'
+                              : picked
+                                ? isRight
+                                  ? 'bg-[#10b981]/18 border-[#10b981]/50 text-[#a7f3d0]'
+                                  : 'bg-[#f59e0b]/18 border-[#f59e0b]/50 text-[#fde68a]'
+                                : 'bg-[#0f1b2d]/70 border-white/15 text-[#94a3b8]'
+                          }`}
+                        >
+                          <span className="font-mono-num">{idx + 1}</span>
+                          {picked && <Check className="w-3 h-3 shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {structuralSummary.completedAll && (
+                    <div
+                      data-testid="structural-verdict-card"
+                      className="rounded-xl border p-3.5 flex flex-col gap-2 ui-panel-swap"
+                      style={{
+                        borderColor:
+                          structuralSummary.verdict === 'terlarang'
+                            ? colorblindMode
+                              ? '#d55e00'
+                              : '#ef4444'
+                            : structuralSummary.verdict === 'layak'
+                              ? colorblindMode
+                                ? '#56b4e9'
+                                : '#10b981'
+                              : '#f59e0b',
+                        backgroundColor:
+                          structuralSummary.verdict === 'terlarang'
+                            ? colorblindMode
+                              ? 'rgba(213, 94, 0, 0.16)'
+                              : 'rgba(239, 68, 68, 0.14)'
+                            : 'rgba(16, 185, 129, 0.14)',
+                      }}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-xs sm:text-sm font-extrabold text-white flex items-center gap-1.5">
+                          <ShieldAlert className="w-4 h-4 text-[#fbbf24] shrink-0" />
+                          <span>{structuralSummary.verdictTitle}</span>
+                        </div>
+                        <span className="font-mono-num text-[11px] font-bold px-2 py-0.5 rounded bg-black/35 text-[#fef08a]">
+                          Ketepatan {structuralSummary.correctCount}/{structuralSummary.totalCount} ({structuralSummary.accuracyPct}%)
+                        </span>
+                      </div>
+                      <p className="text-[11.5px] text-[#E2E8F0] leading-snug">
+                        {structuralSummary.verdictSummary}
+                      </p>
+                      <div className="flex flex-col gap-1 pt-1 border-t border-white/10">
+                        {structuralSummary.nextActionSteps.map((stepText) => (
+                          <div
+                            key={stepText}
+                            className="text-[11px] text-[#cbd5e1] flex items-start gap-1.5 leading-snug"
+                          >
+                            <CheckSquare className="w-3.5 h-3.5 text-[#6ee7b7] shrink-0 mt-0.5" />
+                            <span>{stepText}</span>
+                          </div>
+                        ))}
+                      </div>
+                      <div className="pt-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setStructuralAnswers({});
+                            setStructuralStepIdx(0);
+                          }}
+                          className="k3-btn k3-btn-slate px-3 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer inline-flex items-center gap-1.5"
+                        >
+                          <RotateCw className="w-3 h-3" />
+                          Ulangi Cek Struktur
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {(() => {
+                    const activeCheck =
+                      SCHOOL_STRUCTURAL_CHECKS[structuralStepIdx] ?? SCHOOL_STRUCTURAL_CHECKS[0];
+                    const picked = structuralAnswers[activeCheck.id];
+                    const answered = picked !== undefined;
+                    const isCorrect = picked === activeCheck.expectedCondition;
+                    const conditionChoices: StructuralCondition[] = ['safe', 'minor_repair', 'unsafe'];
+
+                    return (
+                      <div className="rounded-xl border border-slate-400/25 bg-[#0f1b2d]/80 p-3.5 flex flex-col gap-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-[#38bdf8]/15 text-[#7dd3fc] border border-[#38bdf8]/35">
+                            {activeCheck.elementTag}
+                          </span>
+                          <span className="text-[10.5px] font-mono-num text-[#94a3b8]">
+                            Titik {structuralStepIdx + 1} dari {SCHOOL_STRUCTURAL_CHECKS.length}
+                          </span>
+                        </div>
+                        <div>
+                          <div className="text-sm font-bold text-white leading-snug">
+                            {activeCheck.zoneName}
+                          </div>
+                          <div className="mt-1.5 rounded-lg bg-[#16263c]/85 border border-white/10 px-3 py-2 text-xs text-[#E2E8F0] leading-relaxed">
+                            <span className="font-semibold text-[#fbbf24]">Temuan lapangan: </span>
+                            {activeCheck.observation}
+                          </div>
+                        </div>
+
+                        <div className="text-[11px] font-semibold text-[#cbd5e1]">
+                          Pilih status keamanan bagian ini:
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          {conditionChoices.map((cond) => {
+                            const style = getStructuralConditionStyle(cond, colorblindMode);
+                            const isPicked = picked === cond;
+                            return (
+                              <button
+                                key={cond}
+                                type="button"
+                                data-testid={`struct-choice-${activeCheck.id}-${cond}`}
+                                onClick={() =>
+                                  setStructuralAnswers((prev) => ({
+                                    ...prev,
+                                    [activeCheck.id]: cond,
+                                  }))
+                                }
+                                className="k3-btn px-3 py-2 rounded-lg text-xs font-bold border text-left sm:text-center cursor-pointer transition-all"
+                                style={{
+                                  borderColor: isPicked ? style.borderColor : 'rgba(148, 163, 184, 0.28)',
+                                  backgroundColor: isPicked ? style.bgColor : 'rgba(15, 27, 45, 0.78)',
+                                  color: isPicked ? style.textColor : '#E2E8F0',
+                                }}
+                              >
+                                {style.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {answered && (
+                          <div
+                            data-testid="struct-step-feedback"
+                            className="rounded-lg px-3 py-2 text-[11px] leading-snug border"
+                            style={
+                              isCorrect
+                                ? {
+                                    borderColor: colorblindMode ? '#56b4e9' : 'rgba(16, 185, 129, 0.5)',
+                                    backgroundColor: colorblindMode
+                                      ? 'rgba(86, 180, 233, 0.14)'
+                                      : 'rgba(16, 185, 129, 0.14)',
+                                    color: colorblindMode ? '#e0f2fe' : '#a7f3d0',
+                                  }
+                                : {
+                                    borderColor: colorblindMode ? '#e69f00' : 'rgba(245, 158, 11, 0.5)',
+                                    backgroundColor: colorblindMode
+                                      ? 'rgba(230, 159, 0, 0.15)'
+                                      : 'rgba(245, 158, 11, 0.15)',
+                                    color: '#fef3c7',
+                                  }
+                            }
+                          >
+                            <span className="font-bold mr-1">
+                              {isCorrect
+                                ? 'Penilaian tepat!'
+                                : `Status yang tepat: ${getStructuralConditionStyle(activeCheck.expectedCondition, colorblindMode).label}.`}
+                            </span>
+                            {activeCheck.explanation}
+                          </div>
+                        )}
+
+                        <div className="flex items-center justify-between gap-2 pt-1">
+                          <button
+                            type="button"
+                            disabled={structuralStepIdx === 0}
+                            onClick={() => setStructuralStepIdx((idx) => Math.max(0, idx - 1))}
+                            className="k3-btn k3-btn-slate px-3 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-default"
+                          >
+                            Sebelumnya
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="struct-next-btn"
+                            disabled={structuralStepIdx >= SCHOOL_STRUCTURAL_CHECKS.length - 1}
+                            onClick={() =>
+                              setStructuralStepIdx((idx) =>
+                                Math.min(SCHOOL_STRUCTURAL_CHECKS.length - 1, idx + 1),
+                              )
+                            }
+                            className="k3-btn k3-btn-blue px-3 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-default"
+                          >
+                            Titik Berikutnya
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </div>
+              ) : resultTab === 'kuis' ? (
                 <div data-testid="adaptive-quiz-section" className="flex flex-col gap-3 ui-panel-swap">
                   <div className="k3-recess rounded-lg px-3 py-2 flex items-center justify-between gap-2">
                     <div>
                       <div className="text-xs font-bold text-[#fbbf24]">
-                        Kuis Evaluasi Adaptif
+                        Kuis Keselamatan
                       </div>
                       <div className="text-[11px] text-[#cbd5e1]">
-                        Disusun otomatis dari kesalahan dan langkah penting pada simulasi barusan.
+                        Ulasan singkat dari simulasi yang baru kamu jalani.
                       </div>
                     </div>
                     <span className="font-mono-num text-xs font-bold px-2 py-1 rounded bg-[#0f1b2d] border border-[#f59e0b]/40 text-[#fde68a] shrink-0">
@@ -4533,274 +5503,17 @@ export default function HUD({
                   })}
                 </div>
               ) : resultTab === 'peta' ? (
-                <div data-testid="hazard-map-section" className="flex flex-col gap-3">
-                  {(() => {
-                    const points: HazardMapPoint[] = stats.hazardMap ?? [];
-                    const summary = getHazardMapSummary(points);
-                    const missedPoints = points.filter((p) => !p.cleared);
-                    const activePoint =
-                      points.find((p) => p.id === selectedHazardId) ??
-                      missedPoints[0] ??
-                      points[0] ??
-                      null;
-                    const okColor = colorblindMode ? '#56b4e9' : '#22c55e';
-                    const okFill = colorblindMode ? '#0b3b5c' : '#052e16';
-                    const missColor = colorblindMode ? '#f59e0b' : '#ef4444';
-                    const missFill = colorblindMode ? '#451a03' : '#450a0a';
-
-                    if (points.length === 0) {
-                      return (
-                        <div className="rounded-lg border border-white/15 bg-[#0f1b2d]/70 p-4 text-center text-xs text-[#E2E8F0]/80">
-                          Data peta titik bahaya belum tersedia pada sesi ini.
-                        </div>
-                      );
-                    }
-
-                    const kindLabel = (k: HazardMapPoint['kind']) =>
-                      k === 'gas'
-                        ? 'Gas'
-                        : k === 'fire'
-                          ? 'Api'
-                          : k === 'electric'
-                            ? 'Listrik'
-                            : k === 'smoke'
-                              ? 'Asap'
-                              : k === 'debris'
-                                ? 'Rintangan'
-                                : 'Aman';
-
-                    return (
-                      <>
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="text-xs font-semibold text-[#FFFFFF]">
-                            Peta Titik Bahaya Evakuasi
-                          </span>
-                          <div className="flex items-center gap-1.5 text-[11px] font-semibold">
-                            <span
-                              className="px-2 py-0.5 rounded border"
-                              style={{
-                                borderColor: `${okColor}88`,
-                                backgroundColor: `${okColor}22`,
-                                color: colorblindMode ? '#e0f2fe' : '#86efac',
-                              }}
-                            >
-                              Diamankan: {summary.cleared}
-                            </span>
-                            <span
-                              className="px-2 py-0.5 rounded border"
-                              style={{
-                                borderColor: `${missColor}88`,
-                                backgroundColor: `${missColor}22`,
-                                color: colorblindMode ? '#fde68a' : '#fca5a5',
-                              }}
-                            >
-                              Terlewat: {summary.missed}
-                            </span>
-                          </div>
-                        </div>
-
-                        <div className="grid grid-cols-1 md:grid-cols-[1.1fr_1fr] gap-2.5 items-start">
-                          <div className="rounded-xl border border-white/15 bg-[#041428]/90 p-2">
-                            <svg
-                              viewBox="0 0 100 100"
-                              preserveAspectRatio="xMidYMid meet"
-                              className="w-full h-44 sm:h-48 select-none"
-                              role="img"
-                              aria-label="Peta titik bahaya"
-                            >
-                              {/* Mode-specific architectural backdrop */}
-                              {statsIsTsunami ? (
-                                <>
-                                  <rect x="2" y="2" width="96" height="24" rx="3" fill="#064e3b" fillOpacity="0.45" stroke="#10b981" strokeOpacity="0.4" strokeWidth="0.6" />
-                                  <text x="50" y="9" textAnchor="middle" fill="#6ee7b7" fontSize="3.4" fontWeight="700">BUKIT AMAN</text>
-                                  <rect x="2" y="28" width="96" height="36" rx="3" fill="#1e293b" fillOpacity="0.55" stroke="#64748b" strokeOpacity="0.35" strokeWidth="0.6" />
-                                  <text x="50" y="34" textAnchor="middle" fill="#cbd5e1" fontSize="3.2" fontWeight="600">ZONA DESA</text>
-                                  <rect x="2" y="66" width="96" height="32" rx="3" fill="#0c4a6e" fillOpacity="0.55" stroke="#38bdf8" strokeOpacity="0.4" strokeWidth="0.6" />
-                                  <text x="50" y="94" textAnchor="middle" fill="#7dd3fc" fontSize="3.2" fontWeight="600">PESISIR PANTAI</text>
-                                  <path d="M50 90 L50 14" stroke="#f59e0b" strokeOpacity="0.35" strokeWidth="2.2" strokeDasharray="3 2.2" />
-                                </>
-                              ) : statsIsHouse ? (
-                                <>
-                                  <rect x="6" y="8" width="88" height="62" rx="3" fill="#1e293b" fillOpacity="0.6" stroke="#94a3b8" strokeOpacity="0.45" strokeWidth="0.8" />
-                                  <rect x="6" y="72" width="88" height="22" rx="3" fill="#064e3b" fillOpacity="0.45" stroke="#10b981" strokeOpacity="0.45" strokeWidth="0.7" />
-                                  <line x1="50" y1="8" x2="50" y2="70" stroke="#94a3b8" strokeOpacity="0.3" strokeWidth="0.5" />
-                                  <line x1="6" y1="40" x2="94" y2="40" stroke="#94a3b8" strokeOpacity="0.3" strokeWidth="0.5" />
-                                  <text x="28" y="14" textAnchor="middle" fill="#cbd5e1" fontSize="3">R. KELUARGA</text>
-                                  <text x="72" y="14" textAnchor="middle" fill="#cbd5e1" fontSize="3">DAPUR &amp; LPG</text>
-                                  <text x="50" y="91" textAnchor="middle" fill="#6ee7b7" fontSize="3.2" fontWeight="700">HALAMAN AMAN</text>
-                                </>
-                              ) : statsIsStudent ? (
-                                <>
-                                  <rect x="26" y="20" width="66" height="60" rx="3" fill="#1e293b" fillOpacity="0.6" stroke="#94a3b8" strokeOpacity="0.45" strokeWidth="0.8" />
-                                  <rect x="4" y="20" width="20" height="60" rx="3" fill="#064e3b" fillOpacity="0.48" stroke="#10b981" strokeOpacity="0.45" strokeWidth="0.7" />
-                                  <text x="59" y="27" textAnchor="middle" fill="#cbd5e1" fontSize="3.2" fontWeight="600">KORIDOR &amp; KELAS</text>
-                                  <text x="14" y="84" textAnchor="middle" fill="#6ee7b7" fontSize="2.8" fontWeight="700">LAPANGAN</text>
-                                </>
-                              ) : (
-                                [
-                                  { label: 'LT. 5', y: 7 },
-                                  { label: 'LT. 4', y: 25 },
-                                  { label: 'LT. 3', y: 43 },
-                                  { label: 'LT. 2', y: 61 },
-                                  { label: 'LT. 1', y: 79 },
-                                ].map((band) => (
-                                  <g key={band.label}>
-                                    <rect
-                                      x="4"
-                                      y={band.y}
-                                      width="92"
-                                      height="16"
-                                      rx="2"
-                                      fill={band.label === 'LT. 1' ? '#064e3b' : '#1e293b'}
-                                      fillOpacity="0.5"
-                                      stroke="#94a3b8"
-                                      strokeOpacity="0.32"
-                                      strokeWidth="0.5"
-                                    />
-                                    <text
-                                      x="7.5"
-                                      y={band.y + 5.2}
-                                      fill="#cbd5e1"
-                                      fontSize="3"
-                                      fontWeight="700"
-                                      fillOpacity="0.85"
-                                    >
-                                      {band.label}
-                                    </text>
-                                  </g>
-                                ))
-                              )}
-
-                              {/* Hazard markers */}
-                              {points.map((pt) => {
-                                const isSelected = activePoint?.id === pt.id;
-                                const stroke = pt.cleared ? okColor : missColor;
-                                const fill = pt.cleared ? okFill : missFill;
-                                return (
-                                  <g
-                                    key={pt.id}
-                                    role="button"
-                                    tabIndex={0}
-                                    data-testid={`hazard-pin-${pt.id}`}
-                                    onClick={() => setSelectedHazardId(pt.id)}
-                                    onKeyDown={(e) => {
-                                      if (e.key === 'Enter' || e.key === ' ') {
-                                        e.preventDefault();
-                                        setSelectedHazardId(pt.id);
-                                      }
-                                    }}
-                                    style={{ cursor: 'pointer' }}
-                                  >
-                                    {!pt.cleared && (
-                                      <circle
-                                        cx={pt.normX}
-                                        cy={pt.normY}
-                                        r="5.6"
-                                        fill="none"
-                                        stroke={stroke}
-                                        strokeWidth="0.7"
-                                        strokeOpacity="0.75"
-                                      >
-                                        <animate attributeName="r" values="3.6;6.4;3.6" dur="1.8s" repeatCount="indefinite" />
-                                        <animate attributeName="stroke-opacity" values="0.9;0.1;0.9" dur="1.8s" repeatCount="indefinite" />
-                                      </circle>
-                                    )}
-                                    <circle
-                                      cx={pt.normX}
-                                      cy={pt.normY}
-                                      r={isSelected ? 4.3 : 3.4}
-                                      fill={fill}
-                                      stroke={isSelected ? '#FFFFFF' : stroke}
-                                      strokeWidth={isSelected ? 1.15 : 0.85}
-                                    />
-                                    {pt.cleared ? (
-                                      <path
-                                        d={`M ${pt.normX - 1.4} ${pt.normY} L ${pt.normX - 0.3} ${pt.normY + 1.2} L ${pt.normX + 1.6} ${pt.normY - 1.2}`}
-                                        fill="none"
-                                        stroke={stroke}
-                                        strokeWidth="0.95"
-                                        strokeLinecap="round"
-                                        strokeLinejoin="round"
-                                      />
-                                    ) : (
-                                      <>
-                                        <line x1={pt.normX} y1={pt.normY - 1.5} x2={pt.normX} y2={pt.normY + 0.4} stroke={stroke} strokeWidth="0.95" strokeLinecap="round" />
-                                        <circle cx={pt.normX} cy={pt.normY + 1.6} r="0.55" fill={stroke} />
-                                      </>
-                                    )}
-                                  </g>
-                                );
-                              })}
-                            </svg>
-                          </div>
-
-                          <div className="flex flex-col gap-2">
-                            {activePoint && (
-                              <div
-                                data-testid="hazard-map-selected"
-                                className="rounded-xl border border-white/15 bg-[#041428]/90 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
-                              >
-                                <div className="min-w-0">
-                                  <div className="font-bold text-[#FFFFFF]">{activePoint.label}</div>
-                                  <div className="text-[11px] text-[#cbd5e1]">
-                                    {activePoint.floorLabel} • {kindLabel(activePoint.kind)}
-                                  </div>
-                                </div>
-                                <span
-                                  className="px-2 py-0.5 rounded text-[11px] font-bold shrink-0"
-                                  style={{
-                                    backgroundColor: activePoint.cleared ? `${okColor}28` : `${missColor}28`,
-                                    color: activePoint.cleared
-                                      ? colorblindMode ? '#e0f2fe' : '#86efac'
-                                      : colorblindMode ? '#fde68a' : '#fca5a5',
-                                  }}
-                                >
-                                  {activePoint.cleared ? 'Diamankan' : 'Terlewat'}
-                                </span>
-                              </div>
-                            )}
-
-                            {missedPoints.length > 0 ? (
-                              <div className="flex flex-col gap-1.5">
-                                <div className="text-[11px] font-semibold text-[#fca5a5]">
-                                  Titik Terlewat ({missedPoints.length})
-                                </div>
-                                <div className="flex flex-col gap-1.5 max-h-32 overflow-y-auto pr-0.5">
-                                  {missedPoints.map((mp) => (
-                                    <button
-                                      key={mp.id}
-                                      type="button"
-                                      onClick={() => setSelectedHazardId(mp.id)}
-                                      className="text-left rounded-lg border px-2.5 py-1.5 text-[11px] flex items-center justify-between gap-2 cursor-pointer transition-colors hover:bg-white/5"
-                                      style={{
-                                        borderColor: activePoint?.id === mp.id ? '#FFFFFF' : `${missColor}66`,
-                                        backgroundColor: `${missColor}18`,
-                                      }}
-                                    >
-                                      <span className="font-semibold text-[#FFFFFF] truncate">{mp.label}</span>
-                                      <span className="text-[10px] text-[#cbd5e1] shrink-0">{mp.floorLabel}</span>
-                                    </button>
-                                  ))}
-                                </div>
-                              </div>
-                            ) : (
-                              <div
-                                className="rounded-lg border px-3 py-2 text-center text-xs font-semibold"
-                                style={{
-                                  borderColor: `${okColor}66`,
-                                  backgroundColor: `${okColor}1a`,
-                                  color: colorblindMode ? '#e0f2fe' : '#86efac',
-                                }}
-                              >
-                                Semua titik bahaya aman.
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      </>
-                    );
-                  })()}
-                </div>
+                <RouteReplayMap
+                  stats={stats}
+                  hazardPoints={stats.hazardMap ?? []}
+                  hazardSummary={getHazardMapSummary(stats.hazardMap)}
+                  selectedHazardId={selectedHazardId}
+                  onSelectHazardId={(id) => setSelectedHazardId(id)}
+                  colorblindMode={colorblindMode}
+                  isTsunami={statsIsTsunami}
+                  isHouse={statsIsHouse}
+                  isStudent={statsIsStudent}
+                />
               ) : resultTab === 'timeline' ? (
                 <div data-testid="mistake-timeline-section" className="flex flex-col gap-2">
                   <div className="flex flex-wrap items-center justify-between gap-2 mb-0.5">
@@ -4988,7 +5701,7 @@ export default function HUD({
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div>
                             <div className="text-xs font-semibold text-[#FFFFFF]">
-                              Perbandingan Split Timer per 10 Meter
+                              Catatan Waktu per 10 Meter
                             </div>
                             <div className="text-[11px] text-[#E2E8F0]/75">
                               Total jarak tempuh: {stats.distanceTraveled ?? maxDist}m
@@ -5001,7 +5714,7 @@ export default function HUD({
                             </span>
                             <span className="inline-flex items-center gap-1.5 text-[#f59e0b] font-semibold">
                               <span className="w-3 h-0 border-t-2 border-dashed border-[#F5A623] inline-block" />
-                              Terbaik (PB)
+                              Rekor Terbaik
                             </span>
                           </div>
                         </div>
@@ -5098,7 +5811,7 @@ export default function HUD({
                           <div className="grid grid-cols-4 bg-[#16263c] text-[10px] font-semibold uppercase tracking-wide text-[#E2E8F0]/80 px-2.5 py-1.5">
                             <span>Jarak</span>
                             <span className="text-right">Sesi Ini</span>
-                            <span className="text-right">Terbaik (PB)</span>
+                            <span className="text-right">Rekor Terbaik</span>
                             <span className="text-right">Selisih</span>
                           </div>
                           <div className="divide-y divide-white/10">
@@ -5130,7 +5843,7 @@ export default function HUD({
                                     }`}
                                   >
                                     {delta === null
-                                      ? 'PB'
+                                      ? 'Rekor'
                                       : delta === 0
                                         ? '0.0d'
                                         : `${delta > 0 ? '+' : ''}${delta.toFixed(1)}d`}
@@ -5154,7 +5867,7 @@ export default function HUD({
                   }
                 >
                   <div className="hidden md:block text-xs font-semibold text-[#FFFFFF] mb-2">
-                    Evaluasi Kesiapsiagaan
+                    Catatan Kesiapsiagaan
                   </div>
                   <div className="flex flex-col gap-1.5">
                     {checklistRows.map((item) => (
@@ -5173,6 +5886,26 @@ export default function HUD({
                       </div>
                     ))}
                   </div>
+                  {statsIsStudent && (
+                    <div className="mt-3 rounded-lg border border-[#10b981]/40 bg-[#10b981]/12 p-2.5 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-bold text-[#6ee7b7]">
+                          Langkah Lanjutan Siswa ({structuralSummary.inspectedCount}/{structuralSummary.totalCount})
+                        </div>
+                        <div className="text-[10.5px] text-[#E2E8F0]/85 leading-snug">
+                          Periksa retak kolom, plafon, dan panel listrik sebelum masuk kembali ke kelas.
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid="open-structural-check-cta"
+                        onClick={() => setResultTab('struktur')}
+                        className="k3-btn k3-btn-green px-2.5 py-1.5 rounded-lg text-[11px] font-bold shrink-0 cursor-pointer"
+                      >
+                        Mulai Cek
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 {stats.decisionLog && stats.decisionLog.length > 0 && (
@@ -5181,7 +5914,7 @@ export default function HUD({
                     className={resultTab !== 'log' ? 'hidden md:block' : 'block'}
                   >
                     <div className="hidden md:block text-xs font-semibold text-[#FFFFFF] mb-2">
-                      Log Keputusan Evakuasi
+                      Catatan Keputusanmu
                     </div>
                     <div className="flex flex-col gap-2">
                       {stats.decisionLog.map((entry) => (
@@ -5258,12 +5991,15 @@ export default function HUD({
       {/* Desktop-only Hints Modal */}
       {!isTouchDevice && showHints && (mode === 'title' || mode === 'playing') && (
         <div
-          className="fixed inset-0 z-30 bg-[#091220]/72 flex items-center justify-center p-6 pointer-events-auto"
+          className="fixed inset-0 z-30 bg-[#091220]/72 flex items-center justify-center p-6 pointer-events-auto ui-overlay-enter"
           onClick={() => setShowHints(false)}
         >
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Panduan kontrol"
             data-scrollable="true"
-            className="w-full max-w-xl max-h-[90dvh] overflow-y-auto k3-panel rounded-xl"
+            className="w-full max-w-xl max-h-[90dvh] overflow-y-auto k3-panel rounded-xl ui-modal-enter"
             onClick={(e) => e.stopPropagation()}
             data-testid="hints-modal"
           >
@@ -5283,18 +6019,19 @@ export default function HUD({
             </div>
             <div className="p-5 grid grid-cols-2 gap-x-5 gap-y-2.5 text-xs">
               {[
-                ['WASD / Panah', 'Bergerak 360°'],
-                ['Shift', 'Lari cepat'],
-                ['Mouse', 'Putar kamera bebas'],
-                ['Scroll / + / - / 0', 'Zoom kamera / reset'],
+                ['WASD / Panah', 'Jalan / bergerak'],
+                ['Shift', 'Berlari'],
+                ['Mouse', 'Putar arah pandang'],
+                ['Scroll / + / - / 0', 'Perbesar / perkecil layar'],
                 ['C / Ctrl', 'Merangkak / berdiri'],
-                ['E (Tahan)', 'Bertahan / Lindungi'],
-                ['F (Tahan)', 'Interaksi (Dobrak/APAR/Rekan)'],
-                ['V', 'Kamera 3P / 1P'],
+                ['E (Tahan)', 'Berlindung di tempat'],
+                ['F (Tahan)', 'Pakai alat / bantu orang'],
+                ['Q', 'Tenangkan orang panik'],
+                ['V', 'Ganti sudut pandang'],
                 ['Space', 'Lompat / berdiri'],
-                ['P', 'Jeda simulasi'],
-                ['M', 'Bisukan / nyalakan audio'],
-                ['R', 'Ulangi (Gedung/Sekolah)'],
+                ['P', 'Jeda latihan'],
+                ['M', 'Bisukan / nyalakan suara'],
+                ['R', 'Ulangi dari awal'],
                 ['ESC', 'Tutup / lepas kursor'],
               ].map(([key, label]) => (
                 <div key={key} className="flex items-center justify-between gap-2 border-b border-slate-400/20 pb-1.5">
@@ -5317,7 +6054,7 @@ export default function HUD({
               : challengeMode === 'tsunami'
                 ? 'Mode Tsunami'
                 : isStudentMode
-                  ? `Mode Pelajar ${activeGradeConfig.shortLabel}`
+                  ? `Mode Sekolah ${activeGradeConfig.shortLabel}`
                   : 'Gedung 5 Lantai'
           }
           onCancel={() => setExitConfirmSource(null)}
