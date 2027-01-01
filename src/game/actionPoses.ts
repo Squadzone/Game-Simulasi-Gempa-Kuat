@@ -314,3 +314,105 @@ export function computeActionPose(input: ActionPoseInput): ActionPoseOutput {
     ankleOverrideBlend: 0.65,
   };
 }
+
+export interface JumpArcPoseInput {
+  /** Normalized jump arc progress in [0..1]: 0=takeoff, 0.5=apex hurdle tuck, 1=landing reach. */
+  jumpPhase: number;
+  /** Touchdown cushion progress in [0..1]: 1 right at impact, decays smoothly to 0. */
+  landingRecovery: number;
+}
+
+export interface JumpArcPoseOutput {
+  spinePitch: number;
+  chestPitch: number;
+  neckPitch: number;
+  headPitch: number;
+  leftHipX: number;
+  rightHipX: number;
+  leftKneeX: number;
+  rightKneeX: number;
+  leftShoulder: Vec3Euler;
+  rightShoulder: Vec3Euler;
+  leftElbow: number;
+  rightElbow: number;
+  leftAnkle: number;
+  rightAnkle: number;
+  landingWeight: number;
+  landingHipDrop: number;
+  landingSpinePitch: number;
+  landingHipX: number;
+  landingKneeX: number;
+}
+
+/**
+ * Pure phased jump/vault pose helper for clearing small obstacles smoothly.
+ * Keeps anatomical joint limits (elbows >= 0.1, knees <= 0) across the full arc.
+ */
+export function computeJumpArcPose(input: JumpArcPoseInput): JumpArcPoseOutput {
+  const phase = Number.isFinite(input.jumpPhase) ? clamp01(input.jumpPhase) : 0.5;
+  const recovery = Number.isFinite(input.landingRecovery) ? clamp01(input.landingRecovery) : 0;
+
+  // Segment blend weights: takeoff (0 -> 0.28), apex hurdle tuck (0.28 -> 0.68), landing brace (0.68 -> 1)
+  const toApex = smoothstep(0.06, 0.42, phase);
+  const toLand = smoothstep(0.58, 0.96, phase);
+
+  // Takeoff -> Apex -> Land interpolation
+  const spinePitch = lerp(lerp(-0.18, -0.30, toApex), -0.14, toLand);
+  const chestPitch = lerp(lerp(-0.08, -0.12, toApex), -0.06, toLand);
+  const neckPitch = lerp(lerp(0.14, 0.22, toApex), 0.10, toLand);
+  const headPitch = lerp(lerp(0.02, 0.06, toApex), 0.02, toLand);
+
+  // Staggered hurdle tuck clears low rubble/thresholds cleanly without static mid-air freezing
+  const leftHipX = lerp(lerp(0.76, 1.18, toApex), 0.56, toLand);
+  const rightHipX = lerp(lerp(-0.22, 0.64, toApex), 0.34, toLand);
+  const leftKneeX = lerp(lerp(-0.88, -1.78, toApex), -0.74, toLand);
+  const rightKneeX = lerp(lerp(-0.42, -1.32, toApex), -0.58, toLand);
+
+  // Driving arm swing on takeoff -> wide counter-balance at apex -> bracing forward-out on landing
+  const leftShoulder: Vec3Euler = {
+    x: lerp(lerp(1.48, 1.12, toApex), 0.72, toLand),
+    y: lerp(lerp(-0.10, -0.18, toApex), -0.12, toLand),
+    z: lerp(lerp(-0.24, -0.58, toApex), -0.44, toLand),
+  };
+  const rightShoulder: Vec3Euler = {
+    x: lerp(lerp(0.92, 0.84, toApex), 0.68, toLand),
+    y: lerp(lerp(0.10, 0.18, toApex), 0.12, toLand),
+    z: lerp(lerp(0.28, 0.62, toApex), 0.44, toLand),
+  };
+  const leftElbow = lerp(lerp(0.72, 1.05, toApex), 0.68, toLand);
+  const rightElbow = lerp(lerp(0.84, 1.08, toApex), 0.68, toLand);
+
+  // Pointed toes during takeoff/apex transitioning to dorsiflexed landing readiness
+  const leftAnkle = lerp(lerp(-0.48, -0.36, toApex), 0.14, toLand);
+  const rightAnkle = lerp(lerp(-0.56, -0.42, toApex), 0.12, toLand);
+
+  // Soft eased landing squat cushion
+  const landingWeight = Math.sin(recovery * Math.PI) * 0.62;
+  const landingHipDrop = Math.sin(recovery * Math.PI) * 0.12;
+  const landingSpinePitch = -0.20;
+  const landingHipX = 0.46;
+  const landingKneeX = -0.82;
+
+  return {
+    spinePitch,
+    chestPitch,
+    neckPitch,
+    headPitch,
+    leftHipX,
+    rightHipX,
+    leftKneeX,
+    rightKneeX,
+    leftShoulder,
+    rightShoulder,
+    leftElbow,
+    rightElbow,
+    leftAnkle,
+    rightAnkle,
+    landingWeight,
+    landingHipDrop,
+    landingSpinePitch,
+    landingHipX,
+    landingKneeX,
+  };
+}
+

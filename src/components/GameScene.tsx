@@ -2,6 +2,20 @@ import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
+  pickNpcDialogue,
+  shouldEmitNpcDialogue,
+  type NpcDialogueTrigger,
+  type NpcSpeechBubbleState,
+} from '../game/npcDialogues';
+import {
+  computeDebrisDustProfile,
+  computeLayeredCameraShake,
+} from '../game/shakeAndDust';
+import {
+  computeHudEmitInterval,
+  computeOptimalAnisotropy,
+} from '../game/renderPerf';
+import {
   DEFAULT_MAGNITUDE,
   FLOOR_ELEVATION,
   WORK_SESSION_DURATION,
@@ -15,6 +29,7 @@ import {
   computeCompassHeadingDeg,
   computeEarthquakeDamageProfile,
   computeFloorChevronAngle,
+  resolveNavTargetColors,
   computeFloorPathWaypoints,
   computeNpcTargetSpeed,
   computeSafetyScore,
@@ -27,12 +42,14 @@ import {
   findNearestInteractable,
   generateRunVariation,
   getActiveObjectiveTarget,
+  getChallengeModeConfig,
   getClassroomLabelAt,
   getDangerZoneAt,
   getFloorFromY,
   getFloorLessonToast,
   getFloorObjectiveSteps,
   getMagnitudePreset,
+  getMagnitudeTaskDifficulty,
   getScenarioConfig,
   getSchoolActiveObjectiveTarget,
   getSchoolObjectiveSteps,
@@ -90,7 +107,26 @@ import {
   buildFloor4Scene,
 } from '../game/floorBuilders';
 import { buildSchoolScene } from '../game/schoolBuilder';
+import { buildFloorAnnexRooms } from '../game/annexRooms';
 import { generateRunLayout, type RunLayout } from '../game/runLayout';
+import {
+  createBuildingDynamicEvents,
+  resolveActorSeparation,
+  stepDynamicCollapseEvent,
+  type DynamicRouteEvent,
+} from '../game/dynamicRoutes';
+import {
+  buildDynamicCollapseMesh,
+  createDustBurstSystem,
+  createShortCircuitArcSystem,
+  createSmokePlumeSystem,
+  createStructuralCrackSystem,
+} from '../utils/environmentalFx';
+import {
+  buildBuildingHazardMap,
+  computeCameraPullDampRate,
+  dampScalarExp,
+} from '../game/cascadingHazards';
 import { recordSplitPoint } from '../game/progression';
 import { stepDynamicScatterProp } from '../game/quakeDamageSystem';
 import { populateBuildingOfficeFurniture } from '../game/officeFurniture';
@@ -121,6 +157,7 @@ import {
   RADIO_MESSAGES,
   RadioAlertSystem,
   formatPWaveMessage,
+  type RadioMessageKey,
   type RadioSubtitle,
 } from '../utils/radioAlert';
 import { isMobileTouchLayout } from '../utils/deviceMode';
@@ -278,6 +315,7 @@ export interface HudSnapshot {
     essentialCount: number;
     totalWeightKg: number;
   };
+  npcBubble?: NpcSpeechBubbleState | null;
 }
 
 export interface QuizController {
@@ -305,6 +343,8 @@ export interface TouchInputState {
   holdAction: boolean;
   breachDoor: boolean;
   jumpRequested: boolean;
+  zoomDelta?: number;
+  zoomReset?: boolean;
 }
 
 export interface AssetLoadProgress {
@@ -382,6 +422,11 @@ const _desiredCamPos = new THREE.Vector3();
 const _camDir = new THREE.Vector3();
 const _rayDir = new THREE.Vector3();
 const _smoothCamPos = new THREE.Vector3();
+const _g1pPos = new THREE.Vector3();
+const _g1pLook = new THREE.Vector3();
+const _g3pPos = new THREE.Vector3();
+const _g3pLook = new THREE.Vector3();
+const _gSmoothLook = new THREE.Vector3();
 const _tmpBox = new THREE.Box3();
 const _tmpBoxSize = new THREE.Vector3();
 const _projVec = new THREE.Vector3();
@@ -750,9 +795,9 @@ export default function GameScene({
     const baseMaxDpr = isSoftwareGl
       ? 1
       : isMobile
-        ? Math.min(window.devicePixelRatio || 1, 1.5)
+        ? Math.min(window.devicePixelRatio || 1, 1.25)
         : Math.min(window.devicePixelRatio || 1, 1.5);
-    const minAdaptiveDpr = isSoftwareGl ? 1 : 1.0;
+    const minAdaptiveDpr = isSoftwareGl ? 1 : isMobile ? 0.85 : 1.0;
     let currentDpr = isSoftwareGl ? 0.8 : baseMaxDpr;
     let ewmaFrameMs = 16.6;
     let dprAdjustCooldown = 0;
@@ -769,10 +814,11 @@ export default function GameScene({
     renderer.domElement.setAttribute('data-testid', 'game-canvas');
     mount.appendChild(renderer.domElement);
 
-    const maxAnisotropy = Math.min(
-      isMobile ? 2 : 8,
-      renderer.capabilities.getMaxAnisotropy?.() || 1,
-    );
+    const maxAnisotropy = computeOptimalAnisotropy({
+      isMobile,
+      isSoftwareGl,
+      deviceMax: renderer.capabilities.getMaxAnisotropy?.() || 1,
+    });
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x111a28);
@@ -946,6 +992,7 @@ export default function GameScene({
     const floor3 = buildFloor3Scene(scene, mats, !allowShadows, particleTex); // Floor 3 (y = 7.0)
     const floor2 = buildFloor2Scene(scene, mats, particleTex);                // Floor 2 (y = 3.5)
     const floor1 = buildFloor1Scene(scene, mats, particleTex);                // Floor 1 (y = 0.0)
+    const annexRooms = buildFloorAnnexRooms(scene, mats);                     // Annex wings Lt. 5 - Lt. 1
     const school = buildSchoolScene(scene, mats);                             // School Mode (y = 0.0)
     school.schoolGroup.visible = false;
 
@@ -964,17 +1011,27 @@ export default function GameScene({
 
     const allWalkableZones: WalkableZone3D[] = [
       ...office.walkableZones,
+      ...annexRooms.floor5.walkableZones,
       ...floor4.walkableZones,
+      ...annexRooms.floor4.walkableZones,
       ...floor3.walkableZones,
+      ...annexRooms.floor3.walkableZones,
       ...floor2.walkableZones,
+      ...annexRooms.floor2.walkableZones,
       ...floor1.walkableZones,
+      ...annexRooms.floor1.walkableZones,
     ];
     const allSolidObstacles: AxisBox[] = [
       ...office.solidObstacles,
+      ...annexRooms.floor5.solidObstacles,
       ...floor4.solidObstacles,
+      ...annexRooms.floor4.solidObstacles,
       ...floor3.solidObstacles,
+      ...annexRooms.floor3.solidObstacles,
       ...floor2.solidObstacles,
+      ...annexRooms.floor2.solidObstacles,
       ...floor1.solidObstacles,
+      ...annexRooms.floor1.solidObstacles,
     ];
 
     const schoolObjectivePositions: SchoolObjectivePositions = {
@@ -1083,7 +1140,7 @@ export default function GameScene({
     studentCharacter.setVisible(false);
     scene.add(studentCharacter.root);
 
-    // 6 NPC companion rigs & rescue ground rings (all local Rocketbox assets, including Construction_Male_07)
+    // 11 NPC companion rigs & rescue ground rings (all local Rocketbox assets across main & annex rooms)
     const npcRigDefs: Array<{ id: string; role: CharacterRole }> = [
       { id: 'npc-1', role: 'npc_worker' },
       { id: 'npc-2', role: 'npc_it' },
@@ -1091,6 +1148,11 @@ export default function GameScene({
       { id: 'npc-4', role: 'npc_archive' },
       { id: 'npc-5', role: 'npc_lobby' },
       { id: 'npc-6', role: 'npc_tech' },
+      { id: 'npc-7', role: 'npc_exec' },
+      { id: 'npc-8', role: 'npc_noc' },
+      { id: 'npc-9', role: 'npc_patient' },
+      { id: 'npc-10', role: 'npc_admin' },
+      { id: 'npc-11', role: 'npc_guest' },
     ];
     const npcRigs = new Map<string, { rig: CharacterRig; marker: THREE.Mesh }>();
     const npcMarkerGeo = new THREE.RingGeometry(0.32, 0.44, 24);
@@ -1183,6 +1245,7 @@ export default function GameScene({
     });
     const objBeaconMesh = new THREE.Mesh(objBeaconGeo, objBeaconMat);
     objBeaconMesh.rotation.x = -Math.PI / 2;
+    objBeaconMesh.renderOrder = 5;
     objBeaconMesh.visible = false;
     scene.add(objBeaconMesh);
 
@@ -1224,12 +1287,13 @@ export default function GameScene({
         transparent: true,
         opacity: 0,
         depthWrite: false,
-        blending: THREE.AdditiveBlending,
+        blending: THREE.NormalBlending,
         polygonOffset: true,
         polygonOffsetFactor: -2,
         polygonOffsetUnits: -2,
       });
       const mesh = new THREE.Mesh(chevronGeo, mat);
+      mesh.renderOrder = 6;
       mesh.visible = false;
       scene.add(mesh);
 
@@ -1245,6 +1309,7 @@ export default function GameScene({
         polygonOffsetUnits: -1,
       });
       const halo = new THREE.Mesh(chevronHaloGeo, haloMat);
+      halo.renderOrder = 5;
       halo.visible = false;
       scene.add(halo);
 
@@ -1261,16 +1326,21 @@ export default function GameScene({
         transparent: true,
         opacity: 0,
         depthWrite: false,
-        blending: THREE.AdditiveBlending,
+        blending: THREE.NormalBlending,
         polygonOffset: true,
-        polygonOffsetFactor: -1,
-        polygonOffsetUnits: -1,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
       });
       const rMesh = new THREE.Mesh(trailRibbonGeo, rMat);
+      rMesh.renderOrder = 4;
       rMesh.visible = false;
       scene.add(rMesh);
       trailRibbons.push({ mesh: rMesh, mat: rMat });
     }
+    const trailPointsScratch: Array<{ x: number; z: number }> = Array.from(
+      { length: CHEVRON_COUNT + 1 },
+      () => ({ x: 0, z: 0 }),
+    );
 
     // Active Interactable Highlight Ring & Vertical Marker Halo
     const interactFocusGroup = new THREE.Group();
@@ -1342,27 +1412,35 @@ export default function GameScene({
       return list;
     };
 
-    const floor5Occ = [...collectOccluders(office.floor5Group), ...office.stairW54.occluders];
+    const floor5Occ = [
+      ...collectOccluders(office.floor5Group),
+      ...annexRooms.floor5.occluders,
+      ...office.stairW54.occluders,
+    ];
     const floor4Occ = [
       ...collectOccluders(floor4.floor4Group),
+      ...annexRooms.floor4.occluders,
       ...floor4.occluders,
       ...office.stairW54.occluders,
       ...floor4.stairE43.occluders,
     ];
     const floor3Occ = [
       ...collectOccluders(floor3.floor3Group),
+      ...annexRooms.floor3.occluders,
       ...floor3.occluders,
       ...floor4.stairE43.occluders,
       ...floor3.stairW32.occluders,
     ];
     const floor2Occ = [
       ...collectOccluders(floor2.floor2Group),
+      ...annexRooms.floor2.occluders,
       ...floor2.occluders,
       ...floor3.stairW32.occluders,
       ...floor2.stairE21.occluders,
     ];
     const floor1Occ = [
       ...collectOccluders(floor1.floor1Group),
+      ...annexRooms.floor1.occluders,
       ...floor1.occluders,
       ...floor2.stairE21.occluders,
     ];
@@ -2010,32 +2088,32 @@ export default function GameScene({
     scheduleAssetProgress();
 
     // Floating Dust Particle System (follows active playerY elevation)
-    const DUST_COUNT = isMobile ? 50 : 120;
+    const DUST_COUNT = isMobile ? 76 : 185;
     const dustPositions = new Float32Array(DUST_COUNT * 3);
     const dustSpeeds = new Float32Array(DUST_COUNT * 3);
     for (let i = 0; i < DUST_COUNT; i++) {
       dustPositions[i * 3] = (Math.random() - 0.5) * 10 - 0.2;
       dustPositions[i * 3 + 1] = FLOOR_ELEVATION.floor5 + Math.random() * ROOM_HEIGHT;
       dustPositions[i * 3 + 2] = -3.6 + Math.random() * 11.2;
-      dustSpeeds[i * 3] = (Math.random() - 0.5) * 0.4;
-      dustSpeeds[i * 3 + 1] = 0.25 + Math.random() * 0.55;
-      dustSpeeds[i * 3 + 2] = (Math.random() - 0.5) * 0.4;
+      dustSpeeds[i * 3] = (Math.random() - 0.5) * 0.48;
+      dustSpeeds[i * 3 + 1] = 0.28 + Math.random() * 0.65;
+      dustSpeeds[i * 3 + 2] = (Math.random() - 0.5) * 0.48;
     }
     const dustGeo = new THREE.BufferGeometry();
     dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPositions, 3));
     const dustMat = new THREE.PointsMaterial({
-      color: 0xd8d0c4,
-      size: 0.055,
+      color: 0xd9d1c5,
+      size: 0.06,
       map: particleTex,
       transparent: true,
-      opacity: 0.08,
+      opacity: 0.09,
       depthWrite: false,
       sizeAttenuation: true,
     });
     scene.add(new THREE.Points(dustGeo, dustMat));
 
-    // Door Breach Dust Burst Pool (Floor 5)
-    const BREACH_DUST_COUNT = isMobile ? 12 : 25;
+    // Door Breach & Rubble Crack Dust Burst Pool (reused with zero extra draw calls)
+    const BREACH_DUST_COUNT = isMobile ? 28 : 56;
     const breachDustPos = new Float32Array(BREACH_DUST_COUNT * 3);
     const breachDustVel = new Float32Array(BREACH_DUST_COUNT * 3);
     const breachDustLife = new Float32Array(BREACH_DUST_COUNT);
@@ -2056,6 +2134,108 @@ export default function GameScene({
     });
     scene.add(new THREE.Points(breachDustGeo, breachDustMat));
 
+    // Progressive structural wall & floor cracks (building floors + school wing)
+    const buildingCracks = createStructuralCrackSystem(
+      [
+        { x: -3.2, y: FLOOR_ELEVATION.floor5 + 1.55, z: -3.45, w: 1.9, h: 1.6, rotY: 0, threshold: 0.14 },
+        { x: 2.1, y: FLOOR_ELEVATION.floor5 + 1.45, z: 3.45, w: 1.7, h: 1.5, rotY: Math.PI, threshold: 0.24 },
+        { x: 0.2, y: FLOOR_ELEVATION.floor5 + 0.025, z: 1.1, w: 2.3, h: 2.0, rotX: -Math.PI / 2, threshold: 0.3 },
+        { x: -1.6, y: FLOOR_ELEVATION.floor4 + 1.55, z: 3.72, w: 2.0, h: 1.6, rotY: 0, threshold: 0.22 },
+        { x: 1.4, y: FLOOR_ELEVATION.floor4 + 0.025, z: 6.0, w: 2.6, h: 2.2, rotX: -Math.PI / 2, threshold: 0.34 },
+        { x: 0.6, y: FLOOR_ELEVATION.floor3 + 1.5, z: 8.22, w: 2.1, h: 1.6, rotY: Math.PI, threshold: 0.28 },
+        { x: -1.2, y: FLOOR_ELEVATION.floor3 + 0.025, z: 6.0, w: 2.4, h: 2.1, rotX: -Math.PI / 2, threshold: 0.42 },
+        { x: 1.2, y: FLOOR_ELEVATION.floor2 + 1.5, z: 3.72, w: 1.9, h: 1.5, rotY: 0, threshold: 0.36 },
+        { x: -0.8, y: FLOOR_ELEVATION.floor1 + 1.55, z: 3.72, w: 2.0, h: 1.6, rotY: 0, threshold: 0.46 },
+      ],
+      41,
+    );
+    scene.add(buildingCracks.group);
+
+    const schoolCracks = createStructuralCrackSystem(
+      [
+        { x: 18.0, y: 1.55, z: -5.45, w: 2.0, h: 1.6, rotY: 0, threshold: 0.14 },
+        { x: 12.2, y: 1.5, z: 1.85, w: 2.1, h: 1.6, rotY: Math.PI, threshold: 0.24 },
+        { x: 6.2, y: 1.5, z: -1.85, w: 2.0, h: 1.6, rotY: 0, threshold: 0.34 },
+        { x: 9.5, y: 0.025, z: 0.0, w: 2.5, h: 2.1, rotX: -Math.PI / 2, threshold: 0.26 },
+        { x: 2.1, y: 0.025, z: 0.0, w: 2.3, h: 1.9, rotX: -Math.PI / 2, threshold: 0.42 },
+      ],
+      59,
+    );
+    school.schoolGroup.add(schoolCracks.group);
+
+    const collapseDust = createDustBurstSystem(isMobile ? 48 : 96, 0xd8cfc0, 0.16);
+    scene.add(collapseDust.points);
+
+    // Cascading smoke plumes (Floor 3 kitchen/stove & Floor 2 fire) + short-circuit arcs
+    const buildingSmoke = createSmokePlumeSystem(
+      [
+        { id: 'f3_stove_smoke', x: floor3.stovePos.x, y: FLOOR_ELEVATION.floor3 + 1.05, z: floor3.stovePos.z, spread: 0.9, height: 2.3 },
+        { id: 'f2_fire_smoke', x: floor2.firePos.x, y: FLOOR_ELEVATION.floor2 + 0.85, z: floor2.firePos.z, spread: 0.95, height: 2.4 },
+      ],
+      isMobile ? 16 : 26,
+      0x4b5563,
+      1.4,
+    );
+    scene.add(buildingSmoke.points);
+
+    const buildingArcs = createShortCircuitArcSystem(
+      [
+        { id: 'f4_breaker_arc', x: floor4.breakerPos.x, y: FLOOR_ELEVATION.floor4 + 1.45, z: floor4.breakerPos.z, radius: 5.5 },
+        { id: 'f2_mcb_arc', x: floor2.mcbPos.x, y: FLOOR_ELEVATION.floor2 + 1.45, z: floor2.mcbPos.z, radius: 5.5 },
+      ],
+      !isSoftwareGl,
+    );
+    scene.add(buildingArcs.group);
+
+    const schoolArcs = createShortCircuitArcSystem(
+      [
+        { id: 'sch_power_arc', x: school.powerPanelPos.x, y: 1.45, z: school.powerPanelPos.z, radius: 5.2 },
+      ],
+      !isSoftwareGl,
+    );
+    school.schoolGroup.add(schoolArcs.group);
+
+    // Dynamic corridor collapses on Floor 4 & Floor 3 with clear opposite bypass lane
+    let buildingDynVisuals: Array<{
+      ev: DynamicRouteEvent;
+      vis: ReturnType<typeof buildDynamicCollapseMesh>;
+      parentGroup: THREE.Group;
+      cx: number;
+      cy: number;
+      cz: number;
+    }> = [];
+    const rebuildBuildingDynamicEvents = (seedVal: number) => {
+      for (const old of buildingDynVisuals) {
+        old.vis.dispose();
+        old.parentGroup.remove(old.vis.root);
+      }
+      const evs = createBuildingDynamicEvents(seedVal);
+      buildingDynVisuals = evs.map((ev) => {
+        const parentGroup = ev.floor === 'floor3' ? floor3.floor3Group : floor4.floor4Group;
+        const w = ev.blockerBox.maxX - ev.blockerBox.minX;
+        const d = ev.blockerBox.maxZ - ev.blockerBox.minZ;
+        const h = ev.blockerBox.maxY - ev.blockerBox.minY;
+        const cx = (ev.blockerBox.minX + ev.blockerBox.maxX) * 0.5;
+        const cz = (ev.blockerBox.minZ + ev.blockerBox.maxZ) * 0.5;
+        const cy = ev.blockerBox.minY;
+        const vis = buildDynamicCollapseMesh(
+          w,
+          d,
+          h,
+          ev.detourWaypoint.x,
+          ev.detourWaypoint.z,
+          cx,
+          cz,
+          'concrete',
+        );
+        vis.root.position.set(cx, 0, cz);
+        parentGroup.add(vis.root);
+        return { ev, vis, parentGroup, cx, cy, cz };
+      });
+    };
+    rebuildBuildingDynamicEvents(1);
+    let structuralStress = 0;
+
     const doorCenterX = (office.doorBreachZone.minX + office.doorBreachZone.maxX) * 0.5;
     let breachDustCursor = 0;
     const emitBreachDust = (count: number, speedScale: number) => {
@@ -2071,6 +2251,21 @@ export default function GameScene({
         breachDustVel[i3 + 1] = (0.4 + Math.random() * 1.2) * speedScale;
         breachDustVel[i3 + 2] = (Math.random() > 0.35 ? -1 : 1) * (0.6 + Math.random() * 1.5) * speedScale;
         breachDustLife[i] = 0.55 + Math.random() * 0.65;
+      }
+      breachDustGeo.attributes.position.needsUpdate = true;
+    };
+    const spawnRubbleDustBurst = (x: number, y: number, z: number, count: number, spread = 1.2) => {
+      for (let k = 0; k < count; k++) {
+        const i = breachDustCursor;
+        breachDustCursor = (breachDustCursor + 1) % BREACH_DUST_COUNT;
+        const i3 = i * 3;
+        breachDustPos[i3] = x + (Math.random() - 0.5) * spread;
+        breachDustPos[i3 + 1] = y + (Math.random() - 0.35) * 0.55;
+        breachDustPos[i3 + 2] = z + (Math.random() - 0.5) * spread;
+        breachDustVel[i3] = (Math.random() - 0.5) * 1.9;
+        breachDustVel[i3 + 1] = -0.35 - Math.random() * 0.9;
+        breachDustVel[i3 + 2] = (Math.random() - 0.5) * 1.9;
+        breachDustLife[i] = 0.8 + Math.random() * 0.85;
       }
       breachDustGeo.attributes.position.needsUpdate = true;
     };
@@ -2195,6 +2390,8 @@ export default function GameScene({
     let doorOpenAngle = 0;
     let charYaw = SPAWN_YAW;
     let prevCamMode: 'third' | 'first' = cameraModeRef.current;
+    let camModeBlend = cameraModeRef.current === 'first' ? 0 : 1;
+    let camLookSnapped = true;
     let camSnapped = true;
     let hapticCooldown = 0;
     let pWaveHapticFired = false;
@@ -2236,6 +2433,37 @@ export default function GameScene({
     let lightRubbleTimer = 1.6;
     const npcPanicTimers = new Map<string, number>();
     let npcPanicGlobalCooldown = 0;
+    const npcDialogueLastAt = new Map<string, number>();
+    let npcDialogueGlobalLastAt = -999;
+    let npcDialogueSeed = 0;
+    let activeNpcBubble: {
+      npcId: string;
+      speaker: string;
+      roleLabel?: string;
+      emotion: NpcSpeechBubbleState['emotion'];
+      text: string;
+      ttl: number;
+    } | null = null;
+    const tryEmitNpcDialogue = (
+      speakerNpc: NpcCompanion,
+      trigger: NpcDialogueTrigger,
+      priority: 'normal' | 'high' = 'normal',
+      ttl = 3.8,
+    ) => {
+      const lastNpc = npcDialogueLastAt.get(speakerNpc.id) ?? -999;
+      if (!shouldEmitNpcDialogue(totalTime, npcDialogueGlobalLastAt, lastNpc, priority)) return;
+      const line = pickNpcDialogue(trigger, speakerNpc.role, npcDialogueSeed++);
+      npcDialogueLastAt.set(speakerNpc.id, totalTime);
+      npcDialogueGlobalLastAt = totalTime;
+      activeNpcBubble = {
+        npcId: speakerNpc.id,
+        speaker: speakerNpc.name,
+        roleLabel: speakerNpc.roleLabel,
+        emotion: line.emotion,
+        text: line.text,
+        ttl,
+      };
+    };
     const getNpcVoiceProfile = (
       npcId: string,
       studentMode: boolean,
@@ -2251,16 +2479,21 @@ export default function GameScene({
         };
         return { gender: 'child', voiceSeed: childSeeds[npcId] ?? 0 };
       }
-      // All 6 adult Rocketbox NPC models are male; differentiate pitch/formants per role
-      const adultSeeds: Record<string, number> = {
-        'npc-1': -0.8,
-        'npc-2': 0.55,
-        'npc-3': -0.3,
-        'npc-4': 0.2,
-        'npc-5': -0.55,
-        'npc-6': 0.75,
+      const adultSeeds: Record<string, { gender: 'male' | 'female'; seed: number }> = {
+        'npc-1': { gender: 'male', seed: -0.8 },
+        'npc-2': { gender: 'male', seed: 0.55 },
+        'npc-3': { gender: 'male', seed: -0.3 },
+        'npc-4': { gender: 'male', seed: 0.2 },
+        'npc-5': { gender: 'male', seed: -0.55 },
+        'npc-6': { gender: 'male', seed: 0.75 },
+        'npc-7': { gender: 'female', seed: -0.4 },
+        'npc-8': { gender: 'female', seed: 0.35 },
+        'npc-9': { gender: 'male', seed: -0.15 },
+        'npc-10': { gender: 'female', seed: 0.65 },
+        'npc-11': { gender: 'female', seed: 0.1 },
       };
-      return { gender: 'male', voiceSeed: adultSeeds[npcId] ?? 0 };
+      const profile = adultSeeds[npcId];
+      return { gender: profile?.gender ?? 'male', voiceSeed: profile?.seed ?? 0 };
     };
     let dangerTickTimer = 0;
     let ended = false;
@@ -2778,22 +3011,107 @@ export default function GameScene({
         },
       ];
 
+      if (scenId === 'campaign' || scenId === 'chapter1') {
+        nodes.push(
+          {
+            id: 'npc-7-f5',
+            floor: 'floor5',
+            type: 'npc_rescue',
+            label: 'Ajak Manajer Rapat Timur',
+            hint: 'Dampingi staf dari Ruang Rapat Timur (Lt. 5)',
+            x: annexRooms.floor5.npcSpawn.x,
+            y: FLOOR_ELEVATION.floor5,
+            z: annexRooms.floor5.npcSpawn.z,
+            radius: 2.1,
+            holdDuration: 0.6,
+            progress: 0,
+            status: FLOOR_RANK[startFloor] <= FLOOR_RANK.floor5 ? 'ready' : 'completed',
+            npcId: 'npc-7',
+          },
+          {
+            id: 'npc-8-f4',
+            floor: 'floor4',
+            type: 'npc_rescue',
+            label: 'Ajak Analis NOC Barat',
+            hint: 'Evakuasi analis jaringan dari Ruang NOC IT (Lt. 4)',
+            x: annexRooms.floor4.npcSpawn.x,
+            y: FLOOR_ELEVATION.floor4,
+            z: annexRooms.floor4.npcSpawn.z,
+            radius: 2.1,
+            holdDuration: 0.65,
+            progress: 0,
+            status: FLOOR_RANK[startFloor] <= FLOOR_RANK.floor4 ? 'ready' : 'completed',
+            npcId: 'npc-8',
+          },
+        );
+      }
+      if (scenId === 'campaign' || scenId === 'chapter2') {
+        nodes.push(
+          {
+            id: 'npc-9-f3',
+            floor: 'floor3',
+            type: 'npc_rescue',
+            label: 'Bantu Pasien Ruang Rawat',
+            hint: 'Dampingi pasien keluar dari Ruang Rawat Klinik (Lt. 3)',
+            x: annexRooms.floor3.npcSpawn.x,
+            y: FLOOR_ELEVATION.floor3,
+            z: annexRooms.floor3.npcSpawn.z,
+            radius: 2.2,
+            holdDuration: 0.9,
+            progress: 0,
+            status: FLOOR_RANK[startFloor] <= FLOOR_RANK.floor3 ? 'ready' : 'completed',
+            npcId: 'npc-9',
+          },
+          {
+            id: 'npc-10-f2',
+            floor: 'floor2',
+            type: 'npc_rescue',
+            label: 'Ajak Staf Dokumentasi',
+            hint: 'Panggil staf dari Ruang Dokumentasi Barat (Lt. 2)',
+            x: annexRooms.floor2.npcSpawn.x,
+            y: FLOOR_ELEVATION.floor2,
+            z: annexRooms.floor2.npcSpawn.z,
+            radius: 2.1,
+            holdDuration: 0.6,
+            progress: 0,
+            status: FLOOR_RANK[startFloor] <= FLOOR_RANK.floor2 ? 'ready' : 'completed',
+            npcId: 'npc-10',
+          },
+        );
+      }
       if (scenId === 'campaign' || scenId === 'chapter3') {
-        nodes.push({
-          id: 'npc-5-f1',
-          floor: 'floor1',
-          type: 'npc_rescue',
-          label: 'Selamatkan Pengunjung',
-          hint: 'Ajak pengunjung lobby menuju Titik Kumpul',
-          x: floor1.npc5Spawn.x,
-          y: FLOOR_ELEVATION.floor1,
-          z: floor1.npc5Spawn.z,
-          radius: 2.05,
-          holdDuration: 0.55,
-          progress: 0,
-          status: 'ready',
-          npcId: 'npc-5',
-        });
+        nodes.push(
+          {
+            id: 'npc-5-f1',
+            floor: 'floor1',
+            type: 'npc_rescue',
+            label: 'Selamatkan Pengunjung',
+            hint: 'Ajak pengunjung lobby menuju Titik Kumpul',
+            x: floor1.npc5Spawn.x,
+            y: FLOOR_ELEVATION.floor1,
+            z: floor1.npc5Spawn.z,
+            radius: 2.05,
+            holdDuration: 0.55,
+            progress: 0,
+            status: 'ready',
+            npcId: 'npc-5',
+          },
+          {
+            id: 'npc-11-f1',
+            floor: 'floor1',
+            type: 'npc_rescue',
+            label: 'Ajak Tamu Ruang Tunggu',
+            hint: 'Evakuasi tamu dari Ruang Tunggu & Kafe Timur (Lt. 1)',
+            x: annexRooms.floor1.npcSpawn.x,
+            y: FLOOR_ELEVATION.floor1,
+            z: annexRooms.floor1.npcSpawn.z,
+            radius: 2.1,
+            holdDuration: 0.6,
+            progress: 0,
+            status: 'ready',
+            npcId: 'npc-11',
+          },
+        );
       }
       return nodes;
     };
@@ -3076,10 +3394,15 @@ export default function GameScene({
     const setBuildingHierarchyVisible = (showBuilding: boolean, cullRankVal = 0) => {
       if (!showBuilding) {
         office.floor5Group.visible = false;
+        annexRooms.floor5.group.visible = false;
         floor4.floor4Group.visible = false;
+        annexRooms.floor4.group.visible = false;
         floor3.floor3Group.visible = false;
+        annexRooms.floor3.group.visible = false;
         floor2.floor2Group.visible = false;
+        annexRooms.floor2.group.visible = false;
         floor1.floor1Group.visible = false;
+        annexRooms.floor1.group.visible = false;
         office.stairW54.group.visible = false;
         floor4.stairE43.group.visible = false;
         floor3.stairW32.group.visible = false;
@@ -3091,11 +3414,21 @@ export default function GameScene({
         floor4.stairE43.group.visible = true;
         floor3.stairW32.group.visible = true;
         floor2.stairE21.group.visible = true;
-        office.floor5Group.visible = Math.abs(FLOOR_RANK.floor5 - cullRankVal) <= 1;
-        floor4.floor4Group.visible = Math.abs(FLOOR_RANK.floor4 - cullRankVal) <= 1;
-        floor3.floor3Group.visible = Math.abs(FLOOR_RANK.floor3 - cullRankVal) <= 1;
-        floor2.floor2Group.visible = Math.abs(FLOOR_RANK.floor2 - cullRankVal) <= 1;
-        floor1.floor1Group.visible = Math.abs(FLOOR_RANK.floor1 - cullRankVal) <= 1;
+        const showF5 = Math.abs(FLOOR_RANK.floor5 - cullRankVal) <= 1;
+        const showF4 = Math.abs(FLOOR_RANK.floor4 - cullRankVal) <= 1;
+        const showF3 = Math.abs(FLOOR_RANK.floor3 - cullRankVal) <= 1;
+        const showF2 = Math.abs(FLOOR_RANK.floor2 - cullRankVal) <= 1;
+        const showF1 = Math.abs(FLOOR_RANK.floor1 - cullRankVal) <= 1;
+        office.floor5Group.visible = showF5;
+        annexRooms.floor5.group.visible = showF5;
+        floor4.floor4Group.visible = showF4;
+        annexRooms.floor4.group.visible = showF4;
+        floor3.floor3Group.visible = showF3;
+        annexRooms.floor3.group.visible = showF3;
+        floor2.floor2Group.visible = showF2;
+        annexRooms.floor2.group.visible = showF2;
+        floor1.floor1Group.visible = showF1;
+        annexRooms.floor1.group.visible = showF1;
       }
     };
 
@@ -3123,7 +3456,7 @@ export default function GameScene({
       quizCorrect = 0;
       quizTotal = 0;
       roleBonus = 0;
-      timeRemaining = activeChallenge === 'time_attack' ? 240 : null;
+      timeRemaining = getChallengeModeConfig(activeChallenge).timeLimitSec ?? null;
 
       keys.clear();
       groundY = FLOOR_ELEVATION[startFloor];
@@ -3162,7 +3495,10 @@ export default function GameScene({
       elevatorWarningTimer = 0;
       elevatorSparkTimer = 0;
       elevatorDingTimer = 3.2;
-      doorBreached = !isStudentSession && startFloor !== 'floor5';
+      const magDiff = getMagnitudeTaskDifficulty(targetMagnitudeRef.current);
+      doorBreached = isStudentSession
+        ? !magDiff.schoolDoorJammed
+        : startFloor !== 'floor5';
       doorBreachProgress = doorBreached ? 1 : 0;
       doorCreakTimer = 0;
       doorDustTimer = 0;
@@ -3170,6 +3506,8 @@ export default function GameScene({
       crouchToggle = false;
       interactLockedUntilRelease = false;
       lastInteractNodeId = null;
+      camModeBlend = cameraModeRef.current === 'first' ? 0 : 1;
+      camLookSnapped = true;
       camSnapped = true;
       hapticCooldown = 0;
       pWaveHapticFired = !isStudentSession && startFloor !== 'floor5';
@@ -3213,6 +3551,10 @@ export default function GameScene({
 
       // Generate fresh per-run randomized task/prop slots and NPC spawns (never repeating previous run)
       activeRunLayout = generateRunLayout(undefined, activeRunLayout);
+      structuralStress = 0;
+      buildingCracks.reset();
+      schoolCracks.reset();
+      rebuildBuildingDynamicEvents(activeRunLayout.seed);
       office.applyTaskLayout(activeRunLayout.buildingTasks);
       floor4.applyTaskLayout(activeRunLayout.buildingTasks);
       floor3.applyTaskLayout(activeRunLayout.buildingTasks);
@@ -3230,7 +3572,7 @@ export default function GameScene({
         flags = {
           evacuationOpen: false,
           gasValveClosed: true,
-          powerF5Off: false,
+          powerF5Off: !magDiff.schoolPowerTaskActive,
           liftLockF5: true,
           breakerF4Off: true,
           upsF4Off: true,
@@ -3248,6 +3590,20 @@ export default function GameScene({
           wireBarrierF1: true,
         };
         interactables = createSchoolInteractables();
+        for (const node of interactables) {
+          if (node.holdDuration > 0.35) {
+            node.holdDuration = Math.max(
+              0.45,
+              Number((node.holdDuration * magDiff.holdDurationScale).toFixed(2)),
+            );
+          }
+          if (node.id === 'door-breach-f5' && !magDiff.schoolDoorJammed) {
+            node.status = 'completed';
+          }
+          if (node.id === 'power-panel-school' && !magDiff.schoolPowerTaskActive) {
+            node.status = 'completed';
+          }
+        }
         playerX = school.spawnPos.x;
         playerZ = school.spawnPos.z;
         yaw = school.spawnPos.yaw;
@@ -3262,24 +3618,37 @@ export default function GameScene({
           evacuationOpen: startFloor !== 'floor5',
           gasValveClosed: startFloor !== 'floor5',
           powerF5Off: startFloor !== 'floor5',
-          liftLockF5: startFloor !== 'floor5',
+          liftLockF5: startFloor !== 'floor5' || !magDiff.buildingLiftLockActive,
           breakerF4Off: FLOOR_RANK[startFloor] > FLOOR_RANK.floor4,
-          upsF4Off: FLOOR_RANK[startFloor] > FLOOR_RANK.floor4,
+          upsF4Off: FLOOR_RANK[startFloor] > FLOOR_RANK.floor4 || !magDiff.buildingUpsTaskActive,
           alarmF4Pulled: FLOOR_RANK[startFloor] > FLOOR_RANK.floor4,
           stoveF3Off: FLOOR_RANK[startFloor] > FLOOR_RANK.floor3,
           valveF3Closed: FLOOR_RANK[startFloor] > FLOOR_RANK.floor3,
-          spillMarkF3: FLOOR_RANK[startFloor] > FLOOR_RANK.floor3,
+          spillMarkF3: FLOOR_RANK[startFloor] > FLOOR_RANK.floor3 || !magDiff.buildingSpillMarkActive,
           hasExtinguisher: startFloor === 'floor1',
           fireExtinguished: startFloor === 'floor1',
           mcbShutOff: startFloor === 'floor1',
-          doorLatchF2Opened: startFloor === 'floor1',
+          doorLatchF2Opened: startFloor === 'floor1' || !magDiff.buildingDoorLatchActive,
           doorReleased: false,
           hasGoBag: false,
           mainDoorOpened: false,
-          wireBarrierF1: false,
+          wireBarrierF1: !magDiff.buildingWireBarrierActive,
         };
 
         interactables = createInteractables(scenId, startFloor);
+        for (const node of interactables) {
+          if (node.holdDuration > 0.35) {
+            node.holdDuration = Math.max(
+              0.45,
+              Number((node.holdDuration * magDiff.holdDurationScale).toFixed(2)),
+            );
+          }
+          if (node.type === 'lift_lock_f5' && !magDiff.buildingLiftLockActive) node.status = 'completed';
+          if (node.type === 'ups_f4' && !magDiff.buildingUpsTaskActive) node.status = 'completed';
+          if (node.type === 'spill_mark_f3' && !magDiff.buildingSpillMarkActive) node.status = 'completed';
+          if (node.type === 'door_latch_f2' && !magDiff.buildingDoorLatchActive) node.status = 'completed';
+          if (node.type === 'wire_barrier_f1' && !magDiff.buildingWireBarrierActive) node.status = 'completed';
+        }
 
         if (startFloor === 'floor5') {
           if (workActive) {
@@ -3364,29 +3733,39 @@ export default function GameScene({
         const bN = activeRunLayout.buildingNpcs;
         npcs = [
           makeNpc('npc-1', 'Rekan Kerja (Lt. 5)', 'floor5', bN['npc-1'].x, bN['npc-1'].z, bN['npc-1'].yaw, 0, 'worker', 'Sigap', 1.06),
-          makeNpc('npc-2', 'Teknisi Server IT', 'floor4', bN['npc-2'].x, bN['npc-2'].z, bN['npc-2'].yaw, 1, 'panicked', 'Panik', 0.94),
+          makeNpc('npc-7', 'Manajer (R. Rapat Timur)', 'floor5', annexRooms.floor5.npcSpawn.x, annexRooms.floor5.npcSpawn.z, annexRooms.floor5.npcSpawn.yaw, 1, 'support', 'Koordinator', 1.0),
+          makeNpc('npc-2', 'Teknisi Server IT', 'floor4', bN['npc-2'].x, bN['npc-2'].z, bN['npc-2'].yaw, 2, 'panicked', 'Panik', 0.94),
+          makeNpc('npc-8', 'Analis NOC (Lt. 4)', 'floor4', annexRooms.floor4.npcSpawn.x, annexRooms.floor4.npcSpawn.z, annexRooms.floor4.npcSpawn.yaw, 3, 'technician', 'Sigap', 1.02),
         ];
       } else if (scenId === 'chapter2') {
         const bN = activeRunLayout.buildingNpcs;
         npcs = [
           makeNpc('npc-3', 'Staf Klinik', 'floor3', bN['npc-3'].x, bN['npc-3'].z, bN['npc-3'].yaw, 0, 'injured', 'Cedera Ringan', 0.84),
-          makeNpc('npc-4', 'Petugas Arsip', 'floor2', bN['npc-4'].x, bN['npc-4'].z, bN['npc-4'].yaw, 1, 'support', 'Koordinator', 1.02),
-          makeNpc('npc-6', 'Teknisi Fasilitas', 'floor2', bN['npc-6'].x, bN['npc-6'].z, bN['npc-6'].yaw, 2, 'technician', 'Perlu P3K', 0.86),
+          makeNpc('npc-9', 'Pasien (R. Rawat)', 'floor3', annexRooms.floor3.npcSpawn.x, annexRooms.floor3.npcSpawn.z, annexRooms.floor3.npcSpawn.yaw, 1, 'senior', 'Pendampingan', 0.8),
+          makeNpc('npc-4', 'Petugas Arsip', 'floor2', bN['npc-4'].x, bN['npc-4'].z, bN['npc-4'].yaw, 2, 'support', 'Koordinator', 1.02),
+          makeNpc('npc-6', 'Teknisi Fasilitas', 'floor2', bN['npc-6'].x, bN['npc-6'].z, bN['npc-6'].yaw, 3, 'technician', 'Perlu P3K', 0.86),
+          makeNpc('npc-10', 'Staf Dokumentasi', 'floor2', annexRooms.floor2.npcSpawn.x, annexRooms.floor2.npcSpawn.z, annexRooms.floor2.npcSpawn.yaw, 4, 'worker', 'Sigap', 1.0),
         ];
       } else if (scenId === 'chapter3') {
         const bN = activeRunLayout.buildingNpcs;
         npcs = [
           makeNpc('npc-5', 'Pengunjung Lobby', 'floor1', bN['npc-5'].x, bN['npc-5'].z, bN['npc-5'].yaw, 0, 'senior', 'Pendampingan', 0.8),
+          makeNpc('npc-11', 'Tamu (R. Tunggu)', 'floor1', annexRooms.floor1.npcSpawn.x, annexRooms.floor1.npcSpawn.z, annexRooms.floor1.npcSpawn.yaw, 1, 'panicked', 'Panik', 0.94),
         ];
       } else {
         const bN = activeRunLayout.buildingNpcs;
         npcs = [
           makeNpc('npc-1', 'Rekan Kerja (Lt. 5)', 'floor5', bN['npc-1'].x, bN['npc-1'].z, bN['npc-1'].yaw, 0, 'worker', 'Sigap', 1.06, FLOOR_RANK[startFloor] > FLOOR_RANK.floor5),
-          makeNpc('npc-2', 'Teknisi Server IT', 'floor4', bN['npc-2'].x, bN['npc-2'].z, bN['npc-2'].yaw, 1, 'panicked', 'Panik', 0.94, FLOOR_RANK[startFloor] > FLOOR_RANK.floor4),
-          makeNpc('npc-3', 'Staf Klinik', 'floor3', bN['npc-3'].x, bN['npc-3'].z, bN['npc-3'].yaw, 2, 'injured', 'Cedera Ringan', 0.84, FLOOR_RANK[startFloor] > FLOOR_RANK.floor3),
-          makeNpc('npc-4', 'Petugas Arsip', 'floor2', bN['npc-4'].x, bN['npc-4'].z, bN['npc-4'].yaw, 3, 'support', 'Koordinator', 1.02, FLOOR_RANK[startFloor] > FLOOR_RANK.floor2),
-          makeNpc('npc-6', 'Teknisi Fasilitas', 'floor2', bN['npc-6'].x, bN['npc-6'].z, bN['npc-6'].yaw, 4, 'technician', 'Perlu P3K', 0.86, FLOOR_RANK[startFloor] > FLOOR_RANK.floor2),
-          makeNpc('npc-5', 'Pengunjung Lobby', 'floor1', bN['npc-5'].x, bN['npc-5'].z, bN['npc-5'].yaw, 5, 'senior', 'Pendampingan', 0.8, false),
+          makeNpc('npc-7', 'Manajer (R. Rapat Timur)', 'floor5', annexRooms.floor5.npcSpawn.x, annexRooms.floor5.npcSpawn.z, annexRooms.floor5.npcSpawn.yaw, 1, 'support', 'Koordinator', 1.0, FLOOR_RANK[startFloor] > FLOOR_RANK.floor5),
+          makeNpc('npc-2', 'Teknisi Server IT', 'floor4', bN['npc-2'].x, bN['npc-2'].z, bN['npc-2'].yaw, 2, 'panicked', 'Panik', 0.94, FLOOR_RANK[startFloor] > FLOOR_RANK.floor4),
+          makeNpc('npc-8', 'Analis NOC (Lt. 4)', 'floor4', annexRooms.floor4.npcSpawn.x, annexRooms.floor4.npcSpawn.z, annexRooms.floor4.npcSpawn.yaw, 3, 'technician', 'Sigap', 1.02, FLOOR_RANK[startFloor] > FLOOR_RANK.floor4),
+          makeNpc('npc-3', 'Staf Klinik', 'floor3', bN['npc-3'].x, bN['npc-3'].z, bN['npc-3'].yaw, 4, 'injured', 'Cedera Ringan', 0.84, FLOOR_RANK[startFloor] > FLOOR_RANK.floor3),
+          makeNpc('npc-9', 'Pasien (R. Rawat)', 'floor3', annexRooms.floor3.npcSpawn.x, annexRooms.floor3.npcSpawn.z, annexRooms.floor3.npcSpawn.yaw, 5, 'senior', 'Pendampingan', 0.8, FLOOR_RANK[startFloor] > FLOOR_RANK.floor3),
+          makeNpc('npc-4', 'Petugas Arsip', 'floor2', bN['npc-4'].x, bN['npc-4'].z, bN['npc-4'].yaw, 6, 'support', 'Koordinator', 1.02, FLOOR_RANK[startFloor] > FLOOR_RANK.floor2),
+          makeNpc('npc-6', 'Teknisi Fasilitas', 'floor2', bN['npc-6'].x, bN['npc-6'].z, bN['npc-6'].yaw, 7, 'technician', 'Perlu P3K', 0.86, FLOOR_RANK[startFloor] > FLOOR_RANK.floor2),
+          makeNpc('npc-10', 'Staf Dokumentasi', 'floor2', annexRooms.floor2.npcSpawn.x, annexRooms.floor2.npcSpawn.z, annexRooms.floor2.npcSpawn.yaw, 8, 'worker', 'Sigap', 1.0, FLOOR_RANK[startFloor] > FLOOR_RANK.floor2),
+          makeNpc('npc-5', 'Pengunjung Lobby', 'floor1', bN['npc-5'].x, bN['npc-5'].z, bN['npc-5'].yaw, 9, 'senior', 'Pendampingan', 0.8, false),
+          makeNpc('npc-11', 'Tamu (R. Tunggu)', 'floor1', annexRooms.floor1.npcSpawn.x, annexRooms.floor1.npcSpawn.z, annexRooms.floor1.npcSpawn.yaw, 10, 'panicked', 'Panik', 0.94, false),
         ];
       }
 
@@ -3459,12 +3838,15 @@ export default function GameScene({
       lightRubbleTimer = 1.6;
       npcPanicTimers.clear();
       npcPanicGlobalCooldown = 0;
+      npcDialogueLastAt.clear();
+      npcDialogueGlobalLastAt = -999;
+      activeNpcBubble = null;
 
       // Reset School 1-story objects
-      school.doorPivot.rotation.y = 0;
-      school.powerHandle.rotation.x = 0;
-      school.powerLedMat.color.setHex(0xd92d20);
-      school.powerLedMat.emissive.setHex(0xd92d20);
+      school.doorPivot.rotation.y = isStudentSession && doorBreached ? -Math.PI * 0.68 : 0;
+      school.powerHandle.rotation.x = isStudentSession && flags.powerF5Off ? -0.9 : 0;
+      school.powerLedMat.color.setHex(isStudentSession && flags.powerF5Off ? 0x16a34a : 0xd92d20);
+      school.powerLedMat.emissive.setHex(isStudentSession && flags.powerF5Off ? 0x16a34a : 0xd92d20);
       school.alarmHandle.rotation.z = 0;
       school.alarmLedMat.color.setHex(0xf5a623);
       school.alarmLedMat.emissive.setHex(0xf5a623);
@@ -3477,6 +3859,10 @@ export default function GameScene({
       activeRunVariant.schoolGlassSide = activeRunLayout.microEvents.schoolGlassSide;
       arcBurstTimer = activeRunVariant.arcIntervalSec;
       school.applyRunVariant(activeRunVariant);
+      floor4.variantRubbleGroup.visible = magDiff.corridorRubbleActive;
+      floor3.variantRubbleGroup.visible = magDiff.corridorRubbleActive;
+      floor2.variantRubbleGroup.visible = magDiff.corridorRubbleActive;
+      floor1.variantRubbleGroup.visible = magDiff.corridorRubbleActive;
       floor4.variantRubbleGroup.position.z = activeRunVariant.buildingRubbleZ;
       floor3.variantRubbleGroup.position.z = Math.max(4.8, activeRunVariant.buildingRubbleZ - 0.3);
       floor2.variantRubbleGroup.position.z = Math.max(4.8, activeRunVariant.buildingRubbleZ - 0.6);
@@ -3832,66 +4218,84 @@ export default function GameScene({
     };
 
     const countHazards = (scenId: ScenarioId) => {
+      const magDiff = getMagnitudeTaskDifficulty(targetMagnitudeRef.current);
       if (isStudentSession) {
+        const powerActive = magDiff.schoolPowerTaskActive;
         return {
           cleared:
-            (flags.powerF5Off ? 1 : 0) +
+            (powerActive && flags.powerF5Off ? 1 : 0) +
             (flags.hasGoBag ? 1 : 0) +
             (flags.alarmF4Pulled ? 1 : 0),
-          total: 3,
+          total: 2 + (powerActive ? 1 : 0),
         };
       }
       if (scenId === 'chapter1') {
+        const liftActive = magDiff.buildingLiftLockActive;
+        const upsActive = magDiff.buildingUpsTaskActive;
         return {
           cleared:
             (flags.gasValveClosed ? 1 : 0) +
             (flags.powerF5Off ? 1 : 0) +
-            (flags.liftLockF5 ? 1 : 0) +
+            (liftActive && flags.liftLockF5 ? 1 : 0) +
             (flags.breakerF4Off ? 1 : 0) +
-            (flags.upsF4Off ? 1 : 0) +
+            (upsActive && flags.upsF4Off ? 1 : 0) +
             (flags.alarmF4Pulled ? 1 : 0),
-          total: 6,
+          total: 4 + (liftActive ? 1 : 0) + (upsActive ? 1 : 0),
         };
       }
       if (scenId === 'chapter2') {
+        const spillActive = magDiff.buildingSpillMarkActive;
+        const latchActive = magDiff.buildingDoorLatchActive;
         return {
           cleared:
             (flags.stoveF3Off ? 1 : 0) +
             (flags.valveF3Closed ? 1 : 0) +
-            (flags.spillMarkF3 ? 1 : 0) +
+            (spillActive && flags.spillMarkF3 ? 1 : 0) +
             (flags.fireExtinguished ? 1 : 0) +
             (flags.mcbShutOff ? 1 : 0) +
-            (flags.doorLatchF2Opened ? 1 : 0),
-          total: 6,
+            (latchActive && flags.doorLatchF2Opened ? 1 : 0),
+          total: 4 + (spillActive ? 1 : 0) + (latchActive ? 1 : 0),
         };
       }
       if (scenId === 'chapter3') {
+        const wireActive = magDiff.buildingWireBarrierActive;
         return {
           cleared:
             (flags.doorReleased ? 1 : 0) +
             (flags.hasGoBag ? 1 : 0) +
-            (flags.wireBarrierF1 ? 1 : 0),
-          total: 3,
+            (wireActive && flags.wireBarrierF1 ? 1 : 0),
+          total: 2 + (wireActive ? 1 : 0),
         };
       }
+      const liftActive = magDiff.buildingLiftLockActive;
+      const upsActive = magDiff.buildingUpsTaskActive;
+      const spillActive = magDiff.buildingSpillMarkActive;
+      const latchActive = magDiff.buildingDoorLatchActive;
+      const wireActive = magDiff.buildingWireBarrierActive;
       return {
         cleared:
           (flags.gasValveClosed ? 1 : 0) +
           (flags.powerF5Off ? 1 : 0) +
-          (flags.liftLockF5 ? 1 : 0) +
+          (liftActive && flags.liftLockF5 ? 1 : 0) +
           (flags.breakerF4Off ? 1 : 0) +
-          (flags.upsF4Off ? 1 : 0) +
+          (upsActive && flags.upsF4Off ? 1 : 0) +
           (flags.alarmF4Pulled ? 1 : 0) +
           (flags.stoveF3Off ? 1 : 0) +
           (flags.valveF3Closed ? 1 : 0) +
-          (flags.spillMarkF3 ? 1 : 0) +
+          (spillActive && flags.spillMarkF3 ? 1 : 0) +
           (flags.fireExtinguished ? 1 : 0) +
           (flags.mcbShutOff ? 1 : 0) +
-          (flags.doorLatchF2Opened ? 1 : 0) +
+          (latchActive && flags.doorLatchF2Opened ? 1 : 0) +
           (flags.doorReleased ? 1 : 0) +
           (flags.hasGoBag ? 1 : 0) +
-          (flags.wireBarrierF1 ? 1 : 0),
-        total: 15,
+          (wireActive && flags.wireBarrierF1 ? 1 : 0),
+        total:
+          10 +
+          (liftActive ? 1 : 0) +
+          (upsActive ? 1 : 0) +
+          (spillActive ? 1 : 0) +
+          (latchActive ? 1 : 0) +
+          (wireActive ? 1 : 0),
       };
     };
 
@@ -3905,7 +4309,7 @@ export default function GameScene({
           stayedInsideDuringPeak: !exitedDuringPeak,
           protectedDuringAftershock: true,
           avoidedElevator: true,
-          neutralizedHazards: hz.cleared >= 2 || (flags.powerF5Off && flags.alarmF4Pulled),
+          neutralizedHazards: hz.cleared >= Math.min(2, hz.total),
           rescuedSurvivors: npcs.length === 0 || savedCount >= 1,
           reachedAssemblyPoint: completed,
         };
@@ -3987,9 +4391,11 @@ export default function GameScene({
         ? buildStudentDecisionLog(decisionInput)
         : buildDecisionLog(decisionInput);
 
+      const timeAttackLimitSec =
+        getChallengeModeConfig('time_attack').timeLimitSec ?? 420;
       const timeBonus =
         completed && challengeModeRef.current === 'time_attack' && timeRemaining !== null
-          ? Math.round(Math.min(15, (timeRemaining / 240) * 15))
+          ? Math.round(Math.min(15, (timeRemaining / timeAttackLimitSec) * 15))
           : 0;
       const quizBonus = Math.min(10, quizCorrect * 2);
       const totalScore = isStudentSession
@@ -4029,6 +4435,7 @@ export default function GameScene({
         timeline: timelineEvents,
         splitTimes,
         distanceTraveled: Math.round(distanceTraveled),
+        hazardMap: buildBuildingHazardMap(flags, isStudentSession),
       };
       callbacksRef.current.onGameEnd(stats);
     };
@@ -4081,6 +4488,7 @@ export default function GameScene({
 
     const onKeyDown = (e: KeyboardEvent) => {
       const code = e.code;
+      const activePlay = modeRef.current === 'playing' && !briefingPausedRef.current;
       if (
         code === 'Space' ||
         code === 'ArrowUp' ||
@@ -4088,29 +4496,47 @@ export default function GameScene({
         code === 'ArrowLeft' ||
         code === 'ArrowRight'
       ) {
-        if (modeRef.current === 'playing' && !briefingPausedRef.current) e.preventDefault();
+        if (activePlay) e.preventDefault();
       }
       if (code === 'KeyM' && !e.repeat) {
         callbacksRef.current.onToggleMute();
         return;
       }
-      if (code === 'KeyV' && !e.repeat && modeRef.current === 'playing' && !briefingPausedRef.current) {
+      if (code === 'KeyV' && !e.repeat && activePlay) {
         if (!workActive) {
           callbacksRef.current.onToggleCameraMode();
         }
         return;
       }
+      if (activePlay && (code === 'Equal' || code === 'NumpadAdd')) {
+        e.preventDefault();
+        targetCamZoom = THREE.MathUtils.clamp(targetCamZoom - 0.16, 0.65, 2.1);
+        return;
+      }
+      if (activePlay && (code === 'Minus' || code === 'NumpadSubtract')) {
+        e.preventDefault();
+        targetCamZoom = THREE.MathUtils.clamp(targetCamZoom + 0.16, 0.65, 2.1);
+        return;
+      }
+      if (activePlay && (code === 'Digit0' || code === 'Numpad0') && !e.repeat) {
+        e.preventDefault();
+        targetCamZoom = 1.12;
+        return;
+      }
       if ((code === 'Escape' || code === 'KeyP') && !e.repeat) {
-        if (modeRef.current === 'playing' || modeRef.current === 'paused') {
-          if (!briefingPausedRef.current) callbacksRef.current.onTogglePause();
+        if (
+          (modeRef.current === 'playing' && !briefingPausedRef.current) ||
+          modeRef.current === 'paused'
+        ) {
+          callbacksRef.current.onTogglePause();
         }
         return;
       }
-      if (code === 'KeyR' && !e.repeat && modeRef.current !== 'title') {
+      if (code === 'KeyR' && !e.repeat && modeRef.current !== 'title' && !briefingPausedRef.current) {
         callbacksRef.current.onRequestRestart();
         return;
       }
-      if (modeRef.current === 'playing' && !briefingPausedRef.current) {
+      if (activePlay) {
         audio.init();
         radio.unlock();
         if (!workActive) {
@@ -4126,8 +4552,6 @@ export default function GameScene({
             }
           }
         }
-      }
-      if (modeRef.current === 'playing' && !briefingPausedRef.current) {
         keys.add(code);
       }
     };
@@ -4237,6 +4661,7 @@ export default function GameScene({
         const t0 = e.touches[0];
         const t1 = e.touches[1];
         if (isZoomSurface(t0.target) && isZoomSurface(t1.target)) {
+          isDraggingLook = false;
           isPinchingZoom = true;
           pinchLastDist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
         }
@@ -5085,6 +5510,7 @@ export default function GameScene({
               if (injuredTarget) {
                 injuredTarget.hp = Math.min(100, injuredTarget.hp + 38);
                 injuredTarget.status = 'following';
+                tryEmitNpcDialogue(injuredTarget, 'rescued', 'high', 4.0);
                 addFocus(7);
                 roleBonus += 3;
                 audio.playNpcRescueChime();
@@ -5101,6 +5527,7 @@ export default function GameScene({
               if (targetNpc && targetNpc.status === 'trapped') {
                 const followingCount = npcs.filter((n) => n.status !== 'trapped').length;
                 targetNpc.status = 'following';
+                tryEmitNpcDialogue(targetNpc, 'rescued', 'high', 4.2);
                 targetNpc.followSlotIndex = followingCount;
                 targetNpc.trailCursor = Math.max(0, playerTrail.length - 1);
                 if (targetNpc.role === 'technician') {
@@ -5616,8 +6043,95 @@ export default function GameScene({
         dz += noise.z * 16 * dt;
       }
 
+      // Update progressive structural wall/floor cracks, collapse dust & dynamic branching corridor collapses
+      if (isPlayingActive && effectiveIntensity > 0.05) {
+        structuralStress = Math.min(1, structuralStress + effectiveIntensity * dt * 0.12);
+      }
+      buildingCracks.group.visible = !isStudentSession;
+      if (isStudentSession) {
+        schoolCracks.update(structuralStress, dt);
+      } else {
+        buildingCracks.update(structuralStress, dt);
+      }
+      collapseDust.updateAmbient(
+        playerX,
+        groundY,
+        playerZ,
+        3.2,
+        effectiveIntensity > 0.08 ? effectiveIntensity * 0.75 : 0,
+        dt,
+      );
+
+      // Step cascading smoke plumes & short-circuit electric arcs across building/school
+      const activeBuildingSmoke = new Set<string>();
+      const activeBuildingArcs = new Set<string>();
+      const activeSchoolArcs = new Set<string>();
+      if (!isStudentSession && flags.evacuationOpen) {
+        if (!flags.stoveF3Off) activeBuildingSmoke.add('f3_stove_smoke');
+        if (!flags.fireExtinguished) activeBuildingSmoke.add('f2_fire_smoke');
+        if (!flags.breakerF4Off) activeBuildingArcs.add('f4_breaker_arc');
+        if (!flags.mcbShutOff) activeBuildingArcs.add('f2_mcb_arc');
+      } else if (isStudentSession && flags.evacuationOpen && !flags.powerF5Off) {
+        activeSchoolArcs.add('sch_power_arc');
+      }
+      buildingSmoke.update(activeBuildingSmoke, totalTime, dt);
+      buildingArcs.update(activeBuildingArcs, totalTime);
+      schoolArcs.update(activeSchoolArcs, totalTime);
+
+      const dynamicSolidBoxes: AxisBox[] = [];
+      if (!isStudentSession) {
+        for (const item of buildingDynVisuals) {
+          const sameFloor = activeFloor === item.ev.floor;
+          const stepRes = stepDynamicCollapseEvent(
+            item.ev,
+            playerX,
+            playerZ,
+            isPlayingActive && sameFloor && flags.evacuationOpen,
+            dt,
+          );
+          if (stepRes.justTriggered) {
+            item.vis.fallingGroup.visible = true;
+            item.vis.detourGroup.visible = true;
+            audio.playDebrisImpact(0.95);
+            collapseDust.triggerBurst(item.cx, item.cy + 0.5, item.cz, 2.0);
+            radio.broadcast(
+              `Plafon koridor runtuh! Ambil ${item.ev.detourLabel}.`,
+              'danger',
+              'danger',
+              4200,
+              isStudentSession ? 'schoolDetourHint' : 'aftershock',
+            );
+          }
+          if (stepRes.justLanded) {
+            collapseDust.triggerBurst(item.cx, item.cy + 0.25, item.cz, 2.4);
+            audio.playDebrisImpact(0.88);
+          }
+          if (item.ev.state !== 'armed') {
+            item.vis.fallingGroup.visible = true;
+            item.vis.detourGroup.visible = true;
+            item.vis.fallingGroup.position.y = (1 - item.ev.fallProgress) * 2.65;
+            item.vis.detourGroup.position.y = 0.02 + Math.sin(totalTime * 4.5) * 0.015;
+          }
+          if (stepRes.isSolid) {
+            dynamicSolidBoxes.push({
+              id: item.ev.id,
+              minX: item.ev.blockerBox.minX,
+              maxX: item.ev.blockerBox.maxX,
+              minZ: item.ev.blockerBox.minZ,
+              maxZ: item.ev.blockerBox.maxZ,
+              minY: item.ev.blockerBox.minY,
+              maxY: item.ev.blockerBox.maxY,
+            });
+          }
+        }
+      }
+
       const activeWalkableZones = isStudentSession ? school.walkableZones : allWalkableZones;
-      const activeSolidObstacles = isStudentSession ? school.solidObstacles : allSolidObstacles;
+      const activeSolidObstacles = isStudentSession
+        ? school.solidObstacles
+        : dynamicSolidBoxes.length > 0
+          ? [...allSolidObstacles, ...dynamicSolidBoxes]
+          : allSolidObstacles;
 
       if (isPlayingActive) {
         let nextX = playerX + dx;
@@ -5632,7 +6146,12 @@ export default function GameScene({
             nextX = 15.7;
           }
           if (!isCrouching && !underLowObstacle && isPointInBox(nextX, nextZ, school.lowCeilingZone)) {
-            nextX = playerX;
+            if (!isPointInBox(nextX, playerZ, school.lowCeilingZone)) nextZ = playerZ;
+            else if (!isPointInBox(playerX, nextZ, school.lowCeilingZone)) nextX = playerX;
+            else {
+              nextX = playerX;
+              nextZ = playerZ;
+            }
           }
           if (
             !flags.mainDoorOpened &&
@@ -5675,7 +6194,12 @@ export default function GameScene({
             nextZ = ROOM_HALF_D - 0.16;
           }
           if (!isCrouching && !underLowObstacle && isPointInBox(nextX, nextZ, office.lowBeamZone)) {
-            nextX = playerX;
+            if (!isPointInBox(nextX, playerZ, office.lowBeamZone)) nextZ = playerZ;
+            else if (!isPointInBox(playerX, nextZ, office.lowBeamZone)) nextX = playerX;
+            else {
+              nextX = playerX;
+              nextZ = playerZ;
+            }
           }
           if (!isCrouching) {
             const deskPad = PLAYER_RADIUS * 0.8;
@@ -5708,11 +6232,21 @@ export default function GameScene({
           }
         } else if (activeFloor === 'floor4') {
           if (!isCrouching && !underLowObstacle && isPointInBox(nextX, nextZ, floor4.lowDuctZone)) {
-            nextX = playerX;
+            if (!isPointInBox(nextX, playerZ, floor4.lowDuctZone)) nextZ = playerZ;
+            else if (!isPointInBox(playerX, nextZ, floor4.lowDuctZone)) nextX = playerX;
+            else {
+              nextX = playerX;
+              nextZ = playerZ;
+            }
           }
         } else if (activeFloor === 'floor3') {
           if (!isCrouching && !underLowObstacle && isPointInBox(nextX, nextZ, floor3.crawlTableZone)) {
-            nextX = playerX;
+            if (!isPointInBox(nextX, playerZ, floor3.crawlTableZone)) nextZ = playerZ;
+            else if (!isPointInBox(playerX, nextZ, floor3.crawlTableZone)) nextX = playerX;
+            else {
+              nextX = playerX;
+              nextZ = playerZ;
+            }
           }
         } else if (activeFloor === 'floor2') {
           // Block crossing partition fire doorway until extinguished with APAR
@@ -5745,7 +6279,7 @@ export default function GameScene({
         );
         let resolvedX = resolved.x;
         let resolvedZ = resolved.z;
-        const resolvedGroundY = resolved.y;
+        let resolvedGroundY = resolved.y;
 
         if (!isStudentSession && activeFloor === 'floor5' && !isCrouching) {
           const chX = office.chairGroup.position.x;
@@ -5768,6 +6302,7 @@ export default function GameScene({
             );
             resolvedX = pushed.x;
             resolvedZ = pushed.z;
+            resolvedGroundY = pushed.y;
           }
         }
 
@@ -5834,12 +6369,21 @@ export default function GameScene({
             }
           }
           if (activeFloor === activeRunLayout.microEvents.earlyFlickerFloor) {
+            const flickerAudioKey: RadioMessageKey | undefined =
+              activeFloor === 'floor4'
+                ? 'microFlicker_floor4'
+                : activeFloor === 'floor3'
+                  ? 'microFlicker_floor3'
+                  : activeFloor === 'floor2'
+                    ? 'microFlicker_floor2'
+                    : undefined;
             radio.triggerOnce(
               `micro_flicker_${activeFloor}`,
               activeRunLayout.microEvents.flavorNote,
               'warning',
               'chime',
               5200,
+              flickerAudioKey,
             );
           }
           if (callbacksRef.current.onQuizTrigger && !quizzedFloors.has(activeFloor)) {
@@ -5950,6 +6494,28 @@ export default function GameScene({
       // STEP NPC COMPANIONS & VISUAL RIGS (Building Adults OR School Classmates)
       // =====================================================================
       npcPanicGlobalCooldown = Math.max(0, npcPanicGlobalCooldown - dt);
+      if (activeNpcBubble) {
+        activeNpcBubble.ttl -= dt;
+        if (activeNpcBubble.ttl <= 0) {
+          activeNpcBubble = null;
+        }
+      }
+      if (isPlayingActive && (smokeEval.needsCrouch || inFireBurn || inWire || inLobbyShock)) {
+        const nearbyFollower = npcs.find(
+          (n) =>
+            n.status === 'following' &&
+            n.floor === activeFloor &&
+            Math.hypot(playerX - n.x, playerZ - n.z) < 7.5,
+        );
+        if (nearbyFollower) {
+          tryEmitNpcDialogue(
+            nearbyFollower,
+            inFireBurn ? 'fire_hazard' : inWire || inLobbyShock ? 'electric_hazard' : 'smoke_hazard',
+            'normal',
+            3.6,
+          );
+        }
+      }
       let npcLoopIdx = 0;
       for (const npc of npcs) {
         npcLoopIdx += 1;
@@ -5996,15 +6562,26 @@ export default function GameScene({
             const dist = Math.hypot(dx, dz);
             if (dist > 0.12) {
               const step = Math.min(dist, 2.2 * dt);
-              npc.x += (dx / dist) * step;
-              npc.z += (dz / dist) * step;
-              npc.yaw = Math.atan2(-dx, -dz);
-              moved = true;
+              const safeNpc1 = resolveWalkablePosition3D(
+                npc.x,
+                npc.y,
+                npc.z,
+                npc.x + (dx / dist) * step,
+                npc.z + (dz / dist) * step,
+                0.24,
+                activeWalkableZones,
+                activeSolidObstacles,
+              );
+              moved = Math.hypot(safeNpc1.x - npc.x, safeNpc1.z - npc.z) > 0.002;
+              npc.x = safeNpc1.x;
+              npc.y = safeNpc1.y;
+              npc.z = safeNpc1.z;
+              npc.yaw = dampAngleRad(npc.yaw, Math.atan2(-dx, -dz), 10, dt);
             } else {
-              npc.yaw = goalYaw;
+              npc.yaw = dampAngleRad(npc.yaw, goalYaw, 8, dt);
             }
           } else if (isPlayingActive && waitingForPlayerRescue) {
-            npc.yaw = Math.atan2(-(playerX - npc.x), -(playerZ - npc.z));
+            npc.yaw = dampAngleRad(npc.yaw, Math.atan2(-(playerX - npc.x), -(playerZ - npc.z)), 9, dt);
           }
           if (coworkerNode) {
             coworkerNode.x = npc.x;
@@ -6076,7 +6653,7 @@ export default function GameScene({
                   : coworkerTrappedPose ?? 'crouch_cover'
                 : npc.id === 'npc-2'
                   ? 'injured_sit'
-                  : npc.id === 'npc-3'
+                  : npc.id === 'npc-3' || npc.id === 'npc-7' || npc.id === 'npc-8' || npc.id === 'npc-10'
                     ? 'crouch_cover'
                     : npc.id === 'npc-4'
                       ? 'crawl_injured'
@@ -6087,7 +6664,12 @@ export default function GameScene({
           npc.status === 'injured' ||
           npc.hp < 70 ||
           (!isStudentSession &&
-            (npc.id === 'npc-2' || npc.id === 'npc-3' || npc.id === 'npc-4' || npc.id === 'npc-5' || npc.id === 'npc-6'));
+            (npc.id === 'npc-2' ||
+              npc.id === 'npc-3' ||
+              npc.id === 'npc-4' ||
+              npc.id === 'npc-5' ||
+              npc.id === 'npc-6' ||
+              npc.id === 'npc-9'));
         const npcInCourtyard = isStudentSession
           ? npc.x < -5.2
           : npc.floor === 'floor1' && npc.x < -4.8;
@@ -6196,6 +6778,19 @@ export default function GameScene({
                         : 'pant';
                 audio.playNpcPanicReaction(voice.gender, type, pan, voice.voiceSeed);
                 npcPanicGlobalCooldown = 1.65 + Math.random() * 1.35;
+                if (dist < 10.0) {
+                  const dlgTrigger: NpcDialogueTrigger =
+                    npc.status === 'trapped'
+                      ? effectiveIntensity > 0.35
+                        ? 'trapped_quake'
+                        : 'trapped_calm'
+                      : npc.status === 'injured'
+                        ? 'injured_slow'
+                        : aftershockActive || effectiveIntensity > 0.48
+                          ? 'aftershock_duck'
+                          : 'stairs_reminder';
+                  tryEmitNpcDialogue(npc, dlgTrigger, 'normal', 3.7);
+                }
               }
             } else {
               npcPanicTimers.set(npc.id, 0.45 + Math.random() * 0.55);
@@ -6203,6 +6798,53 @@ export default function GameScene({
           } else {
             npcPanicTimers.set(npc.id, timer);
           }
+        }
+      }
+
+      // Solid actor-to-actor separation (Player <-> NPCs & NPC <-> NPC) on the same floor, followed by walkable re-clamp
+      if (isPlayingActive && npcs.length > 0) {
+        const bActors = [
+          { x: playerX, z: playerZ, y: groundY, radius: PLAYER_RADIUS, immovable: workActive },
+          ...npcs.map((n) => ({
+            x: n.x,
+            z: n.z,
+            y: n.y,
+            radius: 0.3,
+            immovable: n.status === 'trapped',
+          })),
+        ];
+        resolveActorSeparation(bActors, 1.1);
+        if (!workActive) {
+          const pClamp = resolveWalkablePosition3D(
+            playerX,
+            groundY,
+            playerZ,
+            bActors[0].x,
+            bActors[0].z,
+            PLAYER_RADIUS,
+            activeWalkableZones,
+            activeSolidObstacles,
+          );
+          playerX = pClamp.x;
+          playerZ = pClamp.z;
+          groundY = pClamp.y;
+        }
+        for (let i = 0; i < npcs.length; i++) {
+          const n = npcs[i];
+          if (n.status === 'trapped') continue;
+          const nClamp = resolveWalkablePosition3D(
+            n.x,
+            n.y,
+            n.z,
+            bActors[i + 1].x,
+            bActors[i + 1].z,
+            0.3,
+            activeWalkableZones,
+            activeSolidObstacles,
+          );
+          n.x = nClamp.x;
+          n.z = nClamp.z;
+          n.y = nClamp.y;
         }
       }
 
@@ -6872,18 +7514,19 @@ export default function GameScene({
           }
         }
 
-        // Dust particle band anchored around current player elevation
-        const fallSpeed = 0.08 + quake.intensity * 1.55;
-        dustMat.opacity = Math.min(0.62, 0.08 + quake.intensity * 0.54);
+        // Billowing falling plaster dust band anchored around current player elevation
+        const dustProfile = computeDebrisDustProfile(effectiveIntensity, effectiveMagnitude);
+        dustMat.opacity = dustProfile.ambientOpacity;
+        dustMat.size = dustProfile.ambientSize;
         for (let i = 0; i < DUST_COUNT; i++) {
           const i3 = i * 3;
-          dustPositions[i3] += (dustSpeeds[i3] * quake.intensity * 1.8 + noise.x * 16) * dt;
-          dustPositions[i3 + 1] -= dustSpeeds[i3 + 1] * fallSpeed * dt;
-          dustPositions[i3 + 2] += (dustSpeeds[i3 + 2] * quake.intensity * 1.8 + noise.z * 16) * dt;
+          dustPositions[i3] += (dustSpeeds[i3] * dustProfile.turbulence + noise.x * 18) * dt;
+          dustPositions[i3 + 1] -= dustSpeeds[i3 + 1] * dustProfile.fallSpeed * dt;
+          dustPositions[i3 + 2] += (dustSpeeds[i3 + 2] * dustProfile.turbulence + noise.z * 18) * dt;
           if (dustPositions[i3 + 1] < groundY - 0.3 || dustPositions[i3 + 1] > groundY + ROOM_HEIGHT + 0.6) {
             dustPositions[i3 + 1] = groundY + ROOM_HEIGHT;
-            dustPositions[i3] = playerX + (Math.random() - 0.5) * 10;
-            dustPositions[i3 + 2] = playerZ + (Math.random() - 0.5) * 10;
+            dustPositions[i3] = playerX + (Math.random() - 0.5) * 10.5;
+            dustPositions[i3 + 2] = playerZ + (Math.random() - 0.5) * 10.5;
           }
         }
         dustGeo.attributes.position.needsUpdate = true;
@@ -6924,8 +7567,18 @@ export default function GameScene({
         if (crackTimer <= 0) {
           crackTimer = 2.6 + Math.random() * 2.2;
           const wallSide = Math.random() < 0.5 ? -4.4 : 4.4;
-          const pan = computeSpatialAudioPan(playerX, playerZ, charYaw, wallSide, playerZ + (Math.random() - 0.5) * 3.0);
+          const crackZ = playerZ + (Math.random() - 0.5) * 3.0;
+          const pan = computeSpatialAudioPan(playerX, playerZ, charYaw, wallSide, crackZ);
           audio.playConcreteCrack(0.85 + effectiveIntensity * 0.55, pan);
+          const crackBurst = computeDebrisDustProfile(effectiveIntensity, effectiveMagnitude).plumeBurstCount;
+          spawnRubbleDustBurst(
+            THREE.MathUtils.clamp(playerX + (Math.random() - 0.5) * 3.2, -4.6, 4.6),
+            groundY + ROOM_HEIGHT - 0.35,
+            crackZ,
+            crackBurst,
+            1.6,
+          );
+          trauma = Math.min(1, trauma + Math.min(0.28, effectiveIntensity * 0.24));
         }
 
         creakTimer -= dt;
@@ -7038,6 +7691,7 @@ export default function GameScene({
         health,
         isPlayingActive,
         area === 'courtyard' ? effectiveMagnitude * 0.45 : effectiveMagnitude,
+        isStudentSession ? 'school' : 'office',
       );
 
       const sirenActive = isPlayingActive && (flags.evacuationOpen || flags.alarmF4Pulled);
@@ -7068,10 +7722,15 @@ export default function GameScene({
       const isThirdPerson = workActive ? false : cameraModeRef.current === 'third';
       if (prevCamMode !== cameraModeRef.current) {
         prevCamMode = cameraModeRef.current;
-        camSnapped = true;
+        camLookSnapped = false;
       }
+      const targetBlend = isThirdPerson ? 1 : 0;
+      const isPerspectiveTransitioning = Math.abs(camModeBlend - targetBlend) > 0.015;
+      camModeBlend = camSnapped
+        ? targetBlend
+        : dampScalarExp(camModeBlend, targetBlend, 8.2, dt);
+      const blendT = camModeBlend * camModeBlend * (3 - 2 * camModeBlend);
       const playerWorldY = visualGroundY + jumpOffsetY;
-      activePlayerRig.setVisible(isThirdPerson);
       activePlayerRig.root.position.set(playerX, playerWorldY, playerZ);
 
       let targetCharYaw = charYaw;
@@ -7101,7 +7760,11 @@ export default function GameScene({
         speed: moveLen > 0.1 ? moveSpeed : 0,
         isMoving: isPlayingActive && moveLen > 0.12,
         isAirborne: !onGround,
+        jumpPhase: !onGround ? THREE.MathUtils.clamp(0.5 - (playerVy / 3.35) * 0.5, 0, 1) : undefined,
         stumbling,
+        isEscorting: npcs.some(
+          (n) => (n.status === 'following' || n.status === 'injured') && n.hp > 0,
+        ),
         isCrouching,
         inShelter,
         isHoldingOn,
@@ -7115,38 +7778,62 @@ export default function GameScene({
       });
 
       const walkBob = onGround ? Math.sin(bobPhase) * (stumbling ? 0.055 : 0.022) : 0;
-      const traumaSq = trauma * trauma;
-      const traumaRotZ = Math.sin(totalTime * 43) * traumaSq * 0.04;
-      const traumaRotX = Math.cos(totalTime * 37) * traumaSq * 0.03;
       const holdDamp = isHoldingOn ? 0.25 : 1.0;
+      const layeredShake = computeLayeredCameraShake(
+        totalTime,
+        effectiveIntensity,
+        trauma,
+        effectiveMagnitude,
+        holdDamp,
+      );
 
       const panicPitch = focusBlur > 0.02 ? Math.cos(totalTime * 2.1) * 0.014 * focusBlur : 0;
       const panicRoll = focusBlur > 0.02 ? Math.sin(totalTime * 2.8) * 0.024 * focusBlur : 0;
-      camZoom = THREE.MathUtils.damp(camZoom, targetCamZoom, 10, dt);
-      const baseFov = isThirdPerson
-        ? 68 + (camZoom - 1.0) * 10
-        : 68 + (camZoom - 1.0) * 18;
-      const targetFov = THREE.MathUtils.clamp(baseFov - focusBlur * 4, 52, 92);
-      if (Math.abs(camera.fov - targetFov) > 0.15) {
-        camera.fov = THREE.MathUtils.damp(camera.fov, targetFov, 7, dt);
+      if (touchInputRef.current.zoomReset) {
+        targetCamZoom = 1.12;
+        touchInputRef.current.zoomReset = false;
+      }
+      if (touchInputRef.current.zoomDelta) {
+        targetCamZoom = THREE.MathUtils.clamp(
+          targetCamZoom + touchInputRef.current.zoomDelta,
+          0.65,
+          2.1,
+        );
+        touchInputRef.current.zoomDelta = 0;
+      }
+      camZoom = dampScalarExp(camZoom, targetCamZoom, 9.5, dt);
+      const fov1P = 68 + (camZoom - 1.0) * 18;
+      const fov3P = 68 + (camZoom - 1.0) * 10;
+      const baseFov = THREE.MathUtils.lerp(fov1P, fov3P, blendT);
+      const targetFov = THREE.MathUtils.clamp(baseFov - focusBlur * 4 + layeredShake.fovDelta, 52, 94);
+      if (Math.abs(camera.fov - targetFov) > 0.08) {
+        camera.fov = dampScalarExp(camera.fov, targetFov, 7.5, dt);
         camera.updateProjectionMatrix();
       }
 
-      if (isThirdPerson) {
+      const cosP = Math.cos(pitch);
+      const sinP = Math.sin(pitch);
+      _camDir.set(-Math.sin(yaw) * cosP, sinP, -Math.cos(yaw) * cosP).normalize();
+      _right.set(Math.cos(yaw), 0, -Math.sin(yaw)).normalize();
+
+      // 1P eye pose
+      const activeEyeHeight = workActive
+        ? 1.18
+        : eyeHeight * (isStudentSession ? getStudentGradeConfig(studentGradeRef.current).characterScale : 1);
+      _g1pPos.set(playerX, playerWorldY + activeEyeHeight + walkBob, playerZ);
+      _g1pLook.copy(_g1pPos).addScaledVector(_camDir, 4.5);
+
+      if (blendT > 0.01) {
         const isPortrait = camera.aspect < 0.85;
         const childCamLift = isStudentSession ? getStudentGradeConfig(studentGradeRef.current).characterScale : 1;
         const shoulderY = playerWorldY + (isCrouching ? 0.72 : 1.48) * childCamLift;
         const baseDist = isCrouching ? (isPortrait ? 2.48 : 2.18) : isPortrait ? 3.55 : 3.05;
         const targetDist = baseDist * camZoom;
         const sideOffset = isPortrait ? 0.0 : isCrouching ? 0.22 : 0.38;
-        const cosP = Math.cos(pitch);
-        const sinP = Math.sin(pitch);
-        _camDir.set(-Math.sin(yaw) * cosP, sinP, -Math.cos(yaw) * cosP).normalize();
-        _right.set(Math.cos(yaw), 0, -Math.sin(yaw)).normalize();
 
         _shoulder.set(playerX, shoulderY, playerZ);
         const heightLift = isCrouching ? (isPortrait ? 0.28 : 0.22) : isPortrait ? 0.46 : 0.28;
-        _desiredCamPos
+        _g3pPos
           .copy(_shoulder)
           .addScaledVector(_right, sideOffset)
           .addScaledVector(_camDir, -targetDist)
@@ -7160,12 +7847,12 @@ export default function GameScene({
               (activeFloor === 'floor4' && isPointUnderLowHazard(playerX, playerZ, [floor4.lowDuctZone], 0.42)) ||
               (activeFloor === 'floor3' && isPointUnderLowHazard(playerX, playerZ, [floor3.crawlTableZone], 0.42));
           maxCamY = nearLowCeiling ? groundY + 1.02 : groundY + ROOM_HEIGHT - 0.18;
-          _desiredCamPos.y = THREE.MathUtils.clamp(_desiredCamPos.y, groundY + 0.42, maxCamY);
+          _g3pPos.y = THREE.MathUtils.clamp(_g3pPos.y, groundY + 0.42, maxCamY);
         } else {
-          _desiredCamPos.y = Math.max(0.45, _desiredCamPos.y);
+          _g3pPos.y = Math.max(0.45, _g3pPos.y);
         }
 
-        _rayDir.subVectors(_desiredCamPos, _shoulder);
+        _rayDir.subVectors(_g3pPos, _shoulder);
         const rayDist = _rayDir.length();
         const minSafeDist = isCrouching ? 0.92 : 1.08;
         let targetPullDist = rayDist;
@@ -7180,7 +7867,6 @@ export default function GameScene({
               .addScaledVector(_right, ox)
               .addScaledVector(_up, oy);
             camRaycaster.set(_probeOrigin, _rayDir);
-            // Ignore tiny meshes right inside shoulder radius so props cannot yank camera into the player
             camRaycaster.near = 0.35;
             camRaycaster.far = closestHit;
             const hits = camRaycaster.intersectObjects(activeOccluders, false);
@@ -7194,77 +7880,84 @@ export default function GameScene({
             blockedLift = Math.min(0.42, (rayDist - closestHit) * 0.28);
           }
         }
-        // Smoother pull-in & recovery prevents dizzying snaps when crouching or brushing walls
-        const pullDamp = targetPullDist < camPullDist ? 9.5 : 5.5;
+        // Asymmetric smooth damping when pulling in around obstacles or transitioning 1P <-> 3P
+        const pullDamp = computeCameraPullDampRate(
+          camPullDist,
+          targetPullDist,
+          isPerspectiveTransitioning,
+        );
         camPullDist = camSnapped
           ? targetPullDist
-          : THREE.MathUtils.damp(camPullDist, targetPullDist, pullDamp, dt);
+          : dampScalarExp(camPullDist, targetPullDist, pullDamp, dt);
         if (rayDist > 0.05) {
-          _desiredCamPos.copy(_shoulder).addScaledVector(_rayDir, camPullDist);
+          _g3pPos.copy(_shoulder).addScaledVector(_rayDir, camPullDist);
           if (blockedLift > 0) {
-            _desiredCamPos.y =
+            _g3pPos.y =
               area !== 'courtyard'
-                ? Math.min(maxCamY, _desiredCamPos.y + blockedLift)
-                : _desiredCamPos.y + blockedLift;
+                ? Math.min(maxCamY, _g3pPos.y + blockedLift)
+                : _g3pPos.y + blockedLift;
           }
         }
 
-        // Safety net: never render inside the player's own head/torso mesh
-        activePlayerRig.setVisible(camPullDist > 0.62);
-
-        if (camSnapped) {
-          _smoothCamPos.copy(_desiredCamPos);
-          camSnapped = false;
-        } else {
-          _smoothCamPos.lerp(_desiredCamPos, Math.min(1, 10 * dt));
-        }
-
-        camera.position.set(
-          _smoothCamPos.x + noise.x * holdDamp,
-          _smoothCamPos.y + walkBob * 0.45 + noise.y * holdDamp,
-          _smoothCamPos.z + noise.z * holdDamp,
-        );
-        // Frame player comfortably in the unobstructed middle band in portrait mode
         const lookYOffset = isPortrait ? (isCrouching ? -0.1 : -0.16) : 0;
-        _lookTarget
+        _g3pLook
           .copy(_shoulder)
           .addScaledVector(_right, isPortrait ? 0.0 : isCrouching ? 0.16 : 0.28)
           .addScaledVector(_up, lookYOffset)
           .addScaledVector(_camDir, 4.5);
-        camera.lookAt(_lookTarget);
-        camera.rotateX(noise.rotX * holdDamp + traumaRotX + panicPitch);
-        camera.rotateZ(
-          noise.rotZ * holdDamp +
-            traumaRotZ +
-            panicRoll +
-            (stumbling
-              ? Math.sin(totalTime * 5) * 0.06
-              : inSlipSpill && moveLen > 0.25
-                ? Math.sin(totalTime * 4.5) * 0.03
-                : 0),
-        );
+
+        _desiredCamPos.lerpVectors(_g1pPos, _g3pPos, blendT);
+        _lookTarget.lerpVectors(_g1pLook, _g3pLook, blendT);
+        _desiredCamPos.y += walkBob * 0.45 * blendT;
+
+        activePlayerRig.setVisible(blendT > 0.22 && camPullDist > 0.62);
       } else {
-        const activeEyeHeight = workActive
-          ? 1.18
-          : eyeHeight * (isStudentSession ? getStudentGradeConfig(studentGradeRef.current).characterScale : 1);
+        _desiredCamPos.copy(_g1pPos);
+        _lookTarget.copy(_g1pLook);
+        activePlayerRig.setVisible(false);
+      }
+
+      if (camSnapped) {
+        _smoothCamPos.copy(_desiredCamPos);
+        _gSmoothLook.copy(_lookTarget);
+        camSnapped = false;
+        camLookSnapped = true;
+      } else {
+        const posDamp = isPerspectiveTransitioning ? 10.5 : 13.5;
+        const posAlpha = 1 - Math.exp(-posDamp * dt);
+        _smoothCamPos.lerp(_desiredCamPos, posAlpha);
+        const lookAlpha = 1 - Math.exp(-(camLookSnapped ? 18 : 11.5) * dt);
+        _gSmoothLook.lerp(_lookTarget, lookAlpha);
+        camLookSnapped = false;
+      }
+
+      const rollExtra = stumbling
+        ? Math.sin(totalTime * 5) * THREE.MathUtils.lerp(0.08, 0.06, blendT)
+        : inSlipSpill && moveLen > 0.25
+          ? Math.sin(totalTime * 4.5) * THREE.MathUtils.lerp(0.04, 0.03, blendT)
+          : 0;
+
+      if (blendT <= 0.01) {
         camera.position.set(
-          playerX + noise.x * holdDamp,
-          playerWorldY + activeEyeHeight + walkBob + noise.y * holdDamp,
-          playerZ + noise.z * holdDamp,
+          _g1pPos.x + noise.x * holdDamp + layeredShake.offsetX,
+          _g1pPos.y + noise.y * holdDamp + layeredShake.offsetY,
+          _g1pPos.z + noise.z * holdDamp + layeredShake.offsetZ,
         );
         camera.rotation.order = 'YXZ';
         camera.rotation.set(
-          pitch + noise.rotX * holdDamp + traumaRotX + panicPitch,
-          yaw + noise.rotY * holdDamp,
-          noise.rotZ * holdDamp +
-            traumaRotZ +
-            panicRoll +
-            (stumbling
-              ? Math.sin(totalTime * 5) * 0.08
-              : inSlipSpill && moveLen > 0.25
-                ? Math.sin(totalTime * 4.5) * 0.04
-                : 0),
+          pitch + noise.rotX * holdDamp + layeredShake.rotX + panicPitch,
+          yaw + noise.rotY * holdDamp + layeredShake.rotY,
+          noise.rotZ * holdDamp + layeredShake.rotZ + panicRoll + rollExtra,
         );
+      } else {
+        camera.position.set(
+          _smoothCamPos.x + noise.x * holdDamp + layeredShake.offsetX,
+          _smoothCamPos.y + noise.y * holdDamp + layeredShake.offsetY,
+          _smoothCamPos.z + noise.z * holdDamp + layeredShake.offsetZ,
+        );
+        camera.lookAt(_gSmoothLook);
+        camera.rotateX(noise.rotX * holdDamp + layeredShake.rotX + panicPitch);
+        camera.rotateZ(noise.rotZ * holdDamp + layeredShake.rotZ + panicRoll + rollExtra);
       }
 
       // Compute Active 3D Objective Beacon & Projected Screen Waypoint
@@ -7292,19 +7985,12 @@ export default function GameScene({
             prolog,
             activePhase,
           );
+      const navColors = resolveNavTargetColors(activeTarget.kind, colorblindModeRef.current);
       if (currentMode === 'playing' && !ended && !workActive) {
         beaconGroup.visible = true;
         beaconGroup.position.set(activeTarget.x, FLOOR_ELEVATION[activeTarget.floor] + 0.03, activeTarget.z);
-        const beaconHex =
-          activeTarget.kind === 'shelter'
-            ? 0x009b4d
-            : activeTarget.kind === 'npc'
-              ? 0x38bdf8
-              : activeTarget.kind === 'exit'
-                ? 0x22c55e
-                : 0xf5a623;
-        beaconRingMat.color.setHex(beaconHex);
-        beaconBeamMat.color.setHex(beaconHex);
+        beaconRingMat.color.setHex(navColors.beaconHex);
+        beaconBeamMat.color.setHex(navColors.beaconHex);
         const beaconDist = Math.hypot(playerX - activeTarget.x, playerZ - activeTarget.z);
         beaconBeamMat.opacity =
           activeTarget.floor === activeFloor
@@ -7329,9 +8015,7 @@ export default function GameScene({
           activeTarget.z,
         );
         objBeaconMesh.scale.setScalar(pulseScale);
-        objBeaconMat.color.setHex(
-          activeTarget.kind === 'shelter' || activeTarget.kind === 'exit' ? 0x00a859 : 0xf5a623,
-        );
+        objBeaconMat.color.setHex(navColors.beaconHex);
         objBeaconMat.opacity = 0.56 + Math.sin(totalTime * 4.2) * 0.22;
       }
 
@@ -7349,23 +8033,16 @@ export default function GameScene({
         const glowBoost = isDarkTrail ? 1.55 : isPanicTrail ? 1.32 : 1.0;
         const pulseSpeed = isDarkTrail || isPanicTrail ? 7.4 : 5.2;
 
-        const targetHex =
-          activeTarget.kind === 'shelter' || activeTarget.kind === 'exit'
-            ? colorblindModeRef.current
-              ? 0xf0e442
-              : 0x00ff88
-            : activeTarget.kind === 'npc'
-              ? colorblindModeRef.current
-                ? 0x56b4e9
-                : 0x38bdf8
-              : 0xf5a623;
-        const chevY = FLOOR_ELEVATION[activeFloor] + 0.04;
-        const ribbonY = FLOOR_ELEVATION[activeFloor] + 0.032;
+        const targetHex = navColors.chevronHex;
+        const chevY = FLOOR_ELEVATION[activeFloor] + 0.045;
+        const ribbonY = FLOOR_ELEVATION[activeFloor] + 0.036;
         let placed = 0;
         let prevX = playerX;
         let prevZ = playerZ;
         const stepMeters = 1.1;
-        const trailPoints: Array<{ x: number; z: number }> = [{ x: playerX, z: playerZ }];
+        let trailCount = 1;
+        trailPointsScratch[0].x = playerX;
+        trailPointsScratch[0].z = playerZ;
 
         for (const wp of waypoints) {
           const segDx = wp.x - prevX;
@@ -7380,8 +8057,8 @@ export default function GameScene({
               const cz = prevZ + segDz * t;
               const slot = chevronMeshes[placed];
               const wave = 0.5 + 0.5 * Math.sin(totalTime * pulseSpeed - placed * 0.72);
-              const coreOpacity = Math.min(1, (0.36 + wave * 0.58) * (glowBoost > 1 ? 1.18 : 1));
-              const haloOpacity = Math.min(0.88, (0.18 + wave * 0.34) * glowBoost);
+              const coreOpacity = Math.min(0.98, (0.56 + wave * 0.4) * (glowBoost > 1 ? 1.12 : 1));
+              const haloOpacity = Math.min(0.86, (0.2 + wave * 0.34) * glowBoost);
               const haloScale = 1 + wave * (isDarkTrail || isPanicTrail ? 0.22 : 0.12);
 
               slot.mesh.visible = true;
@@ -7397,7 +8074,10 @@ export default function GameScene({
               slot.haloMat.color.setHex(targetHex);
               slot.haloMat.opacity = haloOpacity;
 
-              trailPoints.push({ x: cx, z: cz });
+              const tp = trailPointsScratch[trailCount];
+              tp.x = cx;
+              tp.z = cz;
+              trailCount += 1;
               placed += 1;
             }
           }
@@ -7411,9 +8091,9 @@ export default function GameScene({
         }
 
         let ribbonIdx = 0;
-        for (let i = 0; i < trailPoints.length - 1 && ribbonIdx < trailRibbons.length; i++) {
-          const a = trailPoints[i];
-          const b = trailPoints[i + 1];
+        for (let i = 0; i < trailCount - 1 && ribbonIdx < trailRibbons.length; i++) {
+          const a = trailPointsScratch[i];
+          const b = trailPointsScratch[i + 1];
           const rdx = b.x - a.x;
           const rdz = b.z - a.z;
           const rLen = Math.hypot(rdx, rdz);
@@ -7423,9 +8103,9 @@ export default function GameScene({
           r.mesh.visible = true;
           r.mesh.position.set((a.x + b.x) * 0.5, ribbonY, (a.z + b.z) * 0.5);
           r.mesh.rotation.y = Math.atan2(rdx, rdz);
-          r.mesh.scale.set(isDarkTrail || isPanicTrail ? 1.45 : 1.0, 1, rLen);
+          r.mesh.scale.set(isDarkTrail || isPanicTrail ? 1.35 : 1.0, 1, rLen);
           r.mat.color.setHex(targetHex);
-          r.mat.opacity = Math.min(0.62, (0.14 + rWave * 0.2) * glowBoost);
+          r.mat.opacity = Math.min(0.68, (0.28 + rWave * 0.24) * glowBoost);
           ribbonIdx += 1;
         }
         for (let i = ribbonIdx; i < trailRibbons.length; i++) {
@@ -7460,10 +8140,20 @@ export default function GameScene({
       }
 
       hudEmitTimer += dt;
-      if (hudEmitTimer >= (isMobile ? 0.14 : 0.08)) {
+      const hudInterval = computeHudEmitInterval({
+        isMobile,
+        isPausedOrStatic:
+          modeRef.current === 'paused' ||
+          briefingPausedRef.current ||
+          modeRef.current === 'victory' ||
+          modeRef.current === 'gameover',
+        isHighIntensity: effectiveIntensity > 0.35 || aftershockActive,
+      });
+      if (hudEmitTimer >= hudInterval) {
         hudEmitTimer = 0;
 
         const activeRoomLabel = isStudentSession ? getClassroomLabelAt(playerX, playerZ) : undefined;
+        const activeMagDiff = getMagnitudeTaskDifficulty(targetMagnitudeRef.current);
         const objectiveSteps = isStudentSession
           ? getSchoolObjectiveSteps(
               flags,
@@ -7473,6 +8163,7 @@ export default function GameScene({
               prolog,
               activePhase,
               activeRunLayout.schoolTasks.uksBag.label,
+              activeMagDiff,
             )
           : getFloorObjectiveSteps(
               activeFloor,
@@ -7483,6 +8174,7 @@ export default function GameScene({
               ended,
               prolog,
               activePhase,
+              activeMagDiff,
             );
         const activeStep = objectiveSteps.find((s) => s.status === 'active') ?? objectiveSteps[objectiveSteps.length - 1];
         const floorNumLabel = isStudentSession
@@ -7535,6 +8227,38 @@ export default function GameScene({
                 kind: activeTarget.kind,
               }
             : null;
+
+        let npcBubble: NpcSpeechBubbleState | null = null;
+        if (currentMode === 'playing' && !ended && activeNpcBubble) {
+          const speakerObj = npcs.find((n) => n.id === activeNpcBubble?.npcId);
+          if (speakerObj && speakerObj.status !== 'safe') {
+            _projVec.set(speakerObj.x, speakerObj.y + 1.98, speakerObj.z);
+            _projVec.project(camera);
+            const bInFront = _projVec.z >= -1 && _projVec.z <= 1;
+            const bx = _projVec.x * 0.5 + 0.5;
+            const by = -_projVec.y * 0.5 + 0.5;
+            const bOnScreen =
+              bInFront &&
+              speakerObj.floor === activeFloor &&
+              bx >= 0.08 &&
+              bx <= 0.92 &&
+              by >= 0.12 &&
+              by <= 0.78 &&
+              Math.hypot(playerX - speakerObj.x, playerZ - speakerObj.z) < 13.0;
+            npcBubble = {
+              npcId: activeNpcBubble.npcId,
+              speaker: activeNpcBubble.speaker,
+              roleLabel: activeNpcBubble.roleLabel,
+              emotion: activeNpcBubble.emotion,
+              text: activeNpcBubble.text,
+              screenX: THREE.MathUtils.clamp(bx, 0.14, 0.86),
+              screenY: THREE.MathUtils.clamp(by, 0.18, 0.72),
+              visible: true,
+              onScreen: bOnScreen,
+              ttl: activeNpcBubble.ttl,
+            };
+          }
+        }
 
         // Compute Contextual Hint (zero desktop keyboard strings on touch)
         const isTouchNow = isMobileTouchLayout();
@@ -7598,21 +8322,33 @@ export default function GameScene({
                       { x: 1.2, z: activeRunVariant.buildingRubbleZ, w: 1.1, d: 0.9, kind: 'jump' },
                     ];
 
+        const activeAnnexBounds = isStudentSession
+          ? undefined
+          : annexRooms[activeFloor].bounds;
+        const minimapExit = isStudentSession
+          ? { x: school.assemblyZone.x, z: school.assemblyZone.z }
+          : activeFloor === 'floor1'
+            ? { x: floor1.assemblyZone.x, z: floor1.assemblyZone.z }
+            : activeFloor === 'floor4' || activeFloor === 'floor2'
+              ? { x: 5.2, z: 4.9 }
+              : { x: -5.0, z: 4.9 };
+
         const minimap: MinimapState | null =
           currentMode === 'playing' && !ended
             ? {
                 isSchool: isStudentSession,
+                annexRect: activeAnnexBounds,
                 floorLabel: floorNumLabel,
                 bounds: isStudentSession
                   ? { minX: -14.5, maxX: 23.0, minZ: -10.2, maxZ: 10.2 }
-                  : { minX: -13.5, maxX: 5.5, minZ: -4.2, maxZ: 8.8 },
+                  : { minX: -13.5, maxX: 11.0, minZ: -7.0, maxZ: 8.8 },
                 playerX,
                 playerZ,
                 playerYaw: charYaw,
                 targetX: activeTarget.x,
                 targetZ: activeTarget.z,
-                exitX: isStudentSession ? school.assemblyZone.x : activeFloor === 'floor1' ? floor1.assemblyZone.x : -4.4,
-                exitZ: isStudentSession ? school.assemblyZone.z : activeFloor === 'floor1' ? floor1.assemblyZone.z : 6.5,
+                exitX: minimapExit.x,
+                exitZ: minimapExit.z,
                 npcs: minimapNpcs,
                 hazards: minimapHazards,
               }
@@ -7724,6 +8460,7 @@ export default function GameScene({
           objectiveSummary,
           objectiveSteps,
           waypointScreen: enrichedWaypointScreen,
+          npcBubble,
           compassHeadingDeg,
           compassMarkers,
           magnitude: effectiveMagnitude,
@@ -7872,6 +8609,7 @@ export default function GameScene({
       studentCharacter.dispose();
       for (const { rig } of npcRigs.values()) rig.dispose();
       for (const sRig of studentNpcRigs.values()) sRig.dispose();
+      for (const anx of Object.values(annexRooms)) anx.dispose();
       npcMarkerGeo.dispose();
       objBeaconGeo.dispose();
       objBeaconMat.dispose();
@@ -7896,6 +8634,22 @@ export default function GameScene({
       dustMat.dispose();
       breachDustGeo.dispose();
       breachDustMat.dispose();
+      buildingCracks.dispose();
+      scene.remove(buildingCracks.group);
+      schoolCracks.dispose();
+      school.schoolGroup.remove(schoolCracks.group);
+      collapseDust.dispose();
+      scene.remove(collapseDust.points);
+      buildingSmoke.dispose();
+      scene.remove(buildingSmoke.points);
+      buildingArcs.dispose();
+      scene.remove(buildingArcs.group);
+      schoolArcs.dispose();
+      school.schoolGroup.remove(schoolArcs.group);
+      for (const item of buildingDynVisuals) {
+        item.vis.dispose();
+        item.parentGroup.remove(item.vis.root);
+      }
       debrisGeo.dispose();
       debrisMat.dispose();
       ringGeo.dispose();
@@ -7918,17 +8672,17 @@ export default function GameScene({
           data-testid="webgl-fallback-card"
           className="fixed inset-0 z-40 bg-[#0a1220] flex flex-col items-center justify-center p-6 text-center"
         >
-          <div className="max-w-sm bg-[#00284e] border border-[#0072CE]/60 rounded p-6">
+          <div className="max-w-sm k3-panel rounded-2xl p-6">
             <h2 className="font-display text-2xl font-bold text-[#FFFFFF] mb-2">
               Pemulihan Tampilan
             </h2>
-            <p className="text-xs text-[#E2E8F0] leading-relaxed mb-4">
+            <p className="text-xs text-[#cbd5e1] leading-relaxed mb-4">
               {webglError}
             </p>
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="px-5 py-2.5 bg-[#009B4D] hover:bg-[#00b359] text-[#FFFFFF] text-xs font-semibold rounded cursor-pointer"
+              className="k3-btn k3-btn-green px-5 py-2.5 text-[#052e23] text-xs font-bold rounded-lg cursor-pointer"
             >
               Muat Ulang Simulasi
             </button>

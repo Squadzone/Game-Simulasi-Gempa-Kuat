@@ -4,6 +4,7 @@ import {
   ALL_TSUNAMI_NPCS,
   TSUNAMI_COASTAL_BREAKER,
   TSUNAMI_CROWD_NPCS,
+  TSUNAMI_MAGNITUDE_LIST,
   TSUNAMI_MAGNITUDE_PRESETS,
   TSUNAMI_MEDKITS,
   TSUNAMI_OBSTACLES,
@@ -15,30 +16,49 @@ import {
   computeTsunamiScore,
   computeTsunamiPathWaypoints,
   evaluateTsunamiState,
+  getActiveTsunamiObstacles,
   getEvacRoadCenterX,
   getTsunamiHouseColliders,
   getTsunamiTerrainHeight,
   getTsunamiWaterSurfaceY,
   getTsunamiZoneLesson,
+  isTsunamiBreakerRequired,
   resolveTsunamiCollision,
 } from './tsunamiEngine';
 
-test('tsunami presets follow real-world magnitude ordering', () => {
+test('tsunami presets exclude M 6.0, enforce 5-minute (300s) ETA across M 7.4/M 8.2/M 9.1, and scale obstacle density', () => {
+  assert.deepEqual(TSUNAMI_MAGNITUDE_LIST, [7.4, 8.2, 9.1]);
   const p74 = TSUNAMI_MAGNITUDE_PRESETS[7.4];
   const p82 = TSUNAMI_MAGNITUDE_PRESETS[8.2];
   const p91 = TSUNAMI_MAGNITUDE_PRESETS[9.1];
 
   assert.ok(p74.quakeDurationSec < p82.quakeDurationSec);
   assert.ok(p82.quakeDurationSec < p91.quakeDurationSec);
-  assert.ok(p74.waveArrivalSec < p82.waveArrivalSec);
-  assert.ok(p82.waveArrivalSec < p91.waveArrivalSec);
   assert.ok(p74.peakWaveHeightM < p82.peakWaveHeightM);
   assert.ok(p82.peakWaveHeightM < p91.peakWaveHeightM);
   assert.equal(p91.safeElevationM, 20);
-  // Real-world bounds checks
-  assert.ok(p74.waveArrivalSec >= 240 && p74.waveArrivalSec <= 420); // ~4-7 min near-field Palu pattern
-  assert.ok(p82.waveArrivalSec >= 600 && p82.waveArrivalSec <= 1200); // 10-20 min
-  assert.ok(p91.waveArrivalSec >= 900 && p91.waveArrivalSec <= 1800); // 15-30 min Aceh pattern
+
+  // Fixed 5-minute (300s) tsunami arrival ETA across all tsunamigenic magnitude tiers
+  for (const mag of TSUNAMI_MAGNITUDE_LIST) {
+    const preset = TSUNAMI_MAGNITUDE_PRESETS[mag];
+    assert.equal(
+      preset.waveArrivalSec,
+      300,
+      `Expected M ${mag} waveArrivalSec to equal 300s (5 min), got ${preset.waveArrivalSec}`,
+    );
+  }
+
+  // Obstacles scale strictly with magnitude (4 -> 8 -> 12) while breaker is active across all tsunami tiers
+  const obs74 = getActiveTsunamiObstacles(7.4);
+  const obs82 = getActiveTsunamiObstacles(8.2);
+  const obs91 = getActiveTsunamiObstacles(9.1);
+  assert.equal(obs74.length, 4);
+  assert.equal(obs82.length, 8);
+  assert.equal(obs91.length, 12);
+  assert.ok(obs74.length < obs82.length && obs82.length < obs91.length);
+  assert.equal(isTsunamiBreakerRequired(7.4), true);
+  assert.equal(isTsunamiBreakerRequired(8.2), true);
+  assert.equal(isTsunamiBreakerRequired(9.1), true);
 });
 
 test('terrain height rises continuously from seafloor to >= 20m hilltop safe zone', () => {
@@ -133,7 +153,7 @@ test('tsunami quiz bank and scoring logic are consistent', () => {
     taskNpcsSaved: 6,
     quizCorrect: 3,
     quizTotal: 3,
-    elapsedSimSec: 400,
+    elapsedSimSec: 95,
   });
   const fail = computeTsunamiScore({
     completed: false,
@@ -232,12 +252,16 @@ test('tsunami compass aligns straight ahead toward hilltop safe zone at camYaw=0
   assert.equal(nav.markers[1].id, 'n1');
 });
 
-test('tsunami post-quake obstacles, breaker, and medkits sit clear of houses and cover jump/crouch/danger', () => {
+test('tsunami post-quake obstacles, breaker, and medkits sit clear of houses and cover all earthquake damage visual types', () => {
   const colliders = getTsunamiHouseColliders();
-  assert.ok(TSUNAMI_OBSTACLES.length >= 8);
+  assert.equal(TSUNAMI_OBSTACLES.length, 12);
   assert.ok(TSUNAMI_OBSTACLES.some((o) => o.kind === 'jump'));
   assert.ok(TSUNAMI_OBSTACLES.some((o) => o.kind === 'crouch'));
   assert.ok(TSUNAMI_OBSTACLES.some((o) => o.kind === 'danger'));
+  assert.ok(TSUNAMI_OBSTACLES.some((o) => o.visualType === 'fallen_tree'));
+  assert.ok(TSUNAMI_OBSTACLES.some((o) => o.visualType === 'damaged_house_debris'));
+  assert.ok(TSUNAMI_OBSTACLES.some((o) => o.visualType === 'snapped_pole_wire'));
+  assert.ok(TSUNAMI_OBSTACLES.some((o) => o.visualType === 'overturned_car'));
 
   for (const obs of TSUNAMI_OBSTACLES) {
     const resolved = resolveTsunamiCollision(obs.x, obs.z, 0.4, colliders);
@@ -247,6 +271,14 @@ test('tsunami post-quake obstacles, breaker, and medkits sit clear of houses and
     );
     assert.ok(obs.z > TSUNAMI_WORLD.playerStart.z + 10, `obstacle ${obs.id} too close to player start`);
     assert.ok(obs.z < TSUNAMI_WORLD.hillTopStartZ, `obstacle ${obs.id} should be below hilltop safe zone`);
+    // Ensure danger obstacles never sit dead-center blocking the entire road width
+    if (obs.kind === 'danger') {
+      const distFromCenter = Math.abs(obs.x - getEvacRoadCenterX(obs.z));
+      assert.ok(
+        distFromCenter >= 1.8,
+        `danger obstacle ${obs.id} should sit off-center so players can detour safely (offset=${distFromCenter.toFixed(2)})`,
+      );
+    }
   }
 
   for (const mk of TSUNAMI_MEDKITS) {

@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { computeActionPose, type ActionPose } from './actionPoses';
+import { computeActionPose, computeJumpArcPose, type ActionPose } from './actionPoses';
 
 const ALL_POSES: ActionPose[] = [
   'push_door',
@@ -98,3 +98,48 @@ describe('computeActionPose', () => {
     assert.ok(helpA.hipY <= 0.56, 'help_npc should crouch/half-kneel low beside survivor');
   });
 });
+
+describe('computeJumpArcPose', () => {
+  it('stays finite and within anatomical joint limits across full jump arc and landing recovery', () => {
+    for (const jumpPhase of [0, 0.25, 0.5, 0.75, 1]) {
+      for (const landingRecovery of [0, 0.5, 1]) {
+        const out = computeJumpArcPose({ jumpPhase, landingRecovery });
+        assert.ok(Number.isFinite(out.spinePitch) && Number.isFinite(out.chestPitch));
+        assert.ok(Number.isFinite(out.neckPitch) && Number.isFinite(out.headPitch));
+        assert.ok(isFiniteEuler(out.leftShoulder) && isFiniteEuler(out.rightShoulder));
+        assert.ok(out.leftElbow >= 0.1 && out.leftElbow <= 2.3);
+        assert.ok(out.rightElbow >= 0.1 && out.rightElbow <= 2.3);
+        assert.ok(out.leftKneeX <= 0 && out.leftKneeX >= -2.2);
+        assert.ok(out.rightKneeX <= 0 && out.rightKneeX >= -2.2);
+        assert.ok(out.landingKneeX <= 0 && out.landingKneeX >= -2.2);
+        assert.ok(Number.isFinite(out.landingWeight) && out.landingWeight >= 0);
+        assert.ok(Number.isFinite(out.landingHipDrop) && out.landingHipDrop >= 0);
+      }
+    }
+  });
+
+  it('tucks knees higher at apex hurdle than at takeoff or landing brace', () => {
+    const takeoff = computeJumpArcPose({ jumpPhase: 0, landingRecovery: 0 });
+    const apex = computeJumpArcPose({ jumpPhase: 0.5, landingRecovery: 0 });
+    const landBrace = computeJumpArcPose({ jumpPhase: 1, landingRecovery: 0 });
+
+    assert.ok(apex.leftKneeX < takeoff.leftKneeX, 'apex left knee must tuck tighter than takeoff');
+    assert.ok(apex.leftKneeX < landBrace.leftKneeX, 'apex left knee must tuck tighter than landing brace');
+    assert.ok(apex.rightKneeX < takeoff.rightKneeX, 'apex right knee must tuck tighter than takeoff');
+    assert.ok(apex.rightKneeX < landBrace.rightKneeX, 'apex right knee must tuck tighter than landing brace');
+    // Toes pointed on takeoff transitioning to dorsiflexed brace on landing
+    assert.ok(takeoff.leftAnkle < 0 && landBrace.leftAnkle > 0);
+  });
+
+  it('applies cushioned landing squat only during mid recovery and returns to zero at edges', () => {
+    const idle = computeJumpArcPose({ jumpPhase: 0, landingRecovery: 0 });
+    const peak = computeJumpArcPose({ jumpPhase: 0, landingRecovery: 0.5 });
+    const done = computeJumpArcPose({ jumpPhase: 0, landingRecovery: 1 });
+
+    assert.equal(idle.landingWeight, 0);
+    assert.equal(idle.landingHipDrop, 0);
+    assert.ok(peak.landingWeight > 0.5 && peak.landingHipDrop > 0.08);
+    assert.ok(done.landingWeight < 0.001 && done.landingHipDrop < 0.001);
+  });
+});
+

@@ -11,10 +11,15 @@ import HUD from './components/HUD';
 import SplashScreen from './components/SplashScreen';
 import HouseScene, { type HouseRunResult } from './components/HouseScene';
 import TsunamiScene, { type TsunamiController } from './components/TsunamiScene';
-import { getTsunamiPreset, type TsunamiRunResult } from './game/tsunamiEngine';
+import {
+  TSUNAMI_QUIZ_BANK,
+  getTsunamiPreset,
+  type TsunamiRunResult,
+} from './game/tsunamiEngine';
 import {
   EMERGENCY_BAG_MAX_SLOTS,
   HOUSE_PREP_DURATION_SEC,
+  isHouseStoveFireActive,
   loadEmergencyBagSelection,
   loadHouseLighting,
   saveEmergencyBagSelection,
@@ -26,6 +31,7 @@ import {
   FLOOR_LABELS,
   WORK_SESSION_DURATION,
   buildDecisionLog,
+  getChallengeModeConfig,
   getFloorObjectiveSteps,
   getMagnitudePreset,
   getSchoolObjectiveSteps,
@@ -59,6 +65,18 @@ import {
   type ModeRecordMap,
   type RunHistoryEntry,
 } from './game/progression';
+import {
+  evaluateDailyChallengeRun,
+  loadDailyChallengeState,
+  saveDailyChallengeState,
+  type DailyChallengeState,
+  type DailyMissionDef,
+} from './game/dailyChallenge';
+import {
+  buildHouseHazardMap,
+  buildTsunamiHazardMap,
+  createPreviewHazardMap,
+} from './game/cascadingHazards';
 import type { RadioSubtitle } from './utils/radioAlert';
 import { isMobileTouchLayout } from './utils/deviceMode';
 import menuBgBuilding from './assets/images/menu_bg_building_1798722270709.jpg';
@@ -116,6 +134,7 @@ function getInitialUrlParams() {
 function createInitialHud(
   challengeMode: ChallengeMode = 'normal',
   studentGrade: StudentGrade = 'sd',
+  targetMagnitude: number = DEFAULT_MAGNITUDE,
 ): HudSnapshot {
   const isStudent = challengeMode === 'student';
   const isHouse = challengeMode === 'house';
@@ -174,13 +193,13 @@ function createInitialHud(
           : 'Jam Kerja',
     hint: isHouse
       ? isMobileTouchLayout()
-        ? 'Kumpulkan 6 barang penting dari dalam rumah ke Tas Siaga dekat pintu'
-        : 'Kumpulkan 6 barang penting dari dalam rumah ke Tas Siaga dekat pintu [E]'
+        ? 'Masukkan 6 barang penting ke Tas Siaga dekat pintu'
+        : 'Masukkan 6 barang penting ke Tas Siaga dekat pintu [E]'
       : isTsunami
-        ? 'Waspadai tanda tsunami dan bersiap evakuasi menuju bukit aman'
+        ? 'Bersiap evakuasi ke bukit aman'
         : isStudent
-          ? 'Kenali meja kokoh, jendela kaca & pintu Kelas 1 sebelum gempa mulai'
-          : 'Selesaikan checklist kesiapsiagaan di komputer kerja',
+          ? 'Kenali meja kelas, jendela kaca & pintu keluar'
+          : 'Centang SOP di terminal meja',
     activeFloor: startFloor,
     objectiveSummary: isHouse
       ? 'Ruang Tamu · Rakit Tas Siaga (0/6)'
@@ -215,9 +234,17 @@ function createInitialHud(
     hasExtinguisher: false,
     doorReleased: isStudent || isHouse || isTsunami,
     npcsSaved: 0,
-    npcsTotal: isHouse ? 4 : 6,
+    npcsTotal: isHouse ? 4 : isStudent || isTsunami ? 6 : 11,
     hazardsCleared: 0,
-    hazardsTotal: isStudent || isHouse ? 3 : 15,
+    hazardsTotal: isStudent
+      ? 3
+      : isHouse
+        ? isHouseStoveFireActive(targetMagnitude)
+          ? 4
+          : 3
+        : isTsunami
+          ? TSUNAMI_QUIZ_BANK.length + 1
+          : 15,
     contextualPrompt: null,
     medkitHealedAt: 0,
     steamBlur: 0,
@@ -248,9 +275,11 @@ function createInitialHud(
           : undefined,
     timeRemaining: isHouse
       ? HOUSE_PREP_DURATION_SEC
-      : challengeMode === 'time_attack'
-        ? 240
-        : null,
+      : isTsunami
+        ? getTsunamiPreset(targetMagnitude).waveArrivalSec
+        : challengeMode === 'time_attack'
+          ? (getChallengeModeConfig('time_attack').timeLimitSec ?? 420)
+          : null,
     quizCorrect: 0,
     quizTotal: 0,
     hazardsSpotted: 0,
@@ -334,11 +363,32 @@ export default function App() {
   const nosplashParam =
     import.meta.env.DEV &&
     new URLSearchParams(window.location.search).get('nosplash') === '1';
+  const [targetMagnitude, setTargetMagnitude] = useState<number>(() => {
+    if (
+      challengeMode === 'student' ||
+      urlOverrides.modeParam === 'student' ||
+      urlOverrides.gradeParam
+    ) {
+      return getStudentGradeConfig(urlOverrides.gradeParam ?? studentGrade).defaultMagnitude;
+    }
+    try {
+      const saved = Number(localStorage.getItem(MAGNITUDE_KEY));
+      const base = saved ? getMagnitudePreset(saved).value : DEFAULT_MAGNITUDE;
+      if (challengeMode === 'tsunami' || urlOverrides.modeParam === 'tsunami') {
+        return getTsunamiPreset(base).magnitude;
+      }
+      return base;
+    } catch {
+      return challengeMode === 'tsunami' || urlOverrides.modeParam === 'tsunami'
+        ? getTsunamiPreset(DEFAULT_MAGNITUDE).magnitude
+        : DEFAULT_MAGNITUDE;
+    }
+  });
   const [briefingOpen, setBriefingOpen] = useState<boolean>(false);
   const [muted, setMuted] = useState(false);
   const [restartToken, setRestartToken] = useState(0);
   const [hud, setHud] = useState<HudSnapshot>(() =>
-    createInitialHud(challengeMode, studentGrade),
+    createInitialHud(challengeMode, studentGrade, targetMagnitude),
   );
   const [subtitle, setSubtitle] = useState<RadioSubtitle>(INITIAL_SUBTITLE);
   const [stats, setStats] = useState<RunStats | null>(() => {
@@ -360,7 +410,7 @@ export default function App() {
       safetyGrade: 'Tanggap Darurat',
       npcsSaved: 5,
       npcsTotal: 6,
-      hazardsCleared: 15,
+      hazardsCleared: 13,
       hazardsTotal: 15,
       workTasksCompleted: 0,
       reachedFloor: 'floor1',
@@ -379,7 +429,7 @@ export default function App() {
         stayedInsideDuringPeak: true,
         avoidedElevator: true,
         npc1Saved: true,
-        hazardsCleared: 15,
+        hazardsCleared: 13,
         hazardsTotal: 15,
         protectedDuringAftershock: true,
         aftershockOccurred: true,
@@ -399,6 +449,7 @@ export default function App() {
         { distanceM: 70, elapsedSec: 179 },
         { distanceM: 80, elapsedSec: 204 },
       ],
+      hazardMap: createPreviewHazardMap(challengeMode),
     };
   });
   const [cameraMode, setCameraMode] = useState<'third' | 'first'>('third');
@@ -419,6 +470,10 @@ export default function App() {
     loadUnlockedBadges(),
   );
   const [lastRunBadges, setLastRunBadges] = useState<BadgeDef['id'][]>([]);
+  const [dailyState, setDailyState] = useState<DailyChallengeState>(() =>
+    loadDailyChallengeState(),
+  );
+  const [newlyCompletedDailyIds, setNewlyCompletedDailyIds] = useState<string[]>([]);
   const [recordFlags, setRecordFlags] = useState<{
     isNewBestScore: boolean;
     isNewBestTime: boolean;
@@ -439,21 +494,6 @@ export default function App() {
   });
   const [quizSeed, setQuizSeed] = useState<number>(() => (Date.now() ^ Math.floor(Math.random() * 0xffff)) >>> 0);
 
-  const [targetMagnitude, setTargetMagnitude] = useState<number>(() => {
-    if (
-      challengeMode === 'student' ||
-      urlOverrides.modeParam === 'student' ||
-      urlOverrides.gradeParam
-    ) {
-      return getStudentGradeConfig(urlOverrides.gradeParam ?? studentGrade).defaultMagnitude;
-    }
-    try {
-      const saved = Number(localStorage.getItem(MAGNITUDE_KEY));
-      return saved ? getMagnitudePreset(saved).value : DEFAULT_MAGNITUDE;
-    } catch {
-      return DEFAULT_MAGNITUDE;
-    }
-  });
   const [activeQuizFloor, setActiveQuizFloor] = useState<FloorId | null>(null);
   const [houseBagIds, setHouseBagIds] = useState<string[]>(() =>
     loadEmergencyBagSelection(),
@@ -478,6 +518,8 @@ export default function App() {
     holdAction: false,
     breachDoor: false,
     jumpRequested: false,
+    zoomDelta: 0,
+    zoomReset: false,
   });
 
   useEffect(() => {
@@ -493,6 +535,8 @@ export default function App() {
     touchInputRef.current.jumpRequested = false;
     touchInputRef.current.moveX = 0;
     touchInputRef.current.moveY = 0;
+    touchInputRef.current.zoomDelta = 0;
+    touchInputRef.current.zoomReset = false;
   }, []);
 
   const handleAssetLoadProgress = useCallback((next: AssetLoadProgress) => {
@@ -546,12 +590,12 @@ export default function App() {
     setQuizSeed((s) => (s * 1664525 + 1013904223 + (Date.now() & 0xff)) >>> 0);
     setSubtitle(INITIAL_SUBTITLE);
     setActiveQuizFloor(null);
-    setHud(createInitialHud(challengeMode, studentGrade));
-    setBriefingOpen(false);
+    setHud(createInitialHud(challengeMode, studentGrade, targetMagnitude));
+    setBriefingOpen(true);
     ensureSplashIfLoading(challengeMode);
     setRestartToken((n) => n + 1);
     setMode('playing');
-  }, [resetTouchInputs, challengeMode, studentGrade, ensureSplashIfLoading]);
+  }, [resetTouchInputs, challengeMode, studentGrade, targetMagnitude, ensureSplashIfLoading]);
 
   const handleDismissBriefing = useCallback(() => {
     (document.activeElement as HTMLElement | null)?.blur?.();
@@ -566,6 +610,13 @@ export default function App() {
     if (mode !== 'title' || splashVisible) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.code === 'Enter' || e.code === 'Space') {
+        const target = e.target as HTMLElement | null;
+        if (
+          target?.closest?.('button, a, input, select, textarea, [role="dialog"], [role="radio"], [role="tab"]') ||
+          document.querySelector('[role="dialog"], [data-testid="hints-modal"]')
+        ) {
+          return;
+        }
         e.preventDefault();
         handleStart();
       }
@@ -577,7 +628,7 @@ export default function App() {
   useEffect(() => {
     if (mode !== 'playing' || !briefingOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.code === 'Enter' || e.code === 'Space' || e.code === 'Escape') {
+      if (e.code === 'Escape') {
         e.preventDefault();
         handleDismissBriefing();
       }
@@ -603,11 +654,11 @@ export default function App() {
     setQuizSeed((s) => (s * 1664525 + 1013904223 + (Date.now() & 0xff)) >>> 0);
     setSubtitle(INITIAL_SUBTITLE);
     setActiveQuizFloor(null);
-    setHud(createInitialHud(challengeMode, studentGrade));
+    setHud(createInitialHud(challengeMode, studentGrade, targetMagnitude));
     ensureSplashIfLoading(challengeMode);
     setRestartToken((n) => n + 1);
     setMode('playing');
-  }, [resetTouchInputs, challengeMode, studentGrade, ensureSplashIfLoading]);
+  }, [resetTouchInputs, challengeMode, studentGrade, targetMagnitude, ensureSplashIfLoading]);
 
   const handleBackToTitle = useCallback(() => {
     (document.activeElement as HTMLElement | null)?.blur?.();
@@ -750,6 +801,18 @@ export default function App() {
     saveStudentGrade(nextGrade);
   }, []);
 
+  const handleSelectDailyMission = useCallback(
+    (mission: DailyMissionDef) => {
+      if (mission.modeHint !== 'any') {
+        handleSelectChallengeMode(mission.modeHint);
+      }
+      if (mission.minMagnitude && targetMagnitude < mission.minMagnitude) {
+        handleSelectMagnitude(mission.minMagnitude);
+      }
+    },
+    [handleSelectChallengeMode, handleSelectMagnitude, targetMagnitude],
+  );
+
   const handleQuizTrigger = useCallback((floor: FloorId) => {
     setActiveQuizFloor(floor);
   }, []);
@@ -789,6 +852,17 @@ export default function App() {
       const earned = evaluateEarnedBadges(finalStats, challengeMode, targetMagnitude);
       setLastRunBadges(earned);
       setUnlockedBadges(mergeAndSaveBadges(earned));
+      setDailyState((prevDaily) => {
+        const evalRes = evaluateDailyChallengeRun(
+          prevDaily,
+          finalStats,
+          challengeMode,
+          targetMagnitude,
+        );
+        saveDailyChallengeState(evalRes.nextState);
+        setNewlyCompletedDailyIds(evalRes.newlyCompletedIds);
+        return evalRes.nextState;
+      });
       setRunHistory((prevHistory) => {
         const entry: RunHistoryEntry = {
           id: `run-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
@@ -847,7 +921,7 @@ export default function App() {
         npcsSaved: res.taskNpcsSaved,
         npcsTotal: res.taskNpcsTotal,
         hazardsCleared: res.quizCorrect + (res.breakerCut ? 1 : 0),
-        hazardsTotal: Math.max(1, res.quizTotal) + 1,
+        hazardsTotal: TSUNAMI_QUIZ_BANK.length + 1,
         workTasksCompleted: 0,
         reachedFloor: 'floor1',
         checklist: {
@@ -863,40 +937,40 @@ export default function App() {
           {
             id: 'tsunami_quake_response',
             floor: 'floor1',
-            title: 'Respons Saat Gempa Pesisir',
+            title: 'Respons Gempa',
             choiceLabel: res.protectedDuringQuake
-              ? 'Berlindung / merunduk saat guncangan awal'
-              : 'Langsung bergerak tanpa merunduk saat gempa puncak',
+              ? 'Berlindung saat guncangan awal'
+              : 'Tidak merunduk saat guncangan puncak',
             isSafe: Boolean(res.protectedDuringQuake),
             impactText: res.breakerCut
-              ? 'Panel listrik pantai diputus untuk mencegah bahaya kabel.'
-              : 'Panel listrik pantai belum diputus.',
-            lesson: 'Lindungi kepala saat gempa masih kuat, lalu segera menjauh dari pantai ketika guncangan mereda.',
+              ? 'Panel listrik pantai diputus'
+              : 'Panel listrik pantai belum diputus',
+            lesson: 'Lindungi kepala saat gempa, lalu menjauh dari pantai.',
           },
           {
             id: 'tsunami_outcome',
             floor: 'floor1',
-            title: 'Evakuasi Tsunami Pesisir',
+            title: 'Evakuasi Bukit',
             choiceLabel: res.completed
-              ? `Mencapai Titik Kumpul Bukit (${res.maxElevationM} m dpl)`
-              : `Tertahan arus di elevasi ${res.maxElevationM} m dpl`,
+              ? `Tiba di Titik Kumpul Bukit (${res.maxElevationM} m)`
+              : `Tertahan di elevasi ${res.maxElevationM} m`,
             isSafe: res.completed,
-            impactText: `Warga didampingi: ${res.taskNpcsSaved}/${res.taskNpcsTotal} · Warga lain selamat: ${res.crowdNpcsSafe}/${res.crowdNpcsTotal} · P3K dipakai: ${res.medkitsUsed ?? 0}`,
-            lesson: 'Segera menuju elevasi ≥ 20 m begitu gempa kuat berhenti atau air laut terlihat surut.',
+            impactText: `Warga: ${res.taskNpcsSaved}/${res.taskNpcsTotal} · P3K: ${res.medkitsUsed ?? 0}`,
+            lesson: `Menuju elevasi aman ≥ ${getTsunamiPreset(res.magnitude).safeElevationM} m.`,
           },
           ...(res.quizTotal > 0
             ? [
                 {
                   id: 'tsunami_quiz',
                   floor: 'floor1' as FloorId,
-                  title: 'Kuis Kesiapsiagaan Tsunami',
-                  choiceLabel: `${res.quizCorrect}/${res.quizTotal} jawaban benar`,
+                  title: 'Kuis Pesisir',
+                  choiceLabel: `${res.quizCorrect}/${res.quizTotal} benar`,
                   isSafe: res.quizCorrect >= res.quizTotal,
                   impactText:
                     res.quizCorrect >= res.quizTotal
-                      ? 'Seluruh pos kuis pantai & bukit dijawab tepat.'
-                      : 'Beberapa langkah evakuasi tsunami masih perlu ditinjau.',
-                  lesson: 'Tsunami datang dalam rangkaian gelombang; tunggu pengumuman resmi sebelum kembali ke pesisir.',
+                      ? 'Semua kuis benar'
+                      : `${res.quizTotal - res.quizCorrect} jawaban salah`,
+                  lesson: 'Tunggu pengumuman resmi sebelum kembali ke pantai.',
                 },
               ]
             : []),
@@ -906,6 +980,11 @@ export default function App() {
         challengeMode: 'tsunami',
         quizCorrect: res.quizCorrect,
         quizTotal: res.quizTotal,
+        hazardMap: buildTsunamiHazardMap({
+          magnitude: res.magnitude,
+          breakerCut: Boolean(res.breakerCut),
+          completed: res.completed,
+        }),
       };
       handleGameEnd(statsObj);
     },
@@ -920,11 +999,13 @@ export default function App() {
           : res.safetyRank === 'C'
             ? 'C'
             : 'A';
+      const hasStoveFire = isHouseStoveFireActive(res.peakMagnitude);
       const hazardsCleared =
         (res.gasClosed ? 1 : 0) +
         (res.mcbTripped ? 1 : 0) +
         (res.bagPicked ? 1 : 0) +
-        (res.stoveFireOut ? 1 : 0);
+        (hasStoveFire && res.stoveFireOut ? 1 : 0);
+      const hazardsTotal = hasStoveFire ? 4 : 3;
       if (res.bagItemIds.length > 0) {
         setHouseBagIds(res.bagItemIds);
       }
@@ -945,7 +1026,7 @@ export default function App() {
         npcsSaved: res.familySaved,
         npcsTotal: res.familyTotal,
         hazardsCleared,
-        hazardsTotal: 4,
+        hazardsTotal,
         workTasksCompleted: res.bagEssentialCount,
         reachedFloor: 'floor1',
         checklist: {
@@ -961,33 +1042,35 @@ export default function App() {
           {
             id: 'house_shelter',
             floor: 'floor1',
-            title: 'Perlindungan Saat Guncangan',
+            title: 'Berlindung Saat Gempa',
             choiceLabel: res.dropCoverHeld
-              ? 'Berlindung di kolong meja kokoh & bertahan'
-              : 'Kurang berlindung di kolong meja saat guncangan',
+              ? 'Berlindung di kolong meja'
+              : 'Tidak berlindung penuh di kolong meja',
             isSafe: res.dropCoverHeld,
-            impactText: `Susulan: ${res.aftershockProtected ? 'Terlindungi' : 'Perlu waspada'} · P3K dipakai: ${res.medkitsUsed ?? 0}`,
-            lesson: 'Terapkan Merunduk, Berlindung, dan Bertahan di bawah meja kokoh hingga guncangan mereda.',
+            impactText: `Susulan: ${res.aftershockProtected ? 'Aman' : 'Terpapar'} · P3K: ${res.medkitsUsed ?? 0}`,
+            lesson: 'Berlindung di kolong meja hingga guncangan reda.',
           },
           {
             id: 'house_mitigation',
             floor: 'floor1',
-            title: 'Mitigasi Rumah Tangga',
-            choiceLabel: `LPG: ${res.gasClosed ? 'Ditutup' : 'Terbuka'} · MCB: ${res.mcbTripped ? 'Dimatikan' : 'Menyala'} · Api: ${res.stoveFireOut ? 'Padam' : 'Aktif'}`,
+            title: 'Gas & Listrik',
+            choiceLabel: hasStoveFire
+              ? `LPG: ${res.gasClosed ? 'Tutup' : 'Buka'} · MCB: ${res.mcbTripped ? 'Mati' : 'Nyala'} · Api: ${res.stoveFireOut ? 'Padam' : 'Aktif'}`
+              : `LPG: ${res.gasClosed ? 'Tutup' : 'Buka'} · MCB: ${res.mcbTripped ? 'Mati' : 'Nyala'}`,
             isSafe: res.gasClosed && res.mcbTripped,
-            impactText: `Tas Siaga: ${res.bagPicked ? `${res.bagEssentialCount}/6 esensial (${res.bagReadinessScore}%)` : 'Belum diambil'}`,
-            lesson: 'Tutup regulator LPG dan matikan MCB setelah guncangan utama sebelum keluar rumah untuk mencegah kebakaran.',
+            impactText: `Tas Siaga: ${res.bagPicked ? `${res.bagEssentialCount}/6 esensial` : 'Belum diambil'}`,
+            lesson: 'Tutup regulator LPG dan matikan MCB sebelum keluar.',
           },
           {
             id: 'house_family',
             floor: 'floor1',
             title: 'Evakuasi Keluarga',
-            choiceLabel: `${res.familySaved}/${res.familyTotal} anggota keluarga tiba di halaman`,
+            choiceLabel: `${res.familySaved}/${res.familyTotal} anggota keluarga selamat`,
             isSafe: res.familySaved >= res.familyTotal,
             impactText: res.completed
-              ? 'Berhasil keluar menuju titik kumpul halaman.'
-              : 'Belum selesai mengevakuasi seluruh keluarga.',
-            lesson: 'Dampingi anggota keluarga rentan (kakek, nenek, anak) melalui jalur bebas kaca pecah menuju halaman terbuka.',
+              ? 'Tiba di halaman terbuka'
+              : 'Evakuasi belum selesai',
+            lesson: 'Dampingi keluarga keluar menuju halaman terbuka.',
           },
         ],
         distanceTraveled: res.distanceTraveled,
@@ -995,6 +1078,14 @@ export default function App() {
         challengeMode: 'house',
         quizCorrect: res.quizCorrect,
         quizTotal: res.quizTotal,
+        hazardMap: buildHouseHazardMap({
+          magnitude: res.peakMagnitude,
+          gasClosed: res.gasClosed,
+          mcbTripped: res.mcbTripped,
+          bagPicked: res.bagPicked,
+          stoveFireOut: Boolean(res.stoveFireOut),
+          completed: res.completed,
+        }),
       };
       handleGameEnd(statsObj);
     },
@@ -1040,7 +1131,7 @@ export default function App() {
           mode={mode}
           restartToken={restartToken}
           magnitude={getTsunamiPreset(targetMagnitude).magnitude}
-          isPlaying={!splashVisible && mode === 'playing'}
+          isPlaying={!splashVisible && !briefingOpen && mode === 'playing'}
           muted={muted}
           cameraMode={cameraMode}
           colorblindMode={colorblindMode}
@@ -1062,7 +1153,7 @@ export default function App() {
           key={`house-${restartToken}`}
           mode={mode}
           restartToken={restartToken}
-          isPlaying={!splashVisible && mode === 'playing'}
+          isPlaying={!splashVisible && !briefingOpen && mode === 'playing'}
           muted={muted}
           cameraMode={cameraMode}
           colorblindMode={colorblindMode}
@@ -1116,7 +1207,7 @@ export default function App() {
 
       <HUD
         mode={mode}
-        briefingOpen={briefingOpen}
+        briefingOpen={briefingOpen && !splashVisible}
         hud={hud}
         subtitle={subtitle}
         muted={muted}
@@ -1135,6 +1226,8 @@ export default function App() {
         bestSplits={prevBestSplits ?? activeModeRecord?.bestSplits ?? null}
         lastRunBadges={lastRunBadges}
         unlockedBadges={unlockedBadges}
+        dailyState={dailyState}
+        newlyCompletedDailyIds={newlyCompletedDailyIds}
         stats={stats}
         houseBagIds={houseBagIds}
         houseLighting={houseLighting}
@@ -1154,6 +1247,7 @@ export default function App() {
         onSelectMagnitude={handleSelectMagnitude}
         onSelectChallengeMode={handleSelectChallengeMode}
         onSelectStudentGrade={handleSelectStudentGrade}
+        onSelectDailyMission={handleSelectDailyMission}
         onToggleHouseBagItem={handleToggleHouseBagItem}
         onSelectHouseLighting={handleSelectHouseLighting}
         onHouseFinishPrep={handleHouseFinishPrep}

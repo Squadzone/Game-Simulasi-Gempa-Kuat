@@ -17,6 +17,8 @@ import {
   loadPolyHavenTexture,
   type PBRMaterialMaps,
 } from '../utils/polyHavenLoader';
+import shelterTentCanvasUrl from '../assets/images/shelter_tent_canvas_1798781852767.jpg';
+import mcbBreakerPanelUrl from '../assets/images/mcb_breaker_panel_1798781846233.jpg';
 
 export interface TsunamiOceanHandle {
   mesh: THREE.Mesh;
@@ -39,6 +41,8 @@ export interface TsunamiWorldHandle {
     active: boolean;
     breakerCut: boolean;
     usedMedkitIds: ReadonlySet<string>;
+    stormMood?: number;
+    activeMagnitude?: number;
   }) => void;
   loadAsyncAssets: (onProgress?: (loaded: number, total: number) => void) => Promise<void>;
   dispose: () => void;
@@ -405,15 +409,17 @@ function buildCoconutPalm(rng: () => number, scale = 1, allowShadows = true): TH
   }
   frondGeo.computeVertexNormals();
 
+  const crownPivot = new THREE.Group();
+  crownPivot.name = 'palmCrown';
+  crownPivot.position.copy(top);
   const frondCount = allowShadows ? 10 : 8;
   for (let i = 0; i < frondCount; i++) {
     const f = new THREE.Mesh(frondGeo, frondMat);
-    f.position.copy(top);
     const tier = i % 2 === 0 ? 0.14 : -0.14;
     f.rotation.y = (i / frondCount) * Math.PI * 2 + rng() * 0.22;
     f.rotation.x = tier + (rng() - 0.5) * 0.12;
     f.castShadow = allowShadows;
-    g.add(f);
+    crownPivot.add(f);
   }
 
   // Coconut cluster
@@ -422,9 +428,10 @@ function buildCoconutPalm(rng: () => number, scale = 1, allowShadows = true): TH
   for (let i = 0; i < 3; i++) {
     const c = new THREE.Mesh(cocoGeo, cocoMat);
     const a = (i / 3) * Math.PI * 2;
-    c.position.set(top.x + Math.cos(a) * 0.24 * scale, top.y - 0.22 * scale, top.z + Math.sin(a) * 0.24 * scale);
-    g.add(c);
+    c.position.set(Math.cos(a) * 0.24 * scale, -0.22 * scale, Math.sin(a) * 0.24 * scale);
+    crownPivot.add(c);
   }
+  g.add(crownPivot);
   return g;
 }
 
@@ -566,7 +573,7 @@ function buildEvacSignpost(x: number, z: number, label: string, sub: string): TH
   return g;
 }
 
-function buildHilltopSafeZone(): THREE.Group {
+function buildHilltopSafeZone(allowShadows: boolean): THREE.Group {
   const g = new THREE.Group();
   const cx = TSUNAMI_WORLD.safeZoneCenter.x;
   const cz = TSUNAMI_WORLD.safeZoneCenter.z;
@@ -581,7 +588,7 @@ function buildHilltopSafeZone(): THREE.Group {
   });
   const plaza = new THREE.Mesh(new THREE.CylinderGeometry(TSUNAMI_WORLD.safeZoneRadius, TSUNAMI_WORLD.safeZoneRadius + 0.8, 0.55, 32), plazaMat);
   plaza.position.y = 0.02;
-  plaza.receiveShadow = true;
+  plaza.receiveShadow = allowShadows;
   g.add(plaza);
 
   // Bright green painted evacuation ring
@@ -601,7 +608,7 @@ function buildHilltopSafeZone(): THREE.Group {
   for (const px of [-4.1, 4.1]) {
     const col = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 4.05, 10), steelMat);
     col.position.set(px, 2.025, -TSUNAMI_WORLD.safeZoneRadius + 1.48);
-    col.castShadow = true;
+    col.castShadow = allowShadows;
     g.add(col);
   }
   const archTex = createSignTexture('TITIK KUMPUL TSUNAMI', 'ZONA AMAN · ≥ 20m dpl', '#047857', '#ffffff');
@@ -612,20 +619,56 @@ function buildHilltopSafeZone(): THREE.Group {
     [archEdgeMat, archEdgeMat, archEdgeMat, archEdgeMat, archFaceMat, archFaceMat],
   );
   archBoard.position.set(0, 4.9, -TSUNAMI_WORLD.safeZoneRadius + 1.2);
-  archBoard.castShadow = true;
+  archBoard.castShadow = allowShadows;
   g.add(archBoard);
 
-  // Emergency orange-blue shelter tent
-  const tentMat = new THREE.MeshStandardMaterial({ color: 0x0c4a6e, roughness: 0.76, side: THREE.DoubleSide });
-  const tentRoof = new THREE.Mesh(new THREE.ConeGeometry(4.4, 2.1, 4), tentMat);
+  // Emergency disaster relief shelter tent (Nano Banana ripstop navy canvas + valance + interior lantern)
+  const tentCanvasTex = new THREE.TextureLoader().load(shelterTentCanvasUrl);
+  tentCanvasTex.colorSpace = THREE.SRGBColorSpace;
+  tentCanvasTex.wrapS = THREE.RepeatWrapping;
+  tentCanvasTex.wrapT = THREE.RepeatWrapping;
+  tentCanvasTex.repeat.set(3, 3);
+  const tentMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: tentCanvasTex,
+    roughness: 0.74,
+    metalness: 0.04,
+    side: THREE.DoubleSide,
+  });
+  const tentTrimMat = new THREE.MeshStandardMaterial({
+    color: 0xf59e0b,
+    roughness: 0.52,
+    metalness: 0.08,
+  });
+  const tentRoof = new THREE.Mesh(new THREE.ConeGeometry(4.45, 2.15, 4), tentMat);
   tentRoof.rotation.y = Math.PI * 0.25;
-  tentRoof.position.set(0, 3.3, 4.2);
+  tentRoof.position.set(0, 3.35, 4.2);
   tentRoof.castShadow = true;
   g.add(tentRoof);
+  // High-visibility emergency rescue orange valance border around tent eaves
+  const tentValance = new THREE.Mesh(new THREE.CylinderGeometry(3.15, 3.15, 0.24, 4, 1, true), tentTrimMat);
+  tentValance.rotation.y = Math.PI * 0.25;
+  tentValance.position.set(0, 2.28, 4.2);
+  g.add(tentValance);
+  // Hanging warm relief lantern under tent peak
+  const lanternBulb = new THREE.Mesh(
+    new THREE.SphereGeometry(0.18, 10, 10),
+    new THREE.MeshStandardMaterial({
+      color: 0xfffbeb,
+      emissive: 0xfbbf24,
+      emissiveIntensity: 1.5,
+      roughness: 0.2,
+    }),
+  );
+  lanternBulb.position.set(0, 2.75, 4.2);
+  g.add(lanternBulb);
   for (const [lx, lz] of [[-2.6, 1.6], [2.6, 1.6], [-2.6, 6.8], [2.6, 6.8]]) {
     const p = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 2.6, 6), steelMat);
     p.position.set(lx, 1.45, lz);
     g.add(p);
+    const foot = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.2, 0.14, 8), plazaMat);
+    foot.position.set(lx, 0.22, lz);
+    g.add(foot);
   }
 
   return g;
@@ -717,6 +760,8 @@ export function buildTsunamiWorld(
   });
   const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
   terrainMesh.receiveShadow = allowShadows;
+  terrainMesh.updateMatrix();
+  terrainMesh.matrixAutoUpdate = false;
   group.add(terrainMesh);
 
   // Subtle asphalt road center dashes up the hill
@@ -754,6 +799,8 @@ export function buildTsunamiWorld(
   }
   dashInst.count = dIdx;
   dashInst.computeBoundingSphere();
+  dashInst.updateMatrix();
+  dashInst.matrixAutoUpdate = false;
   group.add(dashInst);
 
   // 2. Real-time GLSL Ocean & Tsunami wave mesh + crest spray
@@ -763,6 +810,13 @@ export function buildTsunamiWorld(
 
   // 3. Coastal village houses (placeholder group upgraded with Poly Haven textures async)
   const houseContainer = new THREE.Group();
+  const houseEntries: Array<{
+    group: THREE.Group;
+    baseRotY: number;
+    baseY: number;
+    damageTier: 1 | 2 | 3;
+    leanDir: number;
+  }> = [];
   const buildHouses = (
     wallMaps: PBRMaterialMaps | null,
     roofMaps: PBRMaterialMaps | null,
@@ -773,9 +827,18 @@ export function buildTsunamiWorld(
       houseContainer.remove(oldHouse);
       disposeObjectResources(oldHouse);
     }
-    for (const spec of TSUNAMI_HOUSES) {
-      houseContainer.add(buildModularHouse(spec, wallMaps, roofMaps, woodMaps, allowShadows));
-    }
+    houseEntries.length = 0;
+    TSUNAMI_HOUSES.forEach((spec, idx) => {
+      const hg = buildModularHouse(spec, wallMaps, roofMaps, woodMaps, allowShadows);
+      houseContainer.add(hg);
+      houseEntries.push({
+        group: hg,
+        baseRotY: spec.rotY,
+        baseY: hg.position.y,
+        damageTier: idx % 3 === 0 ? 1 : idx % 3 === 1 ? 2 : 3,
+        leanDir: idx % 2 === 0 ? 1 : -1,
+      });
+    });
   };
   buildHouses(null, null, null);
   group.add(houseContainer);
@@ -795,7 +858,7 @@ export function buildTsunamiWorld(
   group.add(signpostGroup);
 
   // 5. Hilltop Safe Zone Plaza
-  const hilltopSafeZone = buildHilltopSafeZone();
+  const hilltopSafeZone = buildHilltopSafeZone(allowShadows);
   group.add(hilltopSafeZone);
 
   // 6. Tropical Coconut Palms lining beach & village edges (clear of asphalt road & houses)
@@ -807,19 +870,28 @@ export function buildTsunamiWorld(
     [-24, 68, 0.98], [31, 70, 1.04], [-14, 82, 0.92], [14, 84, 0.96],
   ];
   const activePalmSpots = isMobile ? palmSpots.filter((_, i) => i % 3 !== 2) : palmSpots;
+  const palmCrowns: THREE.Object3D[] = [];
   for (const [px, pz, sc] of activePalmSpots) {
     const palm = buildCoconutPalm(rng, sc, allowShadows);
     palm.position.set(px, getTsunamiTerrainHeight(px, pz) - 0.1, pz);
     palmGroup.add(palm);
+    const crown = palm.getObjectByName('palmCrown');
+    if (crown) palmCrowns.push(crown);
   }
   group.add(palmGroup);
 
-  // 7. Post-quake coastal obstacles (fallen logs, barriers, live power lines, boulders)
+  // 7. Post-quake coastal obstacles (fallen trees, damaged house rubble, snapped utility poles, overturned cars, barriers, landslides)
   const obstacleRoot = new THREE.Group();
   obstacleRoot.visible = false;
   const obstacleGroups = new Map<string, THREE.Group>();
   const wireSparkMeshes: THREE.Mesh[] = [];
+  const hazardLightMats: THREE.MeshStandardMaterial[] = [];
+
   const obsLogMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x6b4a2f, roughness: 0.9 }));
+  const obsRootSoilMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x4b3621, roughness: 0.96 }));
+  const obsFrondMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0x2f7d32, roughness: 0.78, side: THREE.DoubleSide }),
+  );
   const obsStripeMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0xf59e0b,
@@ -829,17 +901,32 @@ export function buildTsunamiWorld(
     }),
   );
   const obsConcreteMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.85 }));
-  const obsDangerMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: 0x7c2d12,
-      roughness: 0.92,
-    }),
-  );
+  const obsPlasterMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xe6ded0, roughness: 0.9 }));
+  const obsBrickMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x9a3d2a, roughness: 0.88 }));
+  const obsTileMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xb85233, roughness: 0.82 }));
+  const obsTimberMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x7a5130, roughness: 0.88 }));
+  const obsDangerMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x6c5848, roughness: 0.93 }));
+  const obsRockMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x757b82, roughness: 0.9 }));
   const obsCableMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.45, metalness: 0.4 }));
-  const obsPoleMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.72, metalness: 0.25 }));
+  const obsPoleMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x9ca3af, roughness: 0.72, metalness: 0.22 }));
+  const obsInsulatorMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.3, metalness: 0.1 }));
   const obsSparkMat = trackMat(
     new THREE.MeshStandardMaterial({ color: 0xe0f2fe, emissive: 0x38bdf8, emissiveIntensity: 2.2 }),
   );
+  const obsCarBodyBlueMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0x1d4e89, roughness: 0.34, metalness: 0.62 }),
+  );
+  const obsCarBodyRedMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0x9f2c2c, roughness: 0.36, metalness: 0.58 }),
+  );
+  const obsCarGlassMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.2, metalness: 0.75 }),
+  );
+  const obsCarUnderMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0x262b33, roughness: 0.82, metalness: 0.4 }),
+  );
+  const obsTireMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x17191d, roughness: 0.92 }));
+  const obsRimMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.32, metalness: 0.72 }));
   const dangerRingMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0xef4444,
@@ -851,62 +938,211 @@ export function buildTsunamiWorld(
     }),
   );
 
+  let carColorIdx = 0;
   for (const obs of TSUNAMI_OBSTACLES) {
     const og = new THREE.Group();
     const gy = getTsunamiTerrainHeight(obs.x, obs.z);
     og.position.set(obs.x, gy, obs.z);
     if (obs.rotY) og.rotation.y = obs.rotY;
 
-    if (obs.kind === 'jump') {
-      if (obs.id.includes('barrier')) {
-        const block = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(obs.w, 0.72, 0.56)), obsConcreteMat);
-        block.position.y = 0.36;
-        og.add(block);
-        const stripe = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(obs.w + 0.04, 0.14, 0.6)), obsStripeMat);
-        stripe.position.y = 0.62;
-        og.add(stripe);
-      } else {
-        const log = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.28, 0.34, obs.w, 9)), obsLogMat);
-        log.rotation.z = Math.PI * 0.5;
-        log.position.y = 0.28;
-        og.add(log);
-        const stripe = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(obs.w * 0.9, 0.06, 0.5)), obsStripeMat);
-        stripe.position.y = 0.56;
-        og.add(stripe);
+    if (obs.visualType === 'concrete_barrier') {
+      const base = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(obs.w, 0.42, 0.68)), obsConcreteMat);
+      base.position.y = 0.21;
+      const upper = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(obs.w * 0.96, 0.34, 0.4)), obsConcreteMat);
+      upper.position.y = 0.56;
+      const stripe = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(obs.w * 0.98, 0.13, 0.44)), obsStripeMat);
+      stripe.position.y = 0.62;
+      const chunkL = new THREE.Mesh(trackGeo(new THREE.DodecahedronGeometry(0.24, 0)), obsConcreteMat);
+      chunkL.position.set(-obs.w * 0.45, 0.18, 0.48);
+      const chunkR = new THREE.Mesh(trackGeo(new THREE.DodecahedronGeometry(0.2, 0)), obsConcreteMat);
+      chunkR.position.set(obs.w * 0.32, 0.15, -0.45);
+      og.add(base, upper, stripe, chunkL, chunkR);
+    } else if (obs.visualType === 'fallen_tree') {
+      // Uprooted tropical coconut palm sprawling across the road (jumpable [Space])
+      const trunk = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.22, 0.35, obs.w, 9)), obsLogMat);
+      trunk.rotation.z = Math.PI * 0.5;
+      trunk.position.y = 0.29;
+      og.add(trunk);
+
+      // Exposed root ball on left roadside
+      const rootBall = new THREE.Mesh(trackGeo(new THREE.DodecahedronGeometry(0.56, 0)), obsRootSoilMat);
+      rootBall.position.set(-obs.w * 0.48, 0.42, 0);
+      rootBall.scale.set(0.85, 1.0, 1.15);
+      og.add(rootBall);
+
+      // Splayed green palm fronds on right crown end
+      const frondGeo = trackGeo(new THREE.BoxGeometry(1.55, 0.05, 0.42));
+      for (let f = 0; f < 5; f++) {
+        const frond = new THREE.Mesh(frondGeo, obsFrondMat);
+        const angle = -0.75 + f * 0.38;
+        frond.position.set(obs.w * 0.46 + Math.cos(angle) * 0.55, 0.36 + (f % 2) * 0.14, Math.sin(angle) * 0.65);
+        frond.rotation.set(0.18 * (f - 2), angle, -0.18);
+        og.add(frond);
       }
-    } else if (obs.kind === 'crouch') {
-      // Leaning roadside poles carrying low sagging electrical line at y = 1.42m (crouch [C]!)
-      const pL = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.11, 0.14, 4.2, 8)), obsPoleMat);
-      pL.position.set(-obs.w * 0.52, 2.0, 0);
-      pL.rotation.z = -0.18;
-      const pR = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.11, 0.14, 4.2, 8)), obsPoleMat);
-      pR.position.set(obs.w * 0.52, 2.0, 0);
-      pR.rotation.z = 0.18;
+
+      // Subtle high-visibility jump stripe along upper trunk edge
+      const stripe = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(obs.w * 0.72, 0.05, 0.34)), obsStripeMat);
+      stripe.position.set(-0.15, 0.56, 0);
+      og.add(stripe);
+    } else if (obs.visualType === 'snapped_pole_wire') {
+      // Snapped concrete utility pole leaning dangerously across the road with sparking sagging cable (crouch [C])
+      const stumpL = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.14, 0.17, 1.25, 8)), obsPoleMat);
+      stumpL.position.set(-obs.w * 0.52, 0.62, 0);
+      const snappedTopL = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.1, 0.14, 3.6, 8)), obsPoleMat);
+      snappedTopL.position.set(-obs.w * 0.44, 2.55, 0.05);
+      snappedTopL.rotation.z = -0.34;
+      const crossArmL = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.15, 0.1, 0.12)), obsCableMat);
+      crossArmL.position.set(-obs.w * 0.36, 3.6, 0.05);
+      crossArmL.rotation.z = -0.34;
+      const insL = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.06, 0.07, 0.16, 6)), obsInsulatorMat);
+      insL.position.set(-obs.w * 0.32, 3.72, 0.05);
+
+      const pR = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.11, 0.15, 4.3, 8)), obsPoleMat);
+      pR.position.set(obs.w * 0.52, 2.05, 0);
+      pR.rotation.z = 0.22;
+      const crossArmR = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.1, 0.1, 0.12)), obsCableMat);
+      crossArmR.position.set(obs.w * 0.46, 3.65, 0);
+      crossArmR.rotation.z = 0.22;
+
       const wireCurve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(-obs.w * 0.45, 3.0, 0),
-        new THREE.Vector3(-obs.w * 0.2, 1.56, 0.05),
+        new THREE.Vector3(-obs.w * 0.38, 3.25, 0.04),
+        new THREE.Vector3(-obs.w * 0.18, 1.56, 0.06),
         new THREE.Vector3(0, 1.42, 0),
-        new THREE.Vector3(obs.w * 0.2, 1.56, -0.05),
-        new THREE.Vector3(obs.w * 0.45, 3.0, 0),
+        new THREE.Vector3(obs.w * 0.18, 1.56, -0.05),
+        new THREE.Vector3(obs.w * 0.44, 3.3, 0),
       ]);
       const wireMesh = new THREE.Mesh(trackGeo(new THREE.TubeGeometry(wireCurve, 12, 0.045, 6, false)), obsCableMat);
-      const spark = new THREE.Mesh(trackGeo(new THREE.OctahedronGeometry(0.16, 0)), obsSparkMat);
+      const wireCurve2 = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(-obs.w * 0.38, 3.45, -0.18),
+        new THREE.Vector3(0, 1.58, -0.12),
+        new THREE.Vector3(obs.w * 0.44, 3.48, -0.16),
+      ]);
+      const wireMesh2 = new THREE.Mesh(trackGeo(new THREE.TubeGeometry(wireCurve2, 10, 0.032, 6, false)), obsCableMat);
+
+      const spark = new THREE.Mesh(trackGeo(new THREE.OctahedronGeometry(0.18, 0)), obsSparkMat);
       spark.position.set(0, 1.42, 0);
-      og.add(pL, pR, wireMesh, spark);
-      wireSparkMeshes.push(spark);
-    } else {
-      const ring = new THREE.Mesh(trackGeo(new THREE.RingGeometry(obs.w * 0.36, obs.w * 0.46, 20)), dangerRingMat);
+      const spark2 = new THREE.Mesh(trackGeo(new THREE.OctahedronGeometry(0.13, 0)), obsSparkMat);
+      spark2.position.set(-obs.w * 0.18, 1.58, 0.05);
+      og.add(stumpL, snappedTopL, crossArmL, insL, pR, crossArmR, wireMesh, wireMesh2, spark, spark2);
+      wireSparkMeshes.push(spark, spark2);
+    } else if (obs.visualType === 'overturned_car') {
+      // Flipped / rolled-over passenger car on the evacuation road with blinking amber hazard lights
+      const ring = new THREE.Mesh(trackGeo(new THREE.RingGeometry(1.45, 1.68, 22)), dangerRingMat);
       ring.rotation.x = -Math.PI / 2;
-      ring.position.y = 0.08;
+      ring.position.y = 0.06;
       og.add(ring);
+
+      const carBodyMat = carColorIdx++ % 2 === 0 ? obsCarBodyBlueMat : obsCarBodyRedMat;
+      const carPivot = new THREE.Group();
+      carPivot.position.set(0, 0.68, 0);
+      // Roll upside-down + slight realistic tilt so wheels point skyward
+      carPivot.rotation.set(0.06, 0, Math.PI * 0.92);
+
+      const chassis = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.74, 0.62, 3.35)), carBodyMat);
+      chassis.position.y = 0.12;
+      const cabin = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.52, 0.56, 1.72)), carBodyMat);
+      cabin.position.set(0, 0.62, -0.1);
+      const windshield = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.56, 0.44, 1.5)), obsCarGlassMat);
+      windshield.position.set(0, 0.6, -0.1);
+      const underbelly = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.54, 0.14, 3.1)), obsCarUnderMat);
+      underbelly.position.y = -0.22;
+
+      const wheelGeo = trackGeo(new THREE.CylinderGeometry(0.32, 0.32, 0.24, 12));
+      const rimGeo = trackGeo(new THREE.CylinderGeometry(0.17, 0.17, 0.26, 8));
+      const wheelPositions: Array<[number, number]> = [
+        [-0.86, 1.05],
+        [0.86, 1.05],
+        [-0.86, -1.05],
+        [0.86, -1.05],
+      ];
+      for (const [wx, wz] of wheelPositions) {
+        const tire = new THREE.Mesh(wheelGeo, obsTireMat);
+        tire.rotation.z = Math.PI * 0.5;
+        tire.position.set(wx, -0.22, wz);
+        const rim = new THREE.Mesh(rimGeo, obsRimMat);
+        rim.rotation.z = Math.PI * 0.5;
+        rim.position.set(wx, -0.22, wz);
+        carPivot.add(tire, rim);
+      }
+
+      const hazardMat = trackMat(
+        new THREE.MeshStandardMaterial({
+          color: 0xf59e0b,
+          emissive: 0xf59e0b,
+          emissiveIntensity: 1.8,
+          roughness: 0.3,
+        }),
+      );
+      hazardLightMats.push(hazardMat);
+      const lampGeo = trackGeo(new THREE.BoxGeometry(0.34, 0.16, 0.08));
+      for (const lx of [-0.62, 0.62]) {
+        for (const lz of [-1.69, 1.69]) {
+          const lamp = new THREE.Mesh(lampGeo, hazardMat);
+          lamp.position.set(lx, 0.16, lz);
+          carPivot.add(lamp);
+        }
+      }
+
+      carPivot.add(chassis, cabin, windshield, underbelly);
+      og.add(carPivot);
+    } else if (obs.visualType === 'damaged_house_debris') {
+      // Collapsed brick/plaster wall slabs, shattered clay roof tiles, and broken timber rafters
+      const ring = new THREE.Mesh(trackGeo(new THREE.RingGeometry(obs.w * 0.42, obs.w * 0.52, 20)), dangerRingMat);
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.y = 0.06;
+      og.add(ring);
+
+      const wallSlab1 = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.45, 0.92, 0.22)), obsPlasterMat);
+      wallSlab1.position.set(-0.35, 0.38, -0.18);
+      wallSlab1.rotation.set(0.45, 0.28, -0.52);
+
+      const brickSlab = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.18, 0.68, 0.24)), obsBrickMat);
+      brickSlab.position.set(0.48, 0.28, 0.3);
+      brickSlab.rotation.set(-0.55, -0.4, 0.35);
+
+      const roofPiece = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.65, 0.14, 1.15)), obsTileMat);
+      roofPiece.position.set(0.05, 0.58, 0.04);
+      roofPiece.rotation.set(0.28, -0.2, 0.42);
+
+      const beam1 = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.15, 0.14, 0.16)), obsTimberMat);
+      beam1.position.set(0.1, 0.42, -0.42);
+      beam1.rotation.set(0.12, 0.55, -0.22);
+
+      const beam2 = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.85, 0.13, 0.14)), obsTimberMat);
+      beam2.position.set(-0.22, 0.26, 0.52);
+      beam2.rotation.set(-0.18, -0.42, 0.16);
+
+      og.add(wallSlab1, brickSlab, roofPiece, beam1, beam2);
       for (let i = 0; i < 6; i++) {
-        const a = (i / 6) * Math.PI * 2;
-        const r = 0.35 + (i % 2) * 0.35;
-        const rock = new THREE.Mesh(
-          trackGeo(new THREE.DodecahedronGeometry(0.28 + (i % 3) * 0.12, 0)),
-          obsDangerMat,
+        const a = (i / 6) * Math.PI * 2 + 0.4;
+        const r = 0.62 + (i % 2) * 0.38;
+        const chunk = new THREE.Mesh(
+          trackGeo(new THREE.DodecahedronGeometry(0.18 + (i % 3) * 0.07, 0)),
+          i % 2 === 0 ? obsBrickMat : obsTileMat,
         );
-        rock.position.set(Math.cos(a) * r, 0.2, Math.sin(a) * r * 0.8);
+        chunk.position.set(Math.cos(a) * r, 0.16, Math.sin(a) * r * 0.85);
+        og.add(chunk);
+      }
+    } else {
+      // Hillside landslide (mud mounds + jagged rocks + broken branches)
+      const ring = new THREE.Mesh(trackGeo(new THREE.RingGeometry(obs.w * 0.38, obs.w * 0.48, 20)), dangerRingMat);
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.y = 0.06;
+      og.add(ring);
+
+      const mound = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(1.12, 10, 7)), obsDangerMat);
+      mound.scale.set(1.15, 0.42, 0.95);
+      mound.position.y = 0.12;
+      og.add(mound);
+
+      for (let i = 0; i < 7; i++) {
+        const a = (i / 7) * Math.PI * 2;
+        const r = 0.32 + (i % 3) * 0.32;
+        const rock = new THREE.Mesh(
+          trackGeo(new THREE.DodecahedronGeometry(0.28 + (i % 3) * 0.13, 0)),
+          i % 2 === 0 ? obsRockMat : obsDangerMat,
+        );
+        rock.position.set(Math.cos(a) * r, 0.24 + (i % 2) * 0.16, Math.sin(a) * r * 0.82);
         og.add(rock);
       }
     }
@@ -915,23 +1151,47 @@ export function buildTsunamiWorld(
   }
   group.add(obstacleRoot);
 
-  // 8. Coastal Power Breaker Box (turns off live sagging wires!)
+  // 8. Composite Coastal PLN Power Breaker Cabinet (turns off live sagging wires!)
   const breakerGroup = new THREE.Group();
   breakerGroup.position.set(
     TSUNAMI_COASTAL_BREAKER.x,
     getTsunamiTerrainHeight(TSUNAMI_COASTAL_BREAKER.x, TSUNAMI_COASTAL_BREAKER.z),
     TSUNAMI_COASTAL_BREAKER.z,
   );
-  const breakerPost = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.22, 1.5, 0.22)), obsPoleMat);
-  breakerPost.position.y = 0.75;
-  const breakerBox = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.62, 0.74, 0.34)), obsConcreteMat);
-  breakerBox.position.y = 1.48;
+  const breakerPlinth = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.84, 0.34, 0.56)), obsConcreteMat);
+  breakerPlinth.position.y = 0.12;
+  const breakerPostL = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.055, 0.06, 1.42, 8)), obsPoleMat);
+  breakerPostL.position.set(-0.24, 0.78, 0);
+  const breakerPostR = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.055, 0.06, 1.42, 8)), obsPoleMat);
+  breakerPostR.position.set(0.24, 0.78, 0);
+
+  const coastalMcbTex = new THREE.TextureLoader().load(mcbBreakerPanelUrl);
+  coastalMcbTex.colorSpace = THREE.SRGBColorSpace;
+  coastalMcbTex.anisotropy = maxAniso;
+  const coastalMcbFaceMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: coastalMcbTex,
+      roughness: 0.36,
+      metalness: 0.45,
+    }),
+  );
+  const breakerBox = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.68, 0.78, 0.36)),
+    [obsPoleMat, obsPoleMat, obsPoleMat, obsPoleMat, coastalMcbFaceMat, coastalMcbFaceMat],
+  );
+  breakerBox.position.y = 1.52;
+  const breakerHood = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.76, 0.08, 0.46)), obsPoleMat);
+  breakerHood.position.set(0, 1.94, 0);
+  breakerHood.rotation.x = 0.08;
+  const breakerLever = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.14, 0.08, 0.12)), obsStripeMat);
+  breakerLever.position.set(-0.14, 1.44, -0.22);
   const breakerLedMat = trackMat(
     new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0xef4444, emissiveIntensity: 1.6 }),
   );
-  const breakerLed = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.08, 10, 10)), breakerLedMat);
-  breakerLed.position.set(0.16, 1.66, -0.2);
-  breakerGroup.add(breakerPost, breakerBox, breakerLed);
+  const breakerLed = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.072, 10, 10)), breakerLedMat);
+  breakerLed.position.set(0.18, 1.72, -0.21);
+  breakerGroup.add(breakerPlinth, breakerPostL, breakerPostR, breakerBox, breakerHood, breakerLever, breakerLed);
   group.add(breakerGroup);
 
   // 9. Emergency Medkit Stations along beach -> village -> hill
@@ -969,24 +1229,60 @@ export function buildTsunamiWorld(
     active,
     breakerCut,
     usedMedkitIds,
+    stormMood = 0,
+    activeMagnitude = 9.1,
   }) => {
     obstacleRoot.visible = active;
     if (active) {
       for (const obs of TSUNAMI_OBSTACLES) {
         const og = obstacleGroups.get(obs.id);
-        if (og && obs.clearedByBreaker) og.visible = !breakerCut;
+        if (!og) continue;
+        const enabledByMag = activeMagnitude >= obs.minMagnitude;
+        og.visible = enabledByMag && (!obs.clearedByBreaker || !breakerCut);
       }
       const sparkOn = !breakerCut && Math.sin(timeSec * 21) > 0.32;
       for (const sp of wireSparkMeshes) {
         sp.visible = sparkOn;
         if (sparkOn) sp.scale.setScalar(0.8 + Math.abs(Math.sin(timeSec * 33)) * 0.9);
       }
+      // Blinking amber hazard lights on overturned cars
+      const hazardOn = Math.sin(timeSec * 7.5) > 0;
+      const hazardIntensity = hazardOn ? 2.1 : 0.12;
+      for (let i = 0; i < hazardLightMats.length; i++) {
+        hazardLightMats[i].emissiveIntensity = hazardIntensity;
+      }
     }
+
+    // Subtle structural damage lean on village houses scaled by earthquake magnitude (M 7.4 -> M 8.2 -> M 9.1)
+    const maxDamageTier = !active ? 0 : activeMagnitude >= 9.0 ? 3 : activeMagnitude >= 8.0 ? 2 : 1;
+    for (let i = 0; i < houseEntries.length; i++) {
+      const h = houseEntries[i];
+      if (maxDamageTier >= h.damageTier) {
+        const severity = activeMagnitude >= 9.0 ? 0.085 : activeMagnitude >= 8.0 ? 0.055 : 0.025;
+        h.group.rotation.z = h.leanDir * severity;
+        h.group.rotation.x = (h.damageTier === 2 ? -1 : 1) * severity * 0.45;
+        h.group.position.y = h.baseY - severity * 1.1;
+      } else {
+        h.group.rotation.z = 0;
+        h.group.rotation.x = 0;
+        h.group.position.y = h.baseY;
+      }
+    }
+
     breakerLedMat.color.setHex(breakerCut ? 0x22c55e : 0xef4444);
     breakerLedMat.emissive.setHex(breakerCut ? 0x22c55e : 0xef4444);
+    breakerLever.rotation.x = breakerCut ? 0.65 : -0.45;
     for (const mk of TSUNAMI_MEDKITS) {
       const mg = medkitGroups.get(mk.id);
       if (mg) mg.visible = !usedMedkitIds.has(mk.id);
+    }
+    // Natural coastal breeze & storm-wind sway on cached coconut palm crowns (zero scene traversal per frame)
+    const windAmp = 0.032 + stormMood * 0.055;
+    const windFreq = 1.45 + stormMood * 1.15;
+    for (let i = 0; i < palmCrowns.length; i++) {
+      const crown = palmCrowns[i];
+      crown.rotation.z = Math.sin(timeSec * windFreq + i * 0.93) * windAmp;
+      crown.rotation.x = Math.cos(timeSec * (windFreq * 0.82) + i * 1.37) * (windAmp * 0.65);
     }
   };
 
@@ -1252,20 +1548,17 @@ export function buildTsunamiWorld(
     terrainMat.dispose();
     dashGeo.dispose();
     dashMat.dispose();
+    coastalMcbTex.dispose();
     for (const g of ownGeos) g.dispose();
     for (const m of ownMats) m.dispose();
     for (const inst of createdInstancedMeshes) {
       group.remove(inst);
-      inst.geometry?.dispose();
-      if (Array.isArray(inst.material)) {
-        inst.material.forEach((mat) => mat.dispose());
-      } else {
-        inst.material?.dispose();
-      }
+      // Only release InstancedMesh instanceMatrix GPU buffer; never dispose shared cached Poly Haven geometry/material!
+      inst.dispose();
     }
     for (const cl of createdPropClones) {
       group.remove(cl);
-      disposeObjectResources(cl);
+      // Cloned Poly Haven props share cached geometries & materials; detaching from scene avoids corrupting reuse!
     }
     for (const t of loadedTextures) {
       t.map.dispose();

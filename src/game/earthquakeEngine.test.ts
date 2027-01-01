@@ -16,18 +16,21 @@ import {
   computeNpcTargetSpeed,
   computeSafetyScore,
   computeSpatialAudioPan,
+  computeTerrainSlopePitch,
   dampAngleRad,
   evaluateEarthquake,
   evaluateIndoorSmokeHazard,
   evaluateNightAftershockQuake,
   evaluateScenarioQuake,
   findNearestInteractable,
+  resolveNavTargetColors,
   formatTimeMMSS,
   generateRunVariation,
   getActiveObjectiveTarget,
   getDangerZoneAt,
   getFloorFromY,
   getFloorObjectiveSteps,
+  getMagnitudeTaskDifficulty,
   isPointUnderLowHazard,
   isPointUnderShelter,
   resolveWalkablePosition,
@@ -1962,5 +1965,61 @@ test('dampAngleRad takes shortest arc across +/-PI and computeNpcTargetSpeed sca
   });
   assert.ok(injuredSpeed < walkSpeed);
 });
+
+test('resolveNavTargetColors maps each target kind cleanly for normal & colorblind modes', () => {
+  assert.deepEqual(resolveNavTargetColors('exit', false), { chevronHex: 0x00ff88, beaconHex: 0x00a859 });
+  assert.deepEqual(resolveNavTargetColors('shelter', false), { chevronHex: 0x00ff88, beaconHex: 0x00a859 });
+  assert.deepEqual(resolveNavTargetColors('npc', false), { chevronHex: 0x38bdf8, beaconHex: 0x38bdf8 });
+  assert.deepEqual(resolveNavTargetColors('action', false), { chevronHex: 0xf5a623, beaconHex: 0xf5a623 });
+
+  // Colorblind mode uses Okabe-Ito distinct high-contrast hues
+  assert.deepEqual(resolveNavTargetColors('exit', true), { chevronHex: 0xf0e442, beaconHex: 0xf0e442 });
+  assert.deepEqual(resolveNavTargetColors('npc', true), { chevronHex: 0x56b4e9, beaconHex: 0x56b4e9 });
+  assert.deepEqual(resolveNavTargetColors('action', true), { chevronHex: 0xe69f00, beaconHex: 0xe69f00 });
+});
+
+test('computeTerrainSlopePitch tilts chevrons flush with uphill/downhill slopes and clamps extremes', () => {
+  assert.equal(computeTerrainSlopePitch(2.0, 2.0, 1.0), 0);
+  // Uphill (+Z goes up): negative X rotation pitches local +Z tip upward
+  const uphillPitch = computeTerrainSlopePitch(1.0, 1.5, 1.0);
+  assert.ok(uphillPitch < -0.4 && uphillPitch > -0.5, `Expected uphill pitch ~-0.46, got ${uphillPitch}`);
+  // Downhill (+Z goes down): positive X rotation pitches local +Z tip downward
+  const downhillPitch = computeTerrainSlopePitch(2.0, 1.5, 1.0);
+  assert.ok(downhillPitch > 0.4 && downhillPitch < 0.5, `Expected downhill pitch ~0.46, got ${downhillPitch}`);
+  // Clamped safely on near-vertical cliff edges
+  assert.equal(computeTerrainSlopePitch(0, 10, 0.5), -0.68);
+  assert.equal(computeTerrainSlopePitch(10, 0, 0.5), 0.68);
+});
+
+test('getMagnitudeTaskDifficulty scales school and building tasks and hold durations monotonically by magnitude', () => {
+  const m60 = getMagnitudeTaskDifficulty(6.0);
+  const m74 = getMagnitudeTaskDifficulty(7.4);
+  const m82 = getMagnitudeTaskDifficulty(8.2);
+  const m91 = getMagnitudeTaskDifficulty(9.1);
+
+  assert.ok(m60.holdDurationScale < m74.holdDurationScale);
+  assert.ok(m74.holdDurationScale < m82.holdDurationScale);
+  assert.ok(m82.holdDurationScale < m91.holdDurationScale);
+
+  // M 6.0 has streamlined tasks & no jammed school door/corridor rubble
+  assert.equal(m60.schoolDoorJammed, false);
+  assert.equal(m60.schoolPowerTaskActive, false);
+  assert.equal(m60.corridorRubbleActive, false);
+  assert.equal(m60.buildingLiftLockActive, false);
+
+  // M 7.4 activates school jammed door/power & building spill/latch/wire tasks
+  assert.equal(m74.schoolDoorJammed, true);
+  assert.equal(m74.schoolPowerTaskActive, true);
+  assert.equal(m74.corridorRubbleActive, true);
+  assert.equal(m74.buildingWireBarrierActive, true);
+
+  // M 8.2+ activates full building safety tasks including lift lock & UPS
+  assert.equal(m82.buildingLiftLockActive, true);
+  assert.equal(m82.buildingUpsTaskActive, true);
+  assert.equal(m91.buildingWireBarrierActive, true);
+  assert.ok(m91.holdDurationScale > 1.1);
+});
+
+
 
 

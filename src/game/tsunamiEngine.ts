@@ -25,7 +25,7 @@ export interface TsunamiMagnitudePreset {
   normalEndSec: number;
   quakeDurationSec: number;
   recedeDurationSec: number;
-  /** Real-world arrival time (seconds since earthquake onset) of first tsunami wave at shoreline (z=0). */
+  /** Arrival time (seconds since earthquake onset) of first tsunami wave at shoreline (z=0): 300s (5 minutes) across all tiers. */
   waveArrivalSec: number;
   /** Visual & physical crest height above mean sea level (meters). */
   peakWaveHeightM: number;
@@ -40,51 +40,53 @@ export interface TsunamiMagnitudePreset {
 }
 
 /**
- * Calibrated near-field coastal tsunami presets:
- * - M 7.4 (Fast near-field): 25s strong shaking, ~5 min wave arrival.
- * - M 8.2 (Moderate megathrust): 90s shaking, ~11 min wave arrival.
- * - M 9.1 (Extreme megathrust): 240s shaking, ~18 min wave arrival, ≥20m safe elevation.
+ * Calibrated near-field coastal tsunami presets (tsunamigenic earthquakes only: M 7.4 / M 8.2 / M 9.1).
+ * All tiers share a fixed 5-minute (300s) tsunami arrival ETA; difficulty scales through
+ * progressively heavier earthquake destruction & obstacle density along the evacuation route:
+ * - M 7.4 (Kuat): 4 rintangan gempa (pohon tumbang, puing rumah, tiang listrik putus, barikade retak).
+ * - M 8.2 (Sangat Kuat): 8 rintangan (+ mobil terguling, reruntuhan rumah, pohon bukit, longsor).
+ * - M 9.1 (Ekstrem): 12 rintangan (+ mobil terguling atas, tiang listrik ke-2, rumah ambruk berat, pohon lereng).
  */
 export const TSUNAMI_MAGNITUDE_PRESETS: Record<TsunamiMagnitude, TsunamiMagnitudePreset> = {
   7.4: {
     magnitude: 7.4,
     label: 'M 7.4',
-    subtitle: 'Dekat Pantai · Cepat',
-    referenceEvent: 'Gelombang Cepat (~5 mnt)',
+    subtitle: 'Kuat · 4 Rintangan Gempa',
+    referenceEvent: 'Tsunami Kuat (ETA 5 mnt)',
     normalEndSec: 8,
-    quakeDurationSec: 25,
-    recedeDurationSec: 65,
+    quakeDurationSec: 20,
+    recedeDurationSec: 80,
     waveArrivalSec: 300,
-    peakWaveHeightM: 5.8,
-    safeElevationM: 10,
-    maxDrawbackM: 44,
-    maxRunupZ: 64,
-    subsidenceM: 0.25,
+    peakWaveHeightM: 7.2,
+    safeElevationM: 12,
+    maxDrawbackM: 48,
+    maxRunupZ: 74,
+    subsidenceM: 0.35,
   },
   8.2: {
     magnitude: 8.2,
     label: 'M 8.2',
-    subtitle: 'Megathrust · Menengah',
-    referenceEvent: 'Gelombang Menengah (~11 mnt)',
+    subtitle: 'Sangat Kuat · 8 Rintangan Gempa',
+    referenceEvent: 'Tsunami Megathrust (ETA 5 mnt)',
     normalEndSec: 8,
-    quakeDurationSec: 90,
-    recedeDurationSec: 180,
-    waveArrivalSec: 660,
-    peakWaveHeightM: 10.2,
-    safeElevationM: 15,
-    maxDrawbackM: 68,
-    maxRunupZ: 96,
-    subsidenceM: 0.65,
+    quakeDurationSec: 26,
+    recedeDurationSec: 76,
+    waveArrivalSec: 300,
+    peakWaveHeightM: 11.0,
+    safeElevationM: 16,
+    maxDrawbackM: 70,
+    maxRunupZ: 102,
+    subsidenceM: 0.7,
   },
   9.1: {
     magnitude: 9.1,
     label: 'M 9.1',
-    subtitle: 'Megathrust · Ekstrem',
-    referenceEvent: 'Gelombang Besar (~18 mnt)',
+    subtitle: 'Ekstrem · 12 Rintangan Gempa',
+    referenceEvent: 'Megathrust Ekstrem (ETA 5 mnt)',
     normalEndSec: 8,
-    quakeDurationSec: 240,
-    recedeDurationSec: 300,
-    waveArrivalSec: 1080,
+    quakeDurationSec: 32,
+    recedeDurationSec: 72,
+    waveArrivalSec: 300,
     peakWaveHeightM: 15.6,
     safeElevationM: 20,
     maxDrawbackM: 94,
@@ -238,8 +240,8 @@ export function evaluateTsunamiState(
   const normalEnd = preset.normalEndSec;
   const sinceQuake = t - normalEnd;
   const quakeEnd = preset.quakeDurationSec;
-  const recedeEnd = Math.min(preset.waveArrivalSec - 42, quakeEnd + preset.recedeDurationSec);
-  const approachStart = Math.max(recedeEnd, preset.waveArrivalSec - 75);
+  const recedeEnd = Math.min(preset.waveArrivalSec - 50, quakeEnd + preset.recedeDurationSec);
+  const approachStart = Math.max(recedeEnd, preset.waveArrivalSec - 70);
   const arrival = preset.waveArrivalSec;
   const inundationPeak = arrival + 55;
   const waveEtaSec = Math.max(0, arrival - Math.max(0, sinceQuake));
@@ -266,7 +268,12 @@ export function evaluateTsunamiState(
     phaseLabel = `Gempa Kuat ${preset.label}`;
     const qNorm = sinceQuake / Math.max(1, quakeEnd);
     const envelope = Math.min(1, qNorm * 6) * (0.72 + 0.28 * (1 - qNorm * 0.35));
-    const magScale = preset.magnitude >= 9.0 ? 1.0 : preset.magnitude >= 8.0 ? 0.85 : 0.7;
+    const magScale =
+      preset.magnitude >= 9.0
+        ? 1.0
+        : preset.magnitude >= 8.0
+          ? 0.86
+          : 0.74;
     quakeIntensity = Math.min(1, envelope * magScale);
     subsidenceM = preset.subsidenceM * smoothstep(0.15, 0.95, qNorm);
     stormMood = smoothstep(0, 1, qNorm) * 0.32;
@@ -679,103 +686,194 @@ export function getTsunamiHouseColliders(): TsunamiColliderRect[] {
 
 export type TsunamiObstacleKind = 'jump' | 'crouch' | 'danger';
 
+export type TsunamiObstacleVisualType =
+  | 'fallen_tree'
+  | 'damaged_house_debris'
+  | 'snapped_pole_wire'
+  | 'overturned_car'
+  | 'concrete_barrier'
+  | 'landslide';
+
 export interface TsunamiObstacleDef {
   id: string;
   label: string;
   kind: TsunamiObstacleKind;
+  visualType: TsunamiObstacleVisualType;
   x: number;
   z: number;
   w: number;
   d: number;
   rotY?: number;
   clearedByBreaker?: boolean;
+  /** Minimum tsunamigenic earthquake magnitude required for this obstacle to spawn (7.4 / 8.2 / 9.1). */
+  minMagnitude: TsunamiMagnitude;
 }
 
 /**
- * Real-world earthquake hazards along the coastal road & hillside evacuation route.
- * Become active once the earthquake hits (`phase !== 'normal_waves'`), so players
- * experience jump [Space], crouch [C], hazard dodging, and breaker shut-off just
- * like Mode Gempa Kuat.
+ * Earthquake-induced hazards along the coastal road & hillside evacuation route.
+ * Filtered dynamically by chosen earthquake magnitude (all tiers have 5-minute ETA):
+ * - M 7.4 (Kuat): 4 obstacles (fallen tree, damaged house rubble, snapped pole/wire, cracked barrier)
+ * - M 8.2 (Sangat Kuat): 8 obstacles (+ overturned car, heavy house collapse, hill tree, landslide)
+ * - M 9.1 (Ekstrem): 12 obstacles (+ 2nd overturned car, 2nd snapped utility pole, 3rd house collapse, upper fallen tree)
  */
 export const TSUNAMI_OBSTACLES: readonly TsunamiObstacleDef[] = [
+  // --- Tier 1: M 7.4 (4 obstacles) ---
   {
-    id: 'ts_obs_rubble_beach',
-    label: 'Puing Jalan Pesisir',
-    kind: 'danger',
-    x: 1.8,
-    z: 30.5,
-    w: 2.2,
-    d: 1.5,
-  },
-  {
-    id: 'ts_obs_log_road',
-    label: 'Batang Pohon Tumbang (Lompat [Space])',
+    id: 'ts_obs_tree_lower',
+    label: 'Pohon Kelapa Tumbang (Lompat [Space])',
     kind: 'jump',
+    visualType: 'fallen_tree',
     x: getEvacRoadCenterX(40),
     z: 40,
     w: 4.8,
     d: 1.15,
     rotY: 0.08,
+    minMagnitude: 7.4,
+  },
+  {
+    id: 'ts_obs_house_debris_1',
+    label: 'Reruntuhan Rumah Rusak',
+    kind: 'danger',
+    visualType: 'damaged_house_debris',
+    x: getEvacRoadCenterX(54) - 2.3,
+    z: 54,
+    w: 2.5,
+    d: 2.0,
+    rotY: 0.16,
+    minMagnitude: 7.4,
   },
   {
     id: 'ts_obs_wire_village',
-    label: 'Kabel Listrik Menjuntai (Merunduk [C])',
+    label: 'Tiang Listrik Putus & Kabel Menjuntai (Merunduk [C])',
     kind: 'crouch',
-    x: getEvacRoadCenterX(51),
-    z: 51,
+    visualType: 'snapped_pole_wire',
+    x: getEvacRoadCenterX(67),
+    z: 67,
     w: 5.4,
     d: 1.1,
     clearedByBreaker: true,
+    minMagnitude: 7.4,
   },
   {
     id: 'ts_obs_barrier_mid',
     label: 'Barikade Beton Retak (Lompat [Space])',
     kind: 'jump',
-    x: getEvacRoadCenterX(64) - 0.6,
-    z: 64,
-    w: 3.6,
+    visualType: 'concrete_barrier',
+    x: getEvacRoadCenterX(96),
+    z: 96,
+    w: 4.0,
     d: 1.0,
-    rotY: -0.14,
+    rotY: -0.1,
+    minMagnitude: 7.4,
+  },
+
+  // --- Tier 2: M 8.2 (+4 -> 8 obstacles) ---
+  {
+    id: 'ts_obs_car_overturned_1',
+    label: 'Mobil Terguling di Jalan Desa',
+    kind: 'danger',
+    visualType: 'overturned_car',
+    x: getEvacRoadCenterX(47) + 2.2,
+    z: 47,
+    w: 2.5,
+    d: 3.4,
+    rotY: 0.24,
+    minMagnitude: 8.2,
+  },
+  {
+    id: 'ts_obs_house_debris_2',
+    label: 'Dinding & Genteng Rumah Ambruk',
+    kind: 'danger',
+    visualType: 'damaged_house_debris',
+    x: getEvacRoadCenterX(62) + 2.4,
+    z: 62,
+    w: 2.6,
+    d: 2.1,
+    rotY: -0.22,
+    minMagnitude: 8.2,
+  },
+  {
+    id: 'ts_obs_tree_mid',
+    label: 'Pohon Tumbang Lereng Bukit (Lompat [Space])',
+    kind: 'jump',
+    visualType: 'fallen_tree',
+    x: getEvacRoadCenterX(82),
+    z: 82,
+    w: 4.6,
+    d: 1.15,
+    rotY: -0.12,
+    minMagnitude: 8.2,
   },
   {
     id: 'ts_obs_mud_hill',
-    label: 'Lumpur & Batu Longsor',
+    label: 'Batu & Tanah Longsor Lereng',
     kind: 'danger',
-    x: getEvacRoadCenterX(80) + 1.2,
-    z: 80,
-    w: 2.8,
+    visualType: 'landslide',
+    x: getEvacRoadCenterX(120) - 2.1,
+    z: 120,
+    w: 2.7,
     d: 2.2,
+    minMagnitude: 8.2,
+  },
+
+  // --- Tier 3: M 9.1 (+4 -> 12 obstacles) ---
+  {
+    id: 'ts_obs_house_debris_3',
+    label: 'Reruntuhan Rumah Parah di Tikungan',
+    kind: 'danger',
+    visualType: 'damaged_house_debris',
+    x: getEvacRoadCenterX(74) - 2.3,
+    z: 74,
+    w: 2.6,
+    d: 2.2,
+    rotY: 0.3,
+    minMagnitude: 9.1,
   },
   {
-    id: 'ts_obs_log_hill',
-    label: 'Dahan Pohon Bukit (Lompat [Space])',
-    kind: 'jump',
-    x: getEvacRoadCenterX(96),
-    z: 96,
-    w: 4.6,
-    d: 1.1,
-    rotY: 0.12,
+    id: 'ts_obs_car_overturned_2',
+    label: 'Mobil Terguling di Tanjakan Bukit',
+    kind: 'danger',
+    visualType: 'overturned_car',
+    x: getEvacRoadCenterX(103) + 2.2,
+    z: 103,
+    w: 2.5,
+    d: 3.4,
+    rotY: -0.32,
+    minMagnitude: 9.1,
   },
   {
     id: 'ts_obs_wire_upper',
-    label: 'Kabel Tiang Miring (Merunduk [C])',
+    label: 'Tiang Listrik Patah Atas & Kabel Aktif (Merunduk [C])',
     kind: 'crouch',
-    x: getEvacRoadCenterX(112),
-    z: 112,
+    visualType: 'snapped_pole_wire',
+    x: getEvacRoadCenterX(113),
+    z: 113,
     w: 5.2,
     d: 1.1,
     clearedByBreaker: true,
+    minMagnitude: 9.1,
   },
   {
-    id: 'ts_obs_boulder_upper',
-    label: 'Batu Longsor Lereng',
-    kind: 'danger',
-    x: getEvacRoadCenterX(126) - 1.4,
-    z: 126,
-    w: 2.3,
-    d: 2.0,
+    id: 'ts_obs_tree_upper',
+    label: 'Pohon Besar Tumbang Puncak (Lompat [Space])',
+    kind: 'jump',
+    visualType: 'fallen_tree',
+    x: getEvacRoadCenterX(132),
+    z: 132,
+    w: 4.6,
+    d: 1.15,
+    rotY: 0.14,
+    minMagnitude: 9.1,
   },
 ];
+
+export function getActiveTsunamiObstacles(magnitude: number): TsunamiObstacleDef[] {
+  return TSUNAMI_OBSTACLES.filter((o) => magnitude >= o.minMagnitude);
+}
+
+export function isTsunamiBreakerRequired(magnitude: number): boolean {
+  return magnitude >= 7.4;
+}
 
 export interface TsunamiMedkitDef {
   id: string;
@@ -797,42 +895,208 @@ export const TSUNAMI_COASTAL_BREAKER = {
   z: 34.4,
 } as const;
 
+export function getTsunamiSolidObstacleColliders(
+  magnitude: number,
+  allowJumpOver = false,
+  dynamicBoxes: readonly { minX: number; maxX: number; minZ: number; maxZ: number }[] = [],
+): TsunamiColliderRect[] {
+  const out: TsunamiColliderRect[] = [];
+  for (const obs of getActiveTsunamiObstacles(magnitude)) {
+    const isSolidTall =
+      obs.visualType === 'overturned_car' ||
+      obs.visualType === 'damaged_house_debris' ||
+      obs.visualType === 'landslide';
+    const isSolidLow = obs.kind === 'jump' && !allowJumpOver;
+    if (isSolidTall || isSolidLow) {
+      // Account for slight yaw rotation by using a tight 0.44 half-extent footprint
+      out.push({
+        minX: obs.x - obs.w * 0.44,
+        maxX: obs.x + obs.w * 0.44,
+        minZ: obs.z - obs.d * 0.44,
+        maxZ: obs.z + obs.d * 0.44,
+      });
+    }
+  }
+  for (const box of dynamicBoxes) {
+    out.push({
+      minX: box.minX,
+      maxX: box.maxX,
+      minZ: box.minZ,
+      maxZ: box.maxZ,
+    });
+  }
+  return out;
+}
+
 export function resolveTsunamiCollision(
   x: number,
   z: number,
   radius = 0.6,
   colliders: readonly TsunamiColliderRect[] = getTsunamiHouseColliders(),
 ): { x: number; z: number } {
-  let nx = Math.max(TSUNAMI_WORLD.minX + radius, Math.min(TSUNAMI_WORLD.maxX - radius, x));
+  const minBX = TSUNAMI_WORLD.minX + radius;
+  const maxBX = TSUNAMI_WORLD.maxX - radius;
+  let nx = Math.max(minBX, Math.min(maxBX, x));
   let nz = Math.max(4, Math.min(TSUNAMI_WORLD.maxZ - 4, z));
 
-  for (const r of colliders) {
-    const cx = Math.max(r.minX, Math.min(r.maxX, nx));
-    const cz = Math.max(r.minZ, Math.min(r.maxZ, nz));
-    const dx = nx - cx;
-    const dz = nz - cz;
-    const d2 = dx * dx + dz * dz;
-    if (d2 < radius * radius) {
-      if (d2 > 1e-6) {
-        const d = Math.sqrt(d2);
-        const push = radius - d;
-        nx += (dx / d) * push;
-        nz += (dz / d) * push;
-      } else {
-        // Inside box: push to nearest face
-        const dLeft = Math.abs(nx - r.minX);
-        const dRight = Math.abs(r.maxX - nx);
-        const dBack = Math.abs(nz - r.minZ);
-        const dFront = Math.abs(r.maxZ - nz);
-        const m = Math.min(dLeft, dRight, dBack, dFront);
-        if (m === dLeft) nx = r.minX - radius;
-        else if (m === dRight) nx = r.maxX + radius;
-        else if (m === dBack) nz = r.minZ - radius;
-        else nz = r.maxZ + radius;
+  const overlapsAnyCollider = (cx: number, cz: number): boolean => {
+    const rSq = radius * radius - 1e-6;
+    for (const b of colliders) {
+      const bx = Math.max(b.minX, Math.min(b.maxX, cx));
+      const bz = Math.max(b.minZ, Math.min(b.maxZ, cz));
+      const dxB = cx - bx;
+      const dzB = cz - bz;
+      if (dxB * dxB + dzB * dzB < rSq) return true;
+    }
+    return false;
+  };
+
+  for (let pass = 0; pass < 6; pass++) {
+    let anyHit = false;
+    for (const r of colliders) {
+      const cx = Math.max(r.minX, Math.min(r.maxX, nx));
+      const cz = Math.max(r.minZ, Math.min(r.maxZ, nz));
+      const dx = nx - cx;
+      const dz = nz - cz;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < radius * radius) {
+        anyHit = true;
+        if (d2 > 1e-6) {
+          const d = Math.sqrt(d2);
+          const push = radius - d + 0.002;
+          nx += (dx / d) * push;
+          nz += (dz / d) * push;
+        } else {
+          // Inside box: try 4 faces + 4 corners and prefer one clear of adjacent colliders
+          const cands: Array<{ x: number; z: number; dist: number }> = [
+            { x: r.minX - radius - 0.002, z: nz, dist: Math.abs(nx - (r.minX - radius)) },
+            { x: r.maxX + radius + 0.002, z: nz, dist: Math.abs((r.maxX + radius) - nx) },
+            { x: nx, z: r.minZ - radius - 0.002, dist: Math.abs(nz - (r.minZ - radius)) },
+            { x: nx, z: r.maxZ + radius + 0.002, dist: Math.abs((r.maxZ + radius) - nz) },
+            { x: r.minX - radius - 0.002, z: r.maxZ + radius + 0.002, dist: Math.hypot(nx - (r.minX - radius), nz - (r.maxZ + radius)) },
+            { x: r.minX - radius - 0.002, z: r.minZ - radius - 0.002, dist: Math.hypot(nx - (r.minX - radius), nz - (r.minZ - radius)) },
+            { x: r.maxX + radius + 0.002, z: r.maxZ + radius + 0.002, dist: Math.hypot(nx - (r.maxX + radius), nz - (r.maxZ + radius)) },
+            { x: r.maxX + radius + 0.002, z: r.minZ - radius - 0.002, dist: Math.hypot(nx - (r.maxX + radius), nz - (r.minZ - radius)) },
+          ].sort((a, b) => a.dist - b.dist);
+          let picked = cands[0];
+          for (const cand of cands) {
+            const clampedX = Math.max(minBX, Math.min(maxBX, cand.x));
+            const clampedZ = Math.max(4, Math.min(TSUNAMI_WORLD.maxZ - 4, cand.z));
+            if (!overlapsAnyCollider(clampedX, clampedZ)) {
+              picked = { x: clampedX, z: clampedZ, dist: cand.dist };
+              break;
+            }
+          }
+          nx = picked.x;
+          nz = picked.z;
+        }
       }
     }
+    nx = Math.max(minBX, Math.min(maxBX, nx));
+    nz = Math.max(4, Math.min(TSUNAMI_WORLD.maxZ - 4, nz));
+    if (!anyHit) break;
   }
   return { x: nx, z: nz };
+}
+
+/**
+ * Swept movement helper for Tsunami mode so high sprint speeds / lag frames cannot tunnel
+ * through thin fallen trees, concrete barriers, or coastal village walls.
+ */
+export function stepTsunamiPosition(
+  prevX: number,
+  prevZ: number,
+  nextX: number,
+  nextZ: number,
+  radius = 0.58,
+  colliders: readonly TsunamiColliderRect[] = getTsunamiHouseColliders(),
+): { x: number; z: number } {
+  const totalDist = Math.hypot(nextX - prevX, nextZ - prevZ);
+  const maxSub = Math.max(0.14, radius * 0.45);
+  if (totalDist <= maxSub || totalDist <= 1e-6) {
+    return resolveTsunamiCollision(nextX, nextZ, radius, colliders);
+  }
+  const steps = Math.min(24, Math.ceil(totalDist / maxSub));
+  const stepX = (nextX - prevX) / steps;
+  const stepZ = (nextZ - prevZ) / steps;
+  let cx = prevX;
+  let cz = prevZ;
+  for (let i = 0; i < steps; i++) {
+    const r = resolveTsunamiCollision(cx + stepX, cz + stepZ, radius, colliders);
+    const moved = Math.hypot(r.x - cx, r.z - cz);
+    cx = r.x;
+    cz = r.z;
+    if (moved < 1e-4) break;
+  }
+  return { x: cx, z: cz };
+}
+
+/**
+ * Tangent wall-sliding steering step for Tsunami Task & Crowd NPCs around overturned cars,
+ * house debris, fallen trees, landslides, and village houses.
+ */
+export function steerTsunamiNpcStep(
+  x: number,
+  z: number,
+  velX: number,
+  velZ: number,
+  dt: number,
+  radius = 0.52,
+  colliders: readonly TsunamiColliderRect[] = getTsunamiHouseColliders(),
+  steerBias: 1 | -1 = 1,
+): { x: number; z: number; movedDist: number; steerX: number; steerZ: number; steerBias: 1 | -1 } {
+  const speed = Math.hypot(velX, velZ);
+  if (speed <= 0.05 || dt <= 0) {
+    return { x, z, movedDist: 0, steerX: 0, steerZ: 0, steerBias };
+  }
+  const dirX = velX / speed;
+  const dirZ = velZ / speed;
+  const step = speed * dt;
+
+  let best = stepTsunamiPosition(x, z, x + dirX * step, z + dirZ * step, radius, colliders);
+  let bestMoved = Math.hypot(best.x - x, best.z - z);
+  let bestSteerX = dirX;
+  let bestSteerZ = dirZ;
+  let bestBias: 1 | -1 = steerBias;
+
+  if (bestMoved < step * 0.42) {
+    const magAngles = [0.52, 1.05, 1.57, 2.09, 2.62]; // 30°, 60°, 90°, 120°, 150° (U-pocket back-out)
+    let bestScore = bestMoved;
+    for (const mag of magAngles) {
+      const obtusePenalty = mag > 1.7 ? -0.15 * step : 0;
+      for (const side of [steerBias, -steerBias] as Array<1 | -1>) {
+        const ang = mag * side;
+        const ca = Math.cos(ang);
+        const sa = Math.sin(ang);
+        const tx = dirX * ca - dirZ * sa;
+        const tz = dirX * sa + dirZ * ca;
+        const cand = stepTsunamiPosition(x, z, x + tx * step, z + tz * step, radius, colliders);
+        const cd = Math.hypot(cand.x - x, cand.z - z);
+        const gain = (cand.x - x) * dirX + (cand.z - z) * dirZ;
+        const score = cd + Math.max(0, gain) * 0.6 + (side === steerBias ? 0.03 * step : 0) + obtusePenalty;
+        if (cd > step * 0.18 && score > bestScore) {
+          bestScore = score;
+          best = cand;
+          bestMoved = cd;
+          bestSteerX = tx;
+          bestSteerZ = tz;
+          bestBias = side;
+        }
+      }
+    }
+    if (bestMoved < step * 0.12) {
+      bestBias = steerBias === 1 ? -1 : 1;
+    }
+  }
+
+  return {
+    x: best.x,
+    z: best.z,
+    movedDist: bestMoved,
+    steerX: bestSteerX,
+    steerZ: bestSteerZ,
+    steerBias: bestBias,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -853,43 +1117,105 @@ export const TSUNAMI_QUIZ_BANK: readonly TsunamiQuizQuestion[] = [
   {
     id: 'ts_quiz_beach',
     triggerZ: 28,
-    title: 'Pos Kuis 1 · Tanda Alam Tsunami',
-    question: 'Ketika gempa kuat selesai dan air laut tiba-tiba surut jauh dari pantai, tindakan paling tepat adalah?',
+    title: 'Pos Kuis 1 · Tanda Tsunami',
+    question: 'Gempa kuat selesai dan air laut tiba-tiba surut jauh. Tindakan tepat?',
     options: [
-      'Menunggu di bibir pantai untuk memotret ikan yang terdampar',
-      'Segera lari menuju tempat tinggi/bukit tanpa menunggu sirine resmi',
-      'Mengendarai mobil menyusuri garis pantai untuk melihat ombak',
+      'Menunggu di bibir pantai untuk memotret',
+      'Segera lari ke tempat tinggi/bukit tanpa menunggu sirine',
+      'Mengendarai mobil menyusuri garis pantai',
     ],
     correctIndex: 1,
-    explanation: 'Air laut yang surut cepat adalah tanda alam klasik gelombang tsunami akan datang; segera evakuasi ke tempat tinggi.',
+    explanation: 'Air laut surut cepat adalah tanda tsunami; segera lari ke tempat tinggi.',
   },
   {
     id: 'ts_quiz_village',
     triggerZ: 68,
-    title: 'Pos Kuis 2 · Ketinggian Zona Aman',
-    question: 'Berapa perkiraan ketinggian minimum area bukit yang aman saat evakuasi tsunami besar?',
+    title: 'Pos Kuis 2 · Zona Aman',
+    question: 'Berapa ketinggian aman minimum di bukit saat evakuasi tsunami?',
     options: [
-      'Minimal sekitar 20 meter di atas permukaan laut',
-      'Cukup 2 meter di atas jalan raya pantai',
-      'Bertahan di lantai 1 rumah dekat bibir pantai',
+      'Minimal 20 meter di atas permukaan laut',
+      'Cukup 2 meter di atas jalan pantai',
+      'Bertahan di lantai 1 dekat pantai',
     ],
     correctIndex: 0,
-    explanation: 'Jika gempa kuat terasa lama, segera menjauh dari pantai dan naik ke dataran tinggi minimal sekitar 20 meter.',
+    explanation: 'Menjauh dari pantai dan naik ke ketinggian minimal 20 meter.',
   },
   {
     id: 'ts_quiz_hill',
     triggerZ: 146,
-    title: 'Pos Kuis 3 · Di Zona Aman Bukit',
-    question: 'Setelah gelombang tsunami pertama mereda, bolehkah warga langsung turun kembali ke perumahan pantai?',
+    title: 'Pos Kuis 3 · Gelombang Susulan',
+    question: 'Setelah gelombang pertama mereda, bolehkah langsung turun ke pantai?',
     options: [
-      'Boleh asalkan matahari sudah terlihat cerah kembali',
-      'Boleh jika hanya ingin memeriksa kendaraan yang diparkir',
-      'Tidak boleh; tsunami datang bergelombang — tunggu pernyataan aman resmi',
+      'Boleh jika cuaca sudah cerah',
+      'Boleh untuk mengecek kendaraan',
+      'Tidak boleh — tunggu pernyataan aman resmi',
     ],
     correctIndex: 2,
-    explanation: 'Tsunami biasanya terdiri dari beberapa rangkaian gelombang susulan yang bisa lebih besar dari gelombang pertama.',
+    explanation: 'Tsunami datang bergelombang; gelombang susulan bisa lebih besar.',
   },
 ];
+
+export const TSUNAMI_QUIZ_VARIANTS: Readonly<Record<string, readonly TsunamiQuizQuestion[]>> = {
+  ts_quiz_beach: [
+    TSUNAMI_QUIZ_BANK[0],
+    {
+      id: 'ts_quiz_beach',
+      triggerZ: 28,
+      title: 'Pos Kuis 1 · Evakuasi Mandiri',
+      question: 'Mengapa evakuasi tsunami dianjurkan berjalan kaki daripada membawa mobil pribadi?',
+      options: [
+        'Kendaraan mudah terjebak macet, puing jalan, dan memperlambat warga lain',
+        'Karena jalan menuju bukit tidak boleh dilalui roda',
+        'Supaya bahan bakar mobil tetap penuh untuk besok',
+      ],
+      correctIndex: 0,
+      explanation: 'Evakuasi berjalan kaki lebih gesit melewati jalan sempit dan tidak memicu kemacetan.',
+    },
+  ],
+  ts_quiz_village: [
+    TSUNAMI_QUIZ_BANK[1],
+    {
+      id: 'ts_quiz_village',
+      triggerZ: 68,
+      title: 'Pos Kuis 2 · Bahaya Jalur Desa',
+      question: 'Saat melewati jalan desa yang ada tiang listrik miring dan genangan air, langkah amannya?',
+      options: [
+        'Matikan/jauhi sumber kabel beraliran listrik dan ambil sisi jalan yang kering',
+        'Pegang kabel agar tidak menghalangi warga yang lewat',
+        'Berhenti berteduh tepat di bawah tiang listrik yang miring',
+      ],
+      correctIndex: 0,
+      explanation: 'Air menghantarkan listrik; hindari tiang/kabel jatuh atau putus daya bila aman.',
+    },
+  ],
+  ts_quiz_hill: [
+    TSUNAMI_QUIZ_BANK[2],
+    {
+      id: 'ts_quiz_hill',
+      triggerZ: 146,
+      title: 'Pos Kuis 3 · Ketahanan di Bukit',
+      question: 'Setibanya di Bukit Aman, informasi resmi mana yang menjadi acuan untuk kembali turun?',
+      options: [
+        'Peringatan resmi BMKG/BPBD setempat bahwa ancaman tsunami telah berakhir',
+        'Kabar berantai dari media sosial tanpa sumber resmi',
+        'Perkiraan pribadi saat air terlihat mulai tenang 5 menit',
+      ],
+      correctIndex: 0,
+      explanation: 'Selalu tunggu pencabutan peringatan tsunami resmi dari BMKG atau BPBD.',
+    },
+  ],
+};
+
+export function pickTsunamiQuiz(
+  quizId: string,
+  rng: () => number = Math.random,
+): TsunamiQuizQuestion | null {
+  const pool = TSUNAMI_QUIZ_VARIANTS[quizId];
+  if (pool && pool.length > 0) {
+    return pool[Math.floor(rng() * pool.length) % pool.length];
+  }
+  return TSUNAMI_QUIZ_BANK.find((q) => q.id === quizId) ?? null;
+}
 
 export interface TsunamiRunResult {
   completed: boolean;

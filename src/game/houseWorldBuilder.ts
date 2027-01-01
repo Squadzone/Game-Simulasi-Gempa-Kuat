@@ -17,9 +17,14 @@ import {
   createProceduralPBR,
   disposePBRSet,
   fitModelToBox,
+  loadCoastalPolyHavenTexture,
   loadPolyHavenModel,
   type PBRMaterialMaps,
 } from '../utils/polyHavenLoader';
+import houseCeramicFloorUrl from '../assets/images/house_ceramic_floor_1798781828540.jpg';
+import tropicalYardGrassUrl from '../assets/images/tropical_yard_grass_1798781828360.jpg';
+import wovenQuiltedFabricUrl from '../assets/images/woven_quilted_fabric_1798781828473.jpg';
+import mcbBreakerPanelUrl from '../assets/images/mcb_breaker_panel_1798781846233.jpg';
 
 export const HOUSE_WORLD_PROP_TOTAL = 1 + EMERGENCY_BAG_ITEMS.length;
 
@@ -184,7 +189,7 @@ export function buildHouseWorld(options?: {
     return holder;
   };
 
-  // Procedural PBR sets
+  // Procedural PBR sets + Nano Banana high-detail albedo textures
   const floorTilePBR = createProceduralPBR('floorTile', 6);
   const woodPBR = createProceduralPBR('woodOak', 2);
   const plasterPBR = createProceduralPBR('plasterWall', 3);
@@ -193,36 +198,59 @@ export function buildHouseWorld(options?: {
   const metalPBR = createProceduralPBR('brushedMetal', 1);
   pbrSets.push(floorTilePBR, woodPBR, plasterPBR, fabricPBR, rugPBR, metalPBR);
 
+  const texLoader = new THREE.TextureLoader();
+  const loadBananaTex = (url: string, repeatX: number, repeatY: number): THREE.Texture => {
+    const tex = texLoader.load(url);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(repeatX, repeatY);
+    tex.anisotropy = 4;
+    textures.push(tex);
+    return tex;
+  };
+  const ceramicFloorTex = loadBananaTex(houseCeramicFloorUrl, 5.5, 4.8);
+  const terraceTileTex = loadBananaTex(houseCeramicFloorUrl, 4.5, 1.4);
+  const yardGrassTex = loadBananaTex(tropicalYardGrassUrl, 13, 13);
+  const quiltedFabricTex = loadBananaTex(wovenQuiltedFabricUrl, 2.2, 2.2);
+  const mcbFrontTex = loadBananaTex(mcbBreakerPanelUrl, 1, 1);
+  mcbFrontTex.wrapS = THREE.ClampToEdgeWrapping;
+  mcbFrontTex.wrapT = THREE.ClampToEdgeWrapping;
+
   const floorMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0xe9e2d6,
-      map: floorTilePBR.map,
+      color: 0xffffff,
+      map: ceramicFloorTex,
       normalMap: floorTilePBR.normalMap,
+      normalScale: new THREE.Vector2(0.45, 0.45),
       roughnessMap: floorTilePBR.roughnessMap,
-      roughness: 0.42,
+      roughness: 0.36,
       metalness: 0.04,
     }),
   );
   const bathFloorMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0xcfe8f2,
-      map: floorTilePBR.map,
-      roughness: 0.28,
-      metalness: 0.08,
+      color: 0xd8eef7,
+      map: ceramicFloorTex,
+      roughness: 0.26,
+      metalness: 0.06,
     }),
   );
   const yardGrassMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0x3f7a44,
-      roughness: 0.92,
+      color: 0xffffff,
+      map: yardGrassTex,
+      roughness: 0.94,
       metalness: 0.0,
     }),
   );
   const terraceMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0xb9aa96,
-      map: floorTilePBR.map,
-      roughness: 0.78,
+      color: 0xdcd0bf,
+      map: terraceTileTex,
+      normalMap: floorTilePBR.normalMap,
+      normalScale: new THREE.Vector2(0.4, 0.4),
+      roughness: 0.72,
       metalness: 0.04,
     }),
   );
@@ -285,44 +313,54 @@ export function buildHouseWorld(options?: {
   );
   const sofaGuestMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0x4b5563,
-      map: fabricPBR.map,
+      color: 0x64748b,
+      map: quiltedFabricTex,
+      normalMap: fabricPBR.normalMap,
+      normalScale: new THREE.Vector2(0.45, 0.45),
       roughness: 0.86,
     }),
   );
   const bedSheetUtamaMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0xd9e4ec,
-      map: fabricPBR.map,
-      roughness: 0.86,
+      color: 0xf4f1ea,
+      map: quiltedFabricTex,
+      normalMap: fabricPBR.normalMap,
+      normalScale: new THREE.Vector2(0.35, 0.35),
+      roughness: 0.84,
     }),
   );
   const duvetUtamaMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0x335c81,
-      map: fabricPBR.map,
-      roughness: 0.85,
+      color: 0x3b6992,
+      map: quiltedFabricTex,
+      normalMap: fabricPBR.normalMap,
+      normalScale: new THREE.Vector2(0.45, 0.45),
+      roughness: 0.84,
     }),
   );
   const bedSheetAnak1Mat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0xf59e0b,
-      map: fabricPBR.map,
-      roughness: 0.85,
+      color: 0xf5b041,
+      map: quiltedFabricTex,
+      normalMap: fabricPBR.normalMap,
+      normalScale: new THREE.Vector2(0.4, 0.4),
+      roughness: 0.84,
     }),
   );
   const bedSheetAnak2Mat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0x0ea5e9,
-      map: fabricPBR.map,
-      roughness: 0.85,
+      color: 0x38bdf8,
+      map: quiltedFabricTex,
+      normalMap: fabricPBR.normalMap,
+      normalScale: new THREE.Vector2(0.4, 0.4),
+      roughness: 0.84,
     }),
   );
   const pillowMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0xf8fafc,
-      map: fabricPBR.map,
-      roughness: 0.88,
+      color: 0xffffff,
+      map: quiltedFabricTex,
+      roughness: 0.86,
     }),
   );
   const metalMat = trackMat(
@@ -374,11 +412,23 @@ export function buildHouseWorld(options?: {
   );
   const roofMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0x9b452c,
+      color: 0xb8593c,
       roughness: 0.72,
-      metalness: 0.08,
+      metalness: 0.06,
     }),
   );
+  void loadCoastalPolyHavenTexture('clayRoof', 4).then((roofMaps) => {
+    if (disposed) {
+      disposePBRSet(roofMaps);
+      return;
+    }
+    pbrSets.push(roofMaps);
+    roofMat.color.setHex(0xffffff);
+    roofMat.map = roofMaps.map;
+    roofMat.normalMap = roofMaps.normalMap;
+    roofMat.roughnessMap = roofMaps.roughnessMap;
+    roofMat.needsUpdate = true;
+  });
   const rugFamilyMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0xc29b6f,
@@ -566,8 +616,8 @@ export function buildHouseWorld(options?: {
       frontCutawayObjects.push(sconce);
     }
 
-    if (ls.hasLight) {
-      const pt = new THREE.PointLight(0xffe7b8, 1.65, 16, 1.35);
+    if (ls.hasLight && (!isMobile || wallPendants.length === 0)) {
+      const pt = new THREE.PointLight(0xffe7b8, isMobile ? 2.05 : 1.65, isMobile ? 22 : 16, 1.35);
       pt.position.set(ls.x, 2.68, ls.z);
       group.add(pt);
       wallPendants.push(pt);
@@ -579,23 +629,46 @@ export function buildHouseWorld(options?: {
 
   // --- 4a. KAMAR UTAMA (X: -7.0..-3.2, Z: -6.5..-2.5) ---
   // King bed (X: -6.75..-4.45, Z: -6.25..-4.25), mattress top EXACTLY y = 0.58 for documents item!
-  const bedBaseU = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.26, 0.36, 1.96)), darkWoodMat);
-  bedBaseU.position.set(-5.6, 0.18, -5.25);
+  const bedBaseU = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.26, 0.28, 1.96)), darkWoodMat);
+  bedBaseU.position.set(-5.6, 0.22, -5.25);
+  bedBaseU.castShadow = true;
+  bedBaseU.receiveShadow = true;
   group.add(bedBaseU);
+  for (const [lx, lz] of [[-6.62, -6.12], [-4.58, -6.12], [-6.62, -4.38], [-4.58, -4.38]]) {
+    const leg = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.04, 0.032, 0.1, 8)), darkWoodMat);
+    leg.position.set(lx, 0.05, lz);
+    group.add(leg);
+  }
   const headboardU = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.12, 1.12, 1.98)), darkWoodMat);
   headboardU.position.set(-6.68, 0.56, -5.25);
+  headboardU.castShadow = true;
   group.add(headboardU);
+  const headboardPadU = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.06, 0.62, 1.76)), duvetUtamaMat);
+  headboardPadU.position.set(-6.60, 0.76, -5.25);
+  group.add(headboardPadU);
   const mattressU = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.14, 0.22, 1.84)), bedSheetUtamaMat);
   mattressU.position.set(-5.58, 0.47, -5.25);
+  mattressU.receiveShadow = true;
   group.add(mattressU);
-  const duvetU = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.18, 0.04, 1.86)), duvetUtamaMat);
+  const duvetU = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.18, 0.05, 1.86)), duvetUtamaMat);
   duvetU.position.set(-5.1, 0.585, -5.25);
   group.add(duvetU);
+  // Folded quilt cuff at duvet edge + sculpted rounded pillows + Indonesian guling (bolster)
+  const duvetFold = new THREE.Mesh(trackGeo(new THREE.CapsuleGeometry(0.035, 1.78, 5, 10)), bedSheetUtamaMat);
+  duvetFold.rotation.x = Math.PI / 2;
+  duvetFold.position.set(-5.68, 0.59, -5.25);
+  group.add(duvetFold);
   for (const pz of [-5.7, -4.8]) {
-    const pil = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.42, 0.12, 0.62)), pillowMat);
-    pil.position.set(-6.34, 0.64, pz);
+    const pil = new THREE.Mesh(trackGeo(new THREE.CapsuleGeometry(0.11, 0.42, 6, 10)), pillowMat);
+    pil.rotation.x = Math.PI / 2;
+    pil.scale.set(1.65, 1.0, 0.62);
+    pil.position.set(-6.34, 0.635, pz);
     group.add(pil);
   }
+  const bolsterU = new THREE.Mesh(trackGeo(new THREE.CapsuleGeometry(0.095, 0.66, 6, 10)), pillowMat);
+  bolsterU.rotation.z = Math.PI / 2;
+  bolsterU.position.set(-5.88, 0.645, -5.25);
+  group.add(bolsterU);
   const rugUtama = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.6, 0.012, 1.5)), rugFamilyMat);
   rugUtama.position.set(-4.35, 0.006, -5.2);
   group.add(rugUtama);
@@ -1109,16 +1182,37 @@ export function buildHouseWorld(options?: {
   group.add(rugGuest);
 
   // Guest Sofa (X: 5.3..6.75, Z: 2.2..4.8) — seat height EXACTLY y = 0.44 for throw_pillows_01!
-  const sofaGuestBase = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.38, 0.44, 2.55)), sofaGuestMat);
-  sofaGuestBase.position.set(6.02, 0.22, 3.5);
-  group.add(sofaGuestBase);
-  const sofaGuestBack = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.32, 0.86, 2.55)), sofaGuestMat);
-  sofaGuestBack.position.set(6.56, 0.43, 3.5);
+  const sofaGuestFrame = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.36, 0.16, 2.54)), darkWoodMat);
+  sofaGuestFrame.position.set(6.02, 0.18, 3.5);
+  group.add(sofaGuestFrame);
+  for (const [slx, slz] of [[5.44, 2.34], [6.6, 2.34], [5.44, 4.66], [6.6, 4.66]]) {
+    const sLeg = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.036, 0.024, 0.12, 8)), darkWoodMat);
+    sLeg.position.set(slx, 0.06, slz);
+    group.add(sLeg);
+  }
+  // 3 segmented plush seat cushions + tufted backrests
+  for (let ci = 0; ci < 3; ci++) {
+    const cz = 2.75 + ci * 0.75;
+    const seatCush = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.16, 0.18, 0.71)), sofaGuestMat);
+    seatCush.position.set(5.94, 0.35, cz);
+    seatCush.receiveShadow = true;
+    group.add(seatCush);
+    const backCush = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.24, 0.46, 0.7)), sofaGuestMat);
+    backCush.position.set(6.46, 0.65, cz);
+    backCush.rotation.z = -0.1;
+    group.add(backCush);
+  }
+  const sofaGuestBack = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.18, 0.78, 2.54)), sofaGuestMat);
+  sofaGuestBack.position.set(6.62, 0.49, 3.5);
   group.add(sofaGuestBack);
   for (const az of [2.3, 4.7]) {
-    const arm = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.38, 0.62, 0.22)), sofaGuestMat);
-    arm.position.set(6.02, 0.31, az);
+    const arm = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.36, 0.52, 0.2)), sofaGuestMat);
+    arm.position.set(6.02, 0.36, az);
     group.add(arm);
+    const armTop = new THREE.Mesh(trackGeo(new THREE.CapsuleGeometry(0.095, 1.18, 6, 10)), sofaGuestMat);
+    armTop.rotation.z = Math.PI / 2;
+    armTop.position.set(6.02, 0.62, az);
+    group.add(armTop);
   }
 
   // Guest Coffee Table (X: 3.6..4.8, Z: 3.0..4.1)
@@ -1224,26 +1318,110 @@ export function buildHouseWorld(options?: {
   }
 
   // 5. Interactive Task Props:
-  // 5a. LPG Tank + Animated Gas Valve Wheel in Dapur at (5.45, 0, -5.12)
+  // 5a. Composite 8-part Indonesian 3kg LPG Melon Cylinder + Brass Regulator + Braided Hose in Dapur
   const lpgPos = { x: 5.45, z: -5.12 };
-  const lpgTank = new THREE.Mesh(
-    trackGeo(new THREE.CylinderGeometry(0.22, 0.22, 0.56, 16)),
-    trackMat(new THREE.MeshStandardMaterial({ color: 0x16a34a, roughness: 0.42, metalness: 0.28 })),
+  const lpgGroup = new THREE.Group();
+  lpgGroup.position.set(lpgPos.x, 0, lpgPos.z);
+
+  const lpgGreenMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x22a858,
+      roughness: 0.34,
+      metalness: 0.34,
+    }),
   );
-  lpgTank.position.set(lpgPos.x, 0.28, lpgPos.z);
-  group.add(lpgTank);
+  const lpgRimMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x15803d,
+      roughness: 0.44,
+      metalness: 0.42,
+    }),
+  );
+  const brassMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xd4a546,
+      roughness: 0.26,
+      metalness: 0.84,
+    }),
+  );
+  const hoseMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x1e293b,
+      roughness: 0.68,
+      metalness: 0.14,
+    }),
+  );
+
+  // Rolled steel bottom foot ring
+  const lpgFoot = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.18, 0.195, 0.055, 18, 1, true)), lpgRimMat);
+  lpgFoot.position.y = 0.028;
+  lpgGroup.add(lpgFoot);
+
+  // Sculpted LatheGeometry melon pressure vessel (realistic rounded shoulders & center weld seam)
+  const melonProfile = [
+    new THREE.Vector2(0.01, 0.04),
+    new THREE.Vector2(0.17, 0.05),
+    new THREE.Vector2(0.225, 0.11),
+    new THREE.Vector2(0.235, 0.26),
+    new THREE.Vector2(0.238, 0.275), // center weld ridge
+    new THREE.Vector2(0.235, 0.29),
+    new THREE.Vector2(0.225, 0.43),
+    new THREE.Vector2(0.165, 0.50),
+    new THREE.Vector2(0.07, 0.535),
+    new THREE.Vector2(0.032, 0.55),
+  ];
+  const lpgBody = new THREE.Mesh(trackGeo(new THREE.LatheGeometry(melonProfile, 22)), lpgGreenMat);
+  lpgBody.castShadow = true;
+  lpgBody.receiveShadow = true;
+  lpgGroup.add(lpgBody);
+
+  // Protective top collar handle guard
+  const lpgCollar = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.135, 0.142, 0.12, 18, 1, true)),
+    lpgRimMat,
+  );
+  lpgCollar.position.y = 0.565;
+  lpgGroup.add(lpgCollar);
+
+  // Brass neck + regulator block + dial gauge
+  const brassNeck = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.026, 0.03, 0.09, 10)), brassMat);
+  brassNeck.position.y = 0.58;
+  lpgGroup.add(brassNeck);
+  const regBody = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.052, 0.052, 0.052, 14)), metalMat);
+  regBody.position.set(0.025, 0.625, -0.02);
+  lpgGroup.add(regBody);
+  const gaugeDial = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.026, 0.026, 0.018, 12)),
+    trackMat(new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.25 })),
+  );
+  gaugeDial.position.set(0.025, 0.658, -0.02);
+  lpgGroup.add(gaugeDial);
+
+  // Curved braided rubber gas hose running from regulator up toward kitchen counter
+  const hoseCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0.06, 0.62, -0.03),
+    new THREE.Vector3(0.24, 0.66, -0.18),
+    new THREE.Vector3(0.45, 0.52, -0.45),
+    new THREE.Vector3(0.62, 0.72, -0.62),
+  ]);
+  const gasHose = new THREE.Mesh(trackGeo(new THREE.TubeGeometry(hoseCurve, 14, 0.014, 7, false)), hoseMat);
+  lpgGroup.add(gasHose);
+  group.add(lpgGroup);
 
   const gasValveWheel = new THREE.Group();
-  gasValveWheel.position.set(lpgPos.x, 0.62, lpgPos.z);
-  const valveStem = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.03, 0.03, 0.1, 8)), metalMat);
+  gasValveWheel.position.set(lpgPos.x, 0.66, lpgPos.z);
+  const valveStem = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.022, 0.024, 0.08, 8)), brassMat);
   gasValveWheel.add(valveStem);
-  const valveRing = new THREE.Mesh(
-    trackGeo(new THREE.TorusGeometry(0.09, 0.022, 8, 16)),
-    trackMat(new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.4 })),
-  );
+  const redValveMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.35, metalness: 0.18 }));
+  const valveRing = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.088, 0.018, 8, 18)), redValveMat);
   valveRing.rotation.x = Math.PI / 2;
-  valveRing.position.y = 0.05;
+  valveRing.position.y = 0.045;
   gasValveWheel.add(valveRing);
+  const spokeA = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.16, 0.016, 0.022)), redValveMat);
+  spokeA.position.y = 0.045;
+  const spokeB = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.022, 0.016, 0.16)), redValveMat);
+  spokeB.position.y = 0.045;
+  gasValveWheel.add(spokeA, spokeB);
   group.add(gasValveWheel);
 
   // Gas leak hiss particles
@@ -1269,28 +1447,51 @@ export function buildHouseWorld(options?: {
   );
   group.add(gasLeakParticles);
 
-  // 5b. MCB Panel mounted flush on interior corridor wall part_west_5 (x = -3.02, z = 4.45)
+  // 5b. Composite 3D PLN MCB Electrical Panel mounted flush on interior corridor wall (x = -3.02, z = 4.45)
+  const mcbSideMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x3b4654, roughness: 0.42, metalness: 0.6 }));
+  const mcbFaceMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: mcbFrontTex,
+      roughness: 0.36,
+      metalness: 0.45,
+    }),
+  );
   const mcbBox = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(0.12, 0.58, 0.44)),
-    trackMat(new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.4, metalness: 0.55 })),
+    trackGeo(new THREE.BoxGeometry(0.14, 0.62, 0.54)),
+    [mcbFaceMat, mcbSideMat, mcbSideMat, mcbSideMat, mcbSideMat, mcbSideMat],
   );
-  mcbBox.position.set(-3.02, 1.48, HOUSE_TASKS[1].z);
+  mcbBox.position.set(-3.01, 1.48, HOUSE_TASKS[1].z);
+  mcbBox.castShadow = true;
   group.add(mcbBox);
+  // Twin PVC/steel electrical conduit pipes running up into ceiling
+  for (const cz of [HOUSE_TASKS[1].z - 0.12, HOUSE_TASKS[1].z + 0.12]) {
+    const conduit = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.018, 0.018, 1.15, 8)), metalMat);
+    conduit.position.set(-3.04, 2.32, cz);
+    group.add(conduit);
+  }
+  const mcbLeverPlate = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.03, 0.18, 0.16)), mcbSideMat);
+  mcbLeverPlate.position.set(-2.93, 1.46, HOUSE_TASKS[1].z - 0.11);
+  group.add(mcbLeverPlate);
   const mcbHandle = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(0.08, 0.12, 0.14)),
-    trackMat(new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.35 })),
+    trackGeo(new THREE.BoxGeometry(0.075, 0.095, 0.13)),
+    trackMat(new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.32, metalness: 0.15 })),
   );
-  mcbHandle.position.set(-2.94, 1.46, HOUSE_TASKS[1].z);
+  mcbHandle.position.set(-2.90, 1.46, HOUSE_TASKS[1].z - 0.11);
   group.add(mcbHandle);
   const mcbLedMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0xef4444,
       emissive: 0xef4444,
-      emissiveIntensity: 1.4,
+      emissiveIntensity: 1.5,
     }),
   );
-  const mcbLed = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.036, 10, 10)), mcbLedMat);
-  mcbLed.position.set(-2.95, 1.66, HOUSE_TASKS[1].z + 0.12);
+  const mcbLedBezel = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.046, 0.046, 0.025, 12)), stainlessMat);
+  mcbLedBezel.rotation.z = Math.PI / 2;
+  mcbLedBezel.position.set(-2.935, 1.69, HOUSE_TASKS[1].z + 0.15);
+  group.add(mcbLedBezel);
+  const mcbLed = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.034, 10, 10)), mcbLedMat);
+  mcbLed.position.set(-2.92, 1.69, HOUSE_TASKS[1].z + 0.15);
   group.add(mcbLed);
 
   // 5c. Tas Siaga Bencana Station (Poly Haven vintage_suitcase) at TAS_SIAGA_POS (-1.65, 0, 4.25)
@@ -1711,24 +1912,63 @@ export function buildHouseWorld(options?: {
   frontFenceR.position.set(5.7, 0.5, 17.85);
   group.add(frontFenceR);
 
-  // Scenic trees outside perimeter (never overlapping interior or walkway!)
+  // Composite multi-tiered tropical garden trees outside perimeter (subtle wind sway!)
   const trunkMat = darkWoodMat;
-  const leafMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x166534, roughness: 0.85 }));
-  const treeCoords: Array<[number, number]> = [
-    [-11.8, 10.5],
-    [-12.2, 16.2],
-    [11.6, 9.8],
-    [12.0, 15.8],
-    [-8.5, 16.1],
-    [8.2, 16.0],
+  const leafMatA = trackMat(new THREE.MeshStandardMaterial({ color: 0x1e6b3a, roughness: 0.86 }));
+  const leafMatB = trackMat(new THREE.MeshStandardMaterial({ color: 0x2c8146, roughness: 0.82 }));
+  const leafMatC = trackMat(new THREE.MeshStandardMaterial({ color: 0x17532d, roughness: 0.9 }));
+  const treeCrownsToSway: THREE.Group[] = [];
+  const treeCoords: Array<[number, number, number]> = [
+    [-11.8, 10.5, 1.05],
+    [-12.2, 16.2, 1.15],
+    [11.6, 9.8, 0.98],
+    [12.0, 15.8, 1.12],
+    [-8.5, 16.1, 0.92],
+    [8.2, 16.0, 1.0],
   ];
-  for (const [tx, tz] of treeCoords) {
-    const trunk = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.22, 0.3, 2.4, 8)), trunkMat);
-    trunk.position.set(tx, 1.2, tz);
-    group.add(trunk);
-    const crown = new THREE.Mesh(trackGeo(new THREE.DodecahedronGeometry(1.45, 0)), leafMat);
-    crown.position.set(tx, 3.05, tz);
-    group.add(crown);
+  for (let ti = 0; ti < treeCoords.length; ti++) {
+    const [tx, tz, sc] = treeCoords[ti];
+    const treeGroup = new THREE.Group();
+    treeGroup.position.set(tx, 0, tz);
+    treeGroup.scale.setScalar(sc);
+
+    const rootFlare = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.26, 0.42, 0.55, 8)), trunkMat);
+    rootFlare.position.y = 0.275;
+    treeGroup.add(rootFlare);
+
+    const trunk = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.16, 0.27, 2.35, 9)), trunkMat);
+    trunk.position.y = 1.45;
+    trunk.castShadow = true;
+    treeGroup.add(trunk);
+
+    const crownPivot = new THREE.Group();
+    crownPivot.position.y = 2.4;
+    for (let bi = 0; bi < 3; bi++) {
+      const ang = (bi / 3) * Math.PI * 2 + ti * 0.7;
+      const bough = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.06, 0.11, 1.1, 7)), trunkMat);
+      bough.position.set(Math.cos(ang) * 0.36, 0.38, Math.sin(ang) * 0.36);
+      bough.rotation.z = -Math.cos(ang) * 0.55;
+      bough.rotation.x = Math.sin(ang) * 0.55;
+      crownPivot.add(bough);
+    }
+
+    const clusters: Array<[number, number, number, number, THREE.Material]> = [
+      [0, 1.05, 0, 1.18, leafMatB],
+      [-0.78, 0.52, 0.36, 0.92, leafMatA],
+      [0.75, 0.62, -0.32, 0.88, leafMatA],
+      [0.12, 0.48, 0.78, 0.85, leafMatC],
+      [-0.22, 0.68, -0.74, 0.84, leafMatC],
+    ];
+    for (const [cx, cy, cz, cr, cm] of clusters) {
+      const cl = new THREE.Mesh(trackGeo(new THREE.IcosahedronGeometry(cr, 1)), cm);
+      cl.position.set(cx, cy, cz);
+      cl.scale.set(1.12, 0.76, 1.08);
+      cl.castShadow = true;
+      crownPivot.add(cl);
+    }
+    treeGroup.add(crownPivot);
+    treeCrownsToSway.push(crownPivot);
+    group.add(treeGroup);
   }
 
   let lastLightKey = '';
@@ -1775,9 +2015,10 @@ export function buildHouseWorld(options?: {
       for (const obs of HOUSE_OBSTACLES) {
         const og = obstacleGroups.get(obs.id);
         if (!og) continue;
-        if (obs.clearedByMcb) og.visible = !mcbTripped;
+        const enabledByMag = activeMagnitude >= obs.minMagnitude;
+        og.visible = enabledByMag && (!obs.clearedByMcb || !mcbTripped);
       }
-      const sparkOn = !mcbTripped && Math.sin(timeSec * 23) > 0.35;
+      const sparkOn = activeMagnitude >= 8.2 && !mcbTripped && Math.sin(timeSec * 23) > 0.35;
       for (const sp of wireSparkMeshes) {
         sp.visible = sparkOn;
         if (sparkOn) {
@@ -1871,6 +2112,15 @@ export function buildHouseWorld(options?: {
 
     const pulse = 1 + Math.sin(timeSec * 3.4) * 0.04;
     assemblyRing.scale.set(pulse, pulse, 1);
+
+    // Gentle tropical breeze sway + seismic rustle on yard trees
+    const treeAmp = 0.024 + quakeIntensity * 0.065;
+    const treeFreq = quakeIntensity > 0.08 ? 6.5 : 1.25;
+    for (let i = 0; i < treeCrownsToSway.length; i++) {
+      const crown = treeCrownsToSway[i];
+      crown.rotation.z = Math.sin(timeSec * treeFreq + i * 1.15) * treeAmp;
+      crown.rotation.x = Math.cos(timeSec * (treeFreq * 0.78) + i * 0.85) * (treeAmp * 0.6);
+    }
 
     if (quakeIntensity > 0.05) {
       for (let i = 0; i < interiorPropsToShake.length; i++) {

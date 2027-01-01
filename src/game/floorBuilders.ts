@@ -341,8 +341,10 @@ export function buildFloor4Scene(
   g.add(hallCeil);
   occluders.push(hallCeil);
 
-  // Server Hall West, East, and North Panoramic Window Wall
-  addWall(0.24, H, 10.4, mats.wall, -4.62, H / 2, -1.3);
+  // Server Hall West wall split for Ruang NOC Barat doorway at z in [-0.6, 1.0]
+  addWall(0.24, H, 5.9, mats.wall, -4.62, H / 2, -3.55);
+  addWall(0.24, H, 2.9, mats.wall, -4.62, H / 2, 2.45);
+  addWall(0.24, H - 2.42, 1.6, mats.wall, -4.62, 2.42 + (H - 2.42) / 2, 0.2);
   addWall(0.24, H, 10.4, mats.wall, 4.92, H / 2, -1.3);
   // North wall with glass window overlooking skyline
   addWall(1.4, H, 0.24, mats.wall, -3.9, H / 2, -6.52);
@@ -654,7 +656,8 @@ export function buildFloor4Scene(
     { id: 'f4-cor-s', minX: -5.2, maxX: 5.4, minZ: 8.18, maxZ: 8.46, minY: elev, maxY: elev + H, floor: 'floor4' },
     { id: 'f4-cor-w-n', minX: -5.26, maxX: -4.98, minZ: 3.75, maxZ: 6.28, minY: elev, maxY: elev + H, floor: 'floor4' },
     { id: 'f4-cor-e-s', minX: 5.18, maxX: 5.46, minZ: 5.72, maxZ: 8.35, minY: elev, maxY: elev + H, floor: 'floor4' },
-    { id: 'f4-hall-w', minX: -4.78, maxX: -4.48, minZ: -6.6, maxZ: 3.8, minY: elev, maxY: elev + H, floor: 'floor4' },
+    { id: 'f4-hall-w-n', minX: -4.78, maxX: -4.48, minZ: -6.6, maxZ: -0.6, minY: elev, maxY: elev + H, floor: 'floor4' },
+    { id: 'f4-hall-w-s', minX: -4.78, maxX: -4.48, minZ: 1.0, maxZ: 3.8, minY: elev, maxY: elev + H, floor: 'floor4' },
     { id: 'f4-hall-e', minX: 4.78, maxX: 5.08, minZ: -6.6, maxZ: 3.8, minY: elev, maxY: elev + H, floor: 'floor4' },
     { id: 'f4-hall-n', minX: -4.78, maxX: 5.08, minZ: -6.68, maxZ: -6.38, minY: elev, maxY: elev + H, floor: 'floor4' },
   );
@@ -857,7 +860,10 @@ export function buildFloor3Scene(
   occluders.push(hallCeil);
 
   addWall(0.24, H, 10.4, mats.wall, -4.62, H / 2, -1.3);
-  addWall(0.24, H, 10.4, mats.wall, 4.92, H / 2, -1.3);
+  // East wall split for Ruang Rawat Klinik Timur doorway at z in [-3.2, -1.4]
+  addWall(0.24, H, 3.3, mats.wall, 4.92, H / 2, -4.85);
+  addWall(0.24, H, 5.3, mats.wall, 4.92, H / 2, 1.25);
+  addWall(0.24, H - 2.42, 1.8, mats.wall, 4.92, 2.42 + (H - 2.42) / 2, -2.3);
   addWall(1.4, H, 0.24, mats.wall, -3.9, H / 2, -6.52);
   addWall(1.4, H, 0.24, mats.wall, 4.2, H / 2, -6.52);
   addWall(6.8, 0.45, 0.26, mats.wall, 0.15, 0.225, -6.52);
@@ -1057,7 +1063,8 @@ export function buildFloor3Scene(
     { id: 'f3-cor-e-n', minX: 5.18, maxX: 5.46, minZ: 3.75, maxZ: 6.28, minY: elev, maxY: elev + H, floor: 'floor3' },
     { id: 'f3-cor-w-s', minX: -5.26, maxX: -4.98, minZ: 5.72, maxZ: 8.35, minY: elev, maxY: elev + H, floor: 'floor3' },
     { id: 'f3-hall-w', minX: -4.78, maxX: -4.48, minZ: -6.6, maxZ: 3.8, minY: elev, maxY: elev + H, floor: 'floor3' },
-    { id: 'f3-hall-e', minX: 4.78, maxX: 5.08, minZ: -6.6, maxZ: 3.8, minY: elev, maxY: elev + H, floor: 'floor3' },
+    { id: 'f3-hall-e-n', minX: 4.78, maxX: 5.08, minZ: -6.6, maxZ: -3.2, minY: elev, maxY: elev + H, floor: 'floor3' },
+    { id: 'f3-hall-e-s', minX: 4.78, maxX: 5.08, minZ: -1.4, maxZ: 3.8, minY: elev, maxY: elev + H, floor: 'floor3' },
     { id: 'f3-hall-n', minX: -4.78, maxX: 5.08, minZ: -6.68, maxZ: -6.38, minY: elev, maxY: elev + H, floor: 'floor3' },
   );
   solidObstacles.push(...stairW32.solidObstacles);
@@ -1399,7 +1406,10 @@ export function buildFloor2Scene(
   g.add(archCeil);
   occluders.push(archCeil);
 
-  addWall(0.24, H, 10.0, mats.wall, -5.12, H / 2, -1.5);
+  // West Archive wall split for Ruang Dokumentasi Barat doorway at z in [-1.0, 0.8]
+  addWall(0.24, H, 5.5, mats.wall, -5.12, H / 2, -3.75);
+  addWall(0.24, H, 2.7, mats.wall, -5.12, H / 2, 2.15);
+  addWall(0.24, H - 2.42, 1.8, mats.wall, -5.12, 2.42 + (H - 2.42) / 2, -0.1);
   addWall(0.24, H, 10.0, mats.wall, 4.92, H / 2, -1.5);
   addWall(1.4, H, 0.24, mats.wall, -4.4, H / 2, -6.52);
   addWall(1.4, H, 0.24, mats.wall, 4.2, H / 2, -6.52);
@@ -1675,7 +1685,8 @@ export function buildFloor2Scene(
   rootScene.add(stairE21.group);
   solidObstacles.push(
     { id: 'f2-south', minX: -5.2, maxX: 5.4, minZ: 8.18, maxZ: 8.46, minY: elev, maxY: elev + H, floor: 'floor2' },
-    { id: 'f2-west-main', minX: -5.26, maxX: -4.98, minZ: -6.6, maxZ: 6.28, minY: elev, maxY: elev + H, floor: 'floor2' },
+    { id: 'f2-west-main-n', minX: -5.26, maxX: -4.98, minZ: -6.6, maxZ: -1.0, minY: elev, maxY: elev + H, floor: 'floor2' },
+    { id: 'f2-west-main-s', minX: -5.26, maxX: -4.98, minZ: 0.8, maxZ: 6.28, minY: elev, maxY: elev + H, floor: 'floor2' },
     { id: 'f2-east-lob-s', minX: 5.18, maxX: 5.46, minZ: 5.72, maxZ: 8.35, minY: elev, maxY: elev + H, floor: 'floor2' },
     { id: 'f2-arch-e', minX: 4.78, maxX: 5.08, minZ: -6.6, maxZ: 3.55, minY: elev, maxY: elev + H, floor: 'floor2' },
     { id: 'f2-arch-n', minX: -5.26, maxX: 5.08, minZ: -6.68, maxZ: -6.38, minY: elev, maxY: elev + H, floor: 'floor2' },
@@ -1848,8 +1859,10 @@ export function buildFloor1Scene(
 
   addWall(10.4, H, 0.24, mats.wall, 0.1, H / 2, -5.52);
   addWall(10.4, H, 0.24, mats.wall, 0.1, H / 2, 8.32);
-  // East wall x = 5.32 split at z in [6.3, 7.9]
-  addWall(0.24, H, 11.8, mats.wall, 5.32, H / 2, 0.4);
+  // East wall x = 5.32 split at z in [1.4, 3.2] (Ruang Tunggu & Kafe) and [6.3, 7.9] (stairE21 exit)
+  addWall(0.24, H, 6.9, mats.wall, 5.32, H / 2, -2.05);
+  addWall(0.24, H, 3.1, mats.wall, 5.32, H / 2, 4.75);
+  addWall(0.24, H - 2.42, 1.8, mats.wall, 5.32, 2.42 + (H - 2.42) / 2, 2.3);
   addWall(0.24, H, 0.4, mats.wall, 5.32, H / 2, 8.05);
   addWall(0.24, 0.95, 1.8, mats.wall, 5.32, H - 0.475, 7.1);
 
@@ -2309,7 +2322,8 @@ export function buildFloor1Scene(
   solidObstacles.push(
     { id: 'f1-wall-n', minX: -5.26, maxX: 5.46, minZ: -5.68, maxZ: -5.38, minY: elev, maxY: elev + H, floor: 'floor1' },
     { id: 'f1-wall-s', minX: -5.26, maxX: 5.46, minZ: 8.18, maxZ: 8.46, minY: elev, maxY: elev + H, floor: 'floor1' },
-    { id: 'f1-wall-e-n', minX: 5.18, maxX: 5.46, minZ: -5.55, maxZ: 6.28, minY: elev, maxY: elev + H, floor: 'floor1' },
+    { id: 'f1-wall-e-n', minX: 5.18, maxX: 5.46, minZ: -5.55, maxZ: 1.4, minY: elev, maxY: elev + H, floor: 'floor1' },
+    { id: 'f1-wall-e-m', minX: 5.18, maxX: 5.46, minZ: 3.2, maxZ: 6.28, minY: elev, maxY: elev + H, floor: 'floor1' },
     { id: 'f1-wall-w-n', minX: -5.28, maxX: -4.96, minZ: -5.55, maxZ: 0.58, minY: elev, maxY: elev + H, floor: 'floor1' },
     { id: 'f1-wall-w-s', minX: -5.28, maxX: -4.96, minZ: 2.62, maxZ: 8.35, minY: elev, maxY: elev + H, floor: 'floor1' },
   );

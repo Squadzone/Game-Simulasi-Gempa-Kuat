@@ -24,10 +24,13 @@ import {
   computeHouseScore,
   computeHousePathWaypoints,
   evaluateEmergencyBag,
+  getActiveHouseObstacles,
+  getHouseTaskHoldScale,
   getHouseZoneLesson,
   evaluateHousePhaseState,
   getEmergencyBagItem,
   getHouseRoomAt,
+  isHouseStoveFireActive,
   isInsideHouseShelter,
   resolveHouseCollision,
 } from './houseEngine';
@@ -532,6 +535,21 @@ test('computeHousePathWaypoints generates clean non-clipping waypoints between r
   assert.ok(livingToDapur.some((p) => p.x >= 2.0 && p.z < -2.0));
   assert.equal(livingToDapur[livingToDapur.length - 1].x, 5.45);
 });
+
+test('house obstacles, stove fire, and task hold duration scale with earthquake magnitude', () => {
+  assert.ok(getActiveHouseObstacles(6.0).length < getActiveHouseObstacles(7.4).length);
+  assert.ok(getActiveHouseObstacles(7.4).length < getActiveHouseObstacles(8.2).length);
+  assert.ok(getActiveHouseObstacles(8.2).length < getActiveHouseObstacles(9.1).length);
+
+  assert.equal(isHouseStoveFireActive(6.0), false);
+  assert.equal(isHouseStoveFireActive(7.4), true);
+  assert.equal(isHouseStoveFireActive(9.1), true);
+
+  assert.ok(getHouseTaskHoldScale(6.0) < getHouseTaskHoldScale(7.4));
+  assert.ok(getHouseTaskHoldScale(7.4) < getHouseTaskHoldScale(8.2));
+  assert.ok(getHouseTaskHoldScale(8.2) < getHouseTaskHoldScale(9.1));
+});
+
 
 
 

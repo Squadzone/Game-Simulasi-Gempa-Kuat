@@ -23,9 +23,16 @@ export default function ShowcaseAnimation({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    let raf = 0;
+    let timerId = 0;
+    let disposed = false;
     const startTime = performance.now();
     let currentScrollX = 0;
+    const scheduleNext = () => {
+      if (disposed) return;
+      timerId = window.setTimeout(() => {
+        if (!disposed) render(performance.now());
+      }, document.hidden ? 250 : 34);
+    };
 
     const renderTsunami = (elapsed: number, w: number, h: number) => {
       const totalWorldW = 880;
@@ -263,7 +270,7 @@ export default function ShowcaseAnimation({
       ctx.ellipse(755, hillTopY - 3, pulseRadius * 1.5, pulseRadius * 0.45, 0, 0, Math.PI * 2);
       ctx.stroke();
 
-      ctx.fillStyle = '#009B4D';
+      ctx.fillStyle = '#10b981';
       ctx.beginPath();
       ctx.ellipse(755, hillTopY - 3, 32, 8.5, 0, 0, Math.PI * 2);
       ctx.fill();
@@ -277,7 +284,7 @@ export default function ShowcaseAnimation({
       // Green Hilltop Flag
       ctx.fillStyle = '#94a3b8';
       ctx.fillRect(796, hillTopY - 46, 2.8, 46);
-      ctx.fillStyle = '#009B4D';
+      ctx.fillStyle = '#10b981';
       ctx.fillRect(785, hillTopY - 46, 26, 13);
       ctx.strokeStyle = '#ffffff';
       ctx.lineWidth = 1.1;
@@ -459,7 +466,7 @@ export default function ShowcaseAnimation({
 
       // Safe Yard Titik Kumpul Pad
       const padX = w - 68;
-      ctx.fillStyle = '#009B4D';
+      ctx.fillStyle = '#10b981';
       ctx.beginPath();
       ctx.ellipse(padX, groundY - 2, 34, 8, 0, 0, Math.PI * 2);
       ctx.fill();
@@ -500,12 +507,12 @@ export default function ShowcaseAnimation({
       const h = canvas.height;
       if (isHouse) {
         renderHouse(elapsed, w, h);
-        raf = requestAnimationFrame(render);
+        scheduleNext();
         return;
       }
       if (isTsunami) {
         renderTsunami(elapsed, w, h);
-        raf = requestAnimationFrame(render);
+        scheduleNext();
         return;
       }
       const totalWorldW = 880;
@@ -587,7 +594,7 @@ export default function ShowcaseAnimation({
       ctx.fillRect(250, groundY - 60, 4, 60);
       ctx.fillRect(285, groundY - 60, 4, 60);
       ctx.fillRect(250, groundY - 62, 39, 4);
-      ctx.fillStyle = '#009B4D';
+      ctx.fillStyle = '#10b981';
       ctx.fillRect(256, groundY - 74, 27, 9);
       ctx.fillStyle = '#ffffff';
       ctx.font = 'bold 6px sans-serif';
@@ -625,7 +632,7 @@ export default function ShowcaseAnimation({
       ctx.fillStyle = 'rgba(155, 208, 236, 0.45)';
       ctx.fillRect(530, groundY - 66, 14, 66);
       ctx.fillRect(550, groundY - 66, 14, 66);
-      ctx.fillStyle = '#009B4D';
+      ctx.fillStyle = '#10b981';
       ctx.fillRect(535, groundY - 80, 24, 10);
       ctx.fillStyle = '#ffffff';
       ctx.font = 'bold 6px sans-serif';
@@ -654,7 +661,7 @@ export default function ShowcaseAnimation({
       ctx.ellipse(740, groundY - 4, pulseRadius * 1.5, pulseRadius * 0.5, 0, 0, Math.PI * 2);
       ctx.stroke();
 
-      ctx.fillStyle = '#009B4D';
+      ctx.fillStyle = '#10b981';
       ctx.beginPath();
       ctx.ellipse(740, groundY - 4, 32, 9, 0, 0, Math.PI * 2);
       ctx.fill();
@@ -668,7 +675,7 @@ export default function ShowcaseAnimation({
       // Assembly Flag at x = 780
       ctx.fillStyle = '#94a3b8';
       ctx.fillRect(780, groundY - 62, 3, 62);
-      ctx.fillStyle = '#009B4D';
+      ctx.fillStyle = '#10b981';
       ctx.fillRect(769, groundY - 62, 26, 14);
       ctx.strokeStyle = '#ffffff';
       ctx.lineWidth = 1.2;
@@ -840,11 +847,14 @@ export default function ShowcaseAnimation({
       ctx.fillStyle = rightVignette;
       ctx.fillRect(w - 26, 0, 26, h);
 
-      raf = requestAnimationFrame(render);
+      scheduleNext();
     };
 
-    raf = requestAnimationFrame(render);
-    return () => cancelAnimationFrame(raf);
+    render(performance.now());
+    return () => {
+      disposed = true;
+      window.clearTimeout(timerId);
+    };
   }, [isStudent, isTsunami, isHouse]);
 
   return (

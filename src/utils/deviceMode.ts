@@ -1,3 +1,8 @@
+export function isCompactLandscapeViewport(): boolean {
+  if (typeof window === 'undefined') return false;
+  return window.innerWidth > window.innerHeight && window.innerHeight <= 500;
+}
+
 export function isMobileTouchLayout(): boolean {
   if (typeof window === 'undefined') return false;
   const coarse = Boolean(window.matchMedia?.('(pointer: coarse)')?.matches);
@@ -8,7 +13,14 @@ export function isMobileTouchLayout(): boolean {
     typeof navigator !== 'undefined' &&
     navigator.maxTouchPoints > 0 &&
     Math.min(window.innerWidth, window.innerHeight) <= 1024;
-  return coarse || anyCoarseOnly || window.innerWidth < 768 || touchCompactViewport;
+  const phoneLandscapeViewport = window.innerHeight <= 500 && window.innerWidth <= 960;
+  return (
+    coarse ||
+    anyCoarseOnly ||
+    window.innerWidth < 768 ||
+    touchCompactViewport ||
+    phoneLandscapeViewport
+  );
 }
 
 /**

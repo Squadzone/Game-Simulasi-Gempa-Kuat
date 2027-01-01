@@ -2,8 +2,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
+  computeHudEmitInterval,
+  computeShadowRefreshInterval,
+} from '../game/renderPerf';
+import {
   EMERGENCY_BAG_ITEMS,
   EMERGENCY_BAG_MAX_SLOTS,
+  HOUSE_COLLIDERS,
   HOUSE_EXTINGUISHER_POS,
   HOUSE_FAMILY_NPCS,
   HOUSE_MEDKITS,
@@ -11,6 +16,7 @@ import {
   HOUSE_PREP_DURATION_SEC,
   HOUSE_QUIZ_BANK,
   HOUSE_ROOMS,
+  HOUSE_SHELTER_SPOTS,
   HOUSE_STOVE_FIRE_POS,
   HOUSE_TASKS,
   HOUSE_WORLD,
@@ -23,20 +29,46 @@ import {
   evaluateHousePhaseState,
   getEmergencyBagItem,
   getHouseRoomAt,
+  getHouseSolidObstacleColliders,
+  getHouseTaskHoldScale,
   getHouseZoneLesson,
+  isHouseStoveFireActive,
   isInsideHouseShelter,
+  pickHouseQuiz,
   resolveHouseCollision,
   saveEmergencyBagSelection,
+  steerHouseNpcStep,
+  stepHousePosition,
   type HouseFamilyNpcDef,
   type HouseLightingMode,
   type HousePhase,
   type HouseZoneLessonKey,
 } from '../game/houseEngine';
+import {
+  createHouseDynamicEvents,
+  resolveActorSeparation,
+  stepDynamicCollapseEvent,
+} from '../game/dynamicRoutes';
+import {
+  buildDynamicCollapseMesh,
+  createDustBurstSystem,
+  createShortCircuitArcSystem,
+  createSmokePlumeSystem,
+  createStructuralCrackSystem,
+} from '../utils/environmentalFx';
+import {
+  clipCameraRayToBoxes2D,
+  computeCameraPullDampRate,
+  dampScalarExp,
+  evaluateCascadingExposure,
+} from '../game/cascadingHazards';
 import { HOUSE_WORLD_PROP_TOTAL, buildHouseWorld } from '../game/houseWorldBuilder';
 import { buildPlayerCharacter, type CharacterRig } from '../game/playerCharacter';
 import type { OfficeMaterials } from '../game/sceneBuilders';
 import {
   computeFloorChevronAngle,
+  dampAngleRad,
+  resolveNavTargetColors,
   sampleSeismicNoise,
   type FloorQuizQuestion,
   type GameMode,
@@ -45,8 +77,15 @@ import {
   type SplitTimePoint,
   type ZoneLessonToast,
 } from '../game/earthquakeEngine';
-import { recordSplitPoint } from '../game/progression';
+import { recordSplitPoint, shuffleQuizOptions } from '../game/progression';
+import {
+  pickHouseFamilyDialogue,
+  shouldEmitNpcDialogue,
+  type HouseFamilyDialogueTrigger,
+  type NpcSpeechBubbleState,
+} from '../game/npcDialogues';
 import { ROCKETBOX_PLAYER_URL } from '../game/rocketboxLoader';
+import { EarthquakeAudioEngine } from '../utils/audioEngine';
 import { createProceduralPBR, disposePBRSet } from '../utils/polyHavenLoader';
 import { RadioAlertSystem, type RadioSubtitle } from '../utils/radioAlert';
 import { isMobileTouchLayout } from '../utils/deviceMode';
@@ -119,7 +158,9 @@ interface FamilyNpcEntity {
   yaw: number;
   joined: boolean;
   inYard: boolean;
-  waypointStage: number; // 0 = room exit, 1 = front door, 2 = assembly
+  waypointStage: number; // 0 = room exit, 1 = central hall lane, 2 = front door, 3 = terrace, 4 = assembly
+  steerBias?: 1 | -1;
+  stuckTimer?: number;
 }
 
 const _projVec = new THREE.Vector3();
@@ -139,13 +180,20 @@ function getFamilyRouteWaypoint(
   if (stage === 0) {
     if (def.id === 'istri') return { x: 2.6, z: -1.8 }; // Clear west corridor out of Dapur
     if (def.id === 'nenek') return { x: -2.4, z: -3.3 }; // Kamar Utama door into Ruang Keluarga
-    if (def.id === 'anak') return { x: -2.4, z: 2.75 }; // Kamar Anak 2 door into Ruang Tamu
+    if (def.id === 'anak') return { x: -2.9, z: 2.75 }; // Kamar Anak 2 door threshold clear of fallen shelf
     return { x: 1.5, z: 4.4 }; // Kakek in Ruang Tamu clear of TV console
   }
   if (stage === 1) {
-    return { x: 0.5, z: 5.0 }; // Front main doorway inside
+    // Intermediate hall lane avoids tv_keluarga (nenek), obs_shelf_anak (anak), and dining_table (istri)
+    if (def.id === 'istri') return { x: 1.8, z: 1.5 };
+    if (def.id === 'nenek') return { x: -1.75, z: 1.2 };
+    if (def.id === 'anak') return { x: -1.4, z: 3.85 };
+    return { x: 1.0, z: 4.6 };
   }
   if (stage === 2) {
+    return { x: 0.5, z: 5.0 }; // Front main doorway inside
+  }
+  if (stage === 3) {
     return { x: 0.5, z: 7.0 }; // Front terrace outside
   }
   const offsets: Record<HouseFamilyNpcDef['id'], [number, number]> = {
@@ -218,6 +266,7 @@ export default function HouseScene({
   onFinishRunRef.current = onFinishRun;
 
   const radioRef = useRef<RadioAlertSystem | null>(null);
+  const audioRef = useRef<EarthquakeAudioEngine | null>(null);
   const quizOpenRef = useRef(false);
   const quizStatsRef = useRef({ correct: 0, total: 0 });
   const askedQuizIdsRef = useRef<Set<string>>(new Set());
@@ -228,12 +277,20 @@ export default function HouseScene({
   }>({ activeQuiz: null, feedback: null });
 
   const openHouseQuiz = useCallback((quizId: string) => {
-    if (quizOpenRef.current || askedQuizIdsRef.current.has(quizId)) return;
-    const found = HOUSE_QUIZ_BANK.find((q) => q.id === quizId);
+    if (
+      modeRef.current !== 'playing' ||
+      quizOpenRef.current ||
+      askedQuizIdsRef.current.has(quizId)
+    ) {
+      return;
+    }
+    const found = pickHouseQuiz(quizId, Math.random);
     if (!found) return;
     askedQuizIdsRef.current.add(quizId);
     quizOpenRef.current = true;
-    setQuizUi({ activeQuiz: found, feedback: null });
+    audioRef.current?.setPaused(true);
+    radioRef.current?.setPaused(true);
+    setQuizUi({ activeQuiz: shuffleQuizOptions(found, Math.random), feedback: null });
   }, []);
 
   const handleSelectQuizOption = useCallback((idx: number) => {
@@ -241,7 +298,12 @@ export default function HouseScene({
       if (!prev.activeQuiz || prev.feedback) return prev;
       const isCorrect = idx === prev.activeQuiz.correctIndex;
       quizStatsRef.current.total += 1;
-      if (isCorrect) quizStatsRef.current.correct += 1;
+      if (isCorrect) {
+        quizStatsRef.current.correct += 1;
+        audioRef.current?.playNpcRescueChime();
+      } else {
+        audioRef.current?.playConcreteCrack(0.55, 0);
+      }
       return {
         ...prev,
         feedback: {
@@ -255,23 +317,34 @@ export default function HouseScene({
 
   const handleCloseQuiz = useCallback(() => {
     quizOpenRef.current = false;
+    const paused = modeRef.current !== 'playing' || !isPlayingRef.current;
+    audioRef.current?.setPaused(paused);
+    radioRef.current?.setPaused(paused);
     setQuizUi({ activeQuiz: null, feedback: null });
   }, []);
 
   useEffect(() => {
-    if (!radioRef.current) return;
-    radioRef.current.setMuted(muted);
+    radioRef.current?.setMuted(muted);
+    audioRef.current?.setMuted(muted);
   }, [muted]);
 
   useEffect(() => {
-    if (!radioRef.current) return;
     const isMenuOrEnded = mode === 'title' || mode === 'victory' || mode === 'gameover';
-    if (isMenuOrEnded) {
-      radioRef.current.reset();
-      radioRef.current.setActive(false);
-    } else {
-      radioRef.current.setActive(true);
-      radioRef.current.setPaused(mode !== 'playing' || !isPlaying);
+    if (radioRef.current) {
+      if (isMenuOrEnded) {
+        radioRef.current.reset();
+        radioRef.current.setActive(false);
+      } else {
+        radioRef.current.setActive(true);
+        radioRef.current.setPaused(mode !== 'playing' || !isPlaying);
+      }
+    }
+    if (audioRef.current) {
+      if (isMenuOrEnded) {
+        audioRef.current.stopAll(false);
+      } else {
+        audioRef.current.setPaused(mode !== 'playing' || !isPlaying || quizOpenRef.current);
+      }
     }
   }, [mode, isPlaying]);
 
@@ -293,6 +366,11 @@ export default function HouseScene({
     radio.setPaused(modeRef.current !== 'playing' || !isPlayingRef.current);
     radioRef.current = radio;
 
+    const audio = new EarthquakeAudioEngine();
+    audio.setMuted(mutedRef.current);
+    audio.setPaused(modeRef.current !== 'playing' || !isPlayingRef.current);
+    audioRef.current = audio;
+
     const isMobile =
       window.innerWidth < 768 ||
       Boolean(window.matchMedia?.('(pointer: coarse)')?.matches);
@@ -306,12 +384,27 @@ export default function HouseScene({
     const glRenderer = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) : '';
     const isSoftwareGl = /swiftshader|llvmpipe|software/i.test(glRenderer);
 
-    const maxDpr = isSoftwareGl ? 1.0 : Math.min(window.devicePixelRatio || 1, 1.5);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
+    const baseMaxDpr = isSoftwareGl
+      ? 1.0
+      : isMobile
+        ? Math.min(window.devicePixelRatio || 1, 1.2)
+        : Math.min(window.devicePixelRatio || 1, 1.5);
+    const minAdaptiveDpr = isSoftwareGl ? 1.0 : isMobile ? 0.85 : 1.0;
+    let currentDpr = baseMaxDpr;
+    let ewmaFrameMs = 16.6;
+    let dprAdjustCooldown = 3.5;
+    let frameCount = 0;
+    const allowShadows = !isSoftwareGl && !isMobile;
+    renderer.setPixelRatio(currentDpr);
     renderer.setSize(container.clientWidth || window.innerWidth, Math.max(1, container.clientHeight || window.innerHeight));
-    renderer.shadowMap.enabled = false;
+    renderer.shadowMap.enabled = allowShadows;
+    if (allowShadows) {
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      renderer.shadowMap.autoUpdate = false;
+      renderer.shadowMap.needsUpdate = true;
+    }
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.05;
+    renderer.toneMappingExposure = 1.06;
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
 
@@ -353,7 +446,7 @@ export default function HouseScene({
     const hemi = new THREE.HemisphereLight(
       isNightInit ? 0x3b5984 : 0xfff8ed,
       isNightInit ? 0x1e293b : 0x867d6a,
-      isNightInit ? 0.48 : isSoftwareGl ? 1.15 : 0.95,
+      isNightInit ? 0.48 : isSoftwareGl ? 1.15 : 0.92,
     );
     scene.add(hemi);
 
@@ -362,8 +455,26 @@ export default function HouseScene({
       isNightInit ? 0.45 : 1.75,
     );
     sun.position.set(12, 22, 16);
-    sun.castShadow = false;
+    sun.castShadow = allowShadows;
+    if (allowShadows) {
+      sun.shadow.mapSize.set(1024, 1024);
+      sun.shadow.camera.near = 2;
+      sun.shadow.camera.far = 52;
+      sun.shadow.camera.left = -16;
+      sun.shadow.camera.right = 16;
+      sun.shadow.camera.top = 16;
+      sun.shadow.camera.bottom = -16;
+      sun.shadow.bias = -0.0005;
+      sun.shadow.normalBias = 0.02;
+    }
     scene.add(sun);
+
+    const fillRimLight = new THREE.DirectionalLight(
+      isNightInit ? 0x60a5fa : 0x9cc8f5,
+      isNightInit ? 0.22 : 0.36,
+    );
+    fillRimLight.position.set(-11, 14, -12);
+    scene.add(fillRimLight);
 
     let propsLoaded = 0;
     const propsTotal = HOUSE_WORLD_PROP_TOTAL;
@@ -418,7 +529,6 @@ export default function HouseScene({
       metal: metMaps,
     } as unknown as OfficeMaterials;
 
-    const allowShadows = !isSoftwareGl && !isMobile;
     const playerRig = buildPlayerCharacter(
       charMats,
       allowShadows,
@@ -510,8 +620,76 @@ export default function HouseScene({
     });
     const objBeaconMesh = new THREE.Mesh(objBeaconGeo, objBeaconMat);
     objBeaconMesh.rotation.x = -Math.PI / 2;
+    objBeaconMesh.renderOrder = 5;
     objBeaconMesh.visible = false;
     scene.add(objBeaconMesh);
+
+    // Progressive structural wall & floor cracks + plaster dust / collapse dust bursts
+    const houseCracks = createStructuralCrackSystem(
+      [
+        { x: -3.05, y: 1.55, z: -0.4, w: 1.8, h: 1.7, rotY: Math.PI / 2, threshold: 0.14 },
+        { x: -3.05, y: 1.45, z: 4.4, w: 1.6, h: 1.5, rotY: Math.PI / 2, threshold: 0.28 },
+        { x: 0.8, y: 1.65, z: -6.32, w: 2.1, h: 1.6, rotY: 0, threshold: 0.2 },
+        { x: 4.2, y: 1.55, z: -6.32, w: 1.9, h: 1.5, rotY: 0, threshold: 0.36 },
+        { x: 6.82, y: 1.5, z: 2.1, w: 1.9, h: 1.6, rotY: -Math.PI / 2, threshold: 0.26 },
+        { x: -2.2, y: 1.5, z: 5.32, w: 1.8, h: 1.4, rotY: Math.PI, threshold: 0.42 },
+        { x: 0.5, y: 0.025, z: 2.3, w: 2.4, h: 2.1, rotX: -Math.PI / 2, threshold: 0.22 },
+        { x: 3.1, y: 0.025, z: -1.8, w: 2.1, h: 1.9, rotX: -Math.PI / 2, threshold: 0.48 },
+      ],
+      restartToken + 17,
+    );
+    scene.add(houseCracks.group);
+
+    const houseDust = createDustBurstSystem(isMobile ? 48 : 92, 0xd8cfc2, 0.13);
+    scene.add(houseDust.points);
+
+    // Cascading smoke plume (kitchen stove/gas leak) & MCB short-circuit electric arc
+    const houseSmoke = createSmokePlumeSystem(
+      [
+        { id: 'kitchen_smoke', x: HOUSE_STOVE_FIRE_POS.x, y: 1.05, z: HOUSE_STOVE_FIRE_POS.z + 0.3, spread: 0.72, height: 2.35 },
+      ],
+      isMobile ? 16 : 26,
+      0x4b5563,
+      1.35,
+    );
+    scene.add(houseSmoke.points);
+
+    const houseArcs = createShortCircuitArcSystem(
+      [
+        { id: 'house_mcb_arc', x: -2.65, y: 1.48, z: 4.45, radius: 5.2 },
+        { id: 'house_wire_arc', x: 0.5, y: 1.65, z: 4.85, radius: 4.2 },
+      ],
+      !isSoftwareGl,
+    );
+    scene.add(houseArcs.group);
+
+    const houseCamWalls = HOUSE_COLLIDERS.filter((c) => c.kind === 'wall');
+    let houseCamPullDist = 5.4;
+    let houseCamInit = false;
+    let houseCamBlend = cameraModeRef.current === 'first' ? 0 : 1;
+    const _houseSmoothCam = new THREE.Vector3();
+    const _houseSmoothLook = new THREE.Vector3();
+    const _house1pPos = new THREE.Vector3();
+    const _house1pLook = new THREE.Vector3();
+    const _house3pPos = new THREE.Vector3();
+    const _house3pLook = new THREE.Vector3();
+    let houseArcZapCooldown = 0;
+
+    // Dynamic roof-beam collapse barricade with clear opposite bypass branch
+    const houseDynamicEvents = createHouseDynamicEvents(restartToken + 7);
+    const houseDynVisuals = houseDynamicEvents.map((ev) => {
+      const w = ev.blockerBox.maxX - ev.blockerBox.minX;
+      const d = ev.blockerBox.maxZ - ev.blockerBox.minZ;
+      const h = ev.blockerBox.maxY - ev.blockerBox.minY;
+      const cx = (ev.blockerBox.minX + ev.blockerBox.maxX) * 0.5;
+      const cz = (ev.blockerBox.minZ + ev.blockerBox.maxZ) * 0.5;
+      const vis = buildDynamicCollapseMesh(w, d, h, ev.detourWaypoint.x, ev.detourWaypoint.z, cx, cz, 'wood');
+      vis.root.position.set(cx, 0, cz);
+      scene.add(vis.root);
+      return { ev, vis, cx, cz };
+    });
+    let houseQuakeStress = 0;
+    let obstaclesWereActive = false;
 
     // Luminous 3D Floor Direction Chevrons + Additive Halo + Connecting Floor Ribbon Trail
     const CHEVRON_COUNT = 12;
@@ -550,12 +728,13 @@ export default function HouseScene({
         transparent: true,
         opacity: 0,
         depthWrite: false,
-        blending: THREE.AdditiveBlending,
+        blending: THREE.NormalBlending,
         polygonOffset: true,
         polygonOffsetFactor: -2,
         polygonOffsetUnits: -2,
       });
       const mesh = new THREE.Mesh(chevronGeo, mat);
+      mesh.renderOrder = 6;
       mesh.visible = false;
       scene.add(mesh);
 
@@ -571,6 +750,7 @@ export default function HouseScene({
         polygonOffsetUnits: -1,
       });
       const halo = new THREE.Mesh(chevronHaloGeo, haloMat);
+      halo.renderOrder = 5;
       halo.visible = false;
       scene.add(halo);
 
@@ -587,16 +767,21 @@ export default function HouseScene({
         transparent: true,
         opacity: 0,
         depthWrite: false,
-        blending: THREE.AdditiveBlending,
+        blending: THREE.NormalBlending,
         polygonOffset: true,
         polygonOffsetFactor: -2,
         polygonOffsetUnits: -2,
       });
       const rMesh = new THREE.Mesh(trailRibbonGeo, rMat);
+      rMesh.renderOrder = 4;
       rMesh.visible = false;
       scene.add(rMesh);
       trailRibbons.push({ mesh: rMesh, mat: rMat });
     }
+    const trailPointsScratch: Array<{ x: number; z: number }> = Array.from(
+      { length: CHEVRON_COUNT + 1 },
+      () => ({ x: 0, z: 0 }),
+    );
 
 
     // Runtime simulation state
@@ -623,7 +808,7 @@ export default function HouseScene({
     let mcbTripped = false;
     let bagPicked = false;
     let hasExtinguisher = false;
-    let stoveFireOut = false;
+    let stoveFireOut = !isHouseStoveFireActive(targetMagnitudeRef.current || 6.4);
     const usedMedkitIds = new Set<string>();
     let medkitHealedAt = 0;
     let electricFlash = 0;
@@ -662,21 +847,54 @@ export default function HouseScene({
     let announcedShaking = false;
     let announcedEvac = false;
     let announcedAftershock = false;
+    let activeNpcBubble: {
+      npcId: string;
+      speaker: string;
+      roleLabel?: string;
+      emotion: NpcSpeechBubbleState['emotion'];
+      text: string;
+      ttl: number;
+    } | null = null;
+    let lastBubbleGlobalSec = -99;
+    const lastBubbleByNpc = new Map<string, number>();
+    const emitFamilyBubble = (
+      member: FamilyNpcEntity,
+      trigger: HouseFamilyDialogueTrigger,
+      priority: 'normal' | 'high' = 'normal',
+      ttl = 4.2,
+    ) => {
+      const lastNpc = lastBubbleByNpc.get(member.def.id) ?? -99;
+      if (!shouldEmitNpcDialogue(elapsedSec, lastBubbleGlobalSec, lastNpc, priority)) return;
+      const line = pickHouseFamilyDialogue(member.def.id, trigger);
+      lastBubbleGlobalSec = elapsedSec;
+      lastBubbleByNpc.set(member.def.id, elapsedSec);
+      activeNpcBubble = {
+        npcId: member.def.id,
+        speaker: member.def.name,
+        roleLabel: member.def.roleLabel,
+        emotion: line.emotion,
+        text: line.text,
+        ttl,
+      };
+    };
     let prevInteractKeyDown = false;
     let pendingInteractTap = false;
 
-    const finishPrepPhase = () => {
+    const finishPrepPhase = (timedOut = false) => {
       if (prepDone) return;
       prepDone = true;
       quakeStartSec = elapsedSec;
+      stoveFireOut = !isHouseStoveFireActive(targetMagnitudeRef.current || 6.4);
       carriedItemId = null;
       syncCarryVisual(null);
       liveBagEval = evaluateEmergencyBag(packedIds);
       saveEmergencyBagSelection(packedIds);
       radio.broadcast(
-        `Waktu persiapan selesai! Tas Siaga terisi ${packedIds.length}/${EMERGENCY_BAG_MAX_SLOTS} barang (${liveBagEval.essentialCount} esensial). Bersiaplah, gempa segera datang!`,
-        'danger',
-        'danger',
+        timedOut
+          ? `Waktu habis! Tas Siaga terisi ${packedIds.length}/${EMERGENCY_BAG_MAX_SLOTS}. Gempa segera datang!`
+          : `Tas Siaga siap (${packedIds.length}/${EMERGENCY_BAG_MAX_SLOTS}). Gempa segera datang!`,
+        timedOut ? 'danger' : 'warning',
+        timedOut ? 'danger' : 'chime',
         5500,
         'housePrepDone',
       );
@@ -740,7 +958,7 @@ export default function HouseScene({
       if (carriedItemId && distBag <= 2.25) {
         if (packedIds.length >= EMERGENCY_BAG_MAX_SLOTS) {
           radio.broadcast(
-            'Tas Siaga penuh (6/6)! Hapus salah satu barang di daftar tas jika ingin menukar.',
+            'Tas Siaga penuh (6/6).',
             'danger',
             'squelch',
             4000,
@@ -755,8 +973,9 @@ export default function HouseScene({
         syncCarryVisual(null);
         liveBagEval = evaluateEmergencyBag(packedIds);
         if (def) {
+          audio.playNpcRescueChime();
           radio.broadcast(
-            `${def.label} dimasukkan ke Tas Siaga (${packedIds.length}/${EMERGENCY_BAG_MAX_SLOTS}).`,
+            `${def.label} masuk Tas Siaga (${packedIds.length}/${EMERGENCY_BAG_MAX_SLOTS}).`,
             'safe',
             'chime',
             3200,
@@ -773,7 +992,7 @@ export default function HouseScene({
         syncCarryVisual(nearest.id);
         if (def) {
           radio.broadcast(
-            `Membawa ${def.label} (${def.weightKg} kg) — antar ke Tas Siaga dekat pintu!`,
+            `Membawa ${def.label} — antar ke Tas Siaga dekat pintu.`,
             'info',
             'squelch',
             3800,
@@ -785,7 +1004,7 @@ export default function HouseScene({
 
     if (housePrepControlRef) {
       housePrepControlRef.current = {
-        finishPrep: finishPrepPhase,
+        finishPrep: () => finishPrepPhase(false),
         dropCarriedItem,
         removePackedItem,
         interactPrep: () => {
@@ -812,20 +1031,21 @@ export default function HouseScene({
     };
 
     const onWheelZoom = (e: WheelEvent) => {
-      if (modeRef.current !== 'playing') return;
+      if (modeRef.current !== 'playing' || !isPlayingRef.current || quizOpenRef.current) return;
       const target = e.target as HTMLElement | null;
       if (target?.closest?.('[data-scrollable], button, input, select, textarea')) return;
       e.preventDefault();
       const delta = THREE.MathUtils.clamp(e.deltaY, -240, 240);
-      targetCamZoom = THREE.MathUtils.clamp(targetCamZoom + delta * 0.0014, 0.65, 2.0);
+      targetCamZoom = THREE.MathUtils.clamp(targetCamZoom + delta * 0.0014, 0.65, 2.1);
     };
 
     const onTouchStartPinch = (e: TouchEvent) => {
-      if (modeRef.current !== 'playing') return;
+      if (modeRef.current !== 'playing' || !isPlayingRef.current || quizOpenRef.current) return;
       if (e.touches.length === 2) {
         const t0 = e.touches[0];
         const t1 = e.touches[1];
         if (isZoomSurface(t0.target) && isZoomSurface(t1.target)) {
+          dragPointerId = null;
           isPinchingZoom = true;
           pinchLastDist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
         }
@@ -834,7 +1054,7 @@ export default function HouseScene({
 
     const onTouchMovePinch = (e: TouchEvent) => {
       if (!isPinchingZoom || e.touches.length !== 2) return;
-      if (modeRef.current !== 'playing') {
+      if (modeRef.current !== 'playing' || !isPlayingRef.current || quizOpenRef.current) {
         isPinchingZoom = false;
         pinchLastDist = 0;
         return;
@@ -844,7 +1064,7 @@ export default function HouseScene({
       const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
       if (pinchLastDist > 8 && dist > 8) {
         const scale = pinchLastDist / dist;
-        targetCamZoom = THREE.MathUtils.clamp(targetCamZoom * scale, 0.65, 2.0);
+        targetCamZoom = THREE.MathUtils.clamp(targetCamZoom * scale, 0.65, 2.1);
         e.preventDefault();
       }
       pinchLastDist = dist;
@@ -864,27 +1084,62 @@ export default function HouseScene({
       pinchLastDist = 0;
     };
 
+    const onVisibilityChange = () => {
+      if (!document.hidden) return;
+      clearInputs();
+      audio.stopAll(true);
+      radio.stop();
+      if (modeRef.current === 'playing' && isPlayingRef.current && !quizOpenRef.current) {
+        onTogglePauseRef.current();
+      }
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
       radio.unlock();
-      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
+      audio.init();
+      const activePlay =
+        modeRef.current === 'playing' && isPlayingRef.current && !quizOpenRef.current;
+      if (
+        activePlay &&
+        ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)
+      ) {
         e.preventDefault();
       }
-      if (e.code === 'Escape' || e.code === 'KeyP') {
-        if ((modeRef.current === 'playing' || modeRef.current === 'paused') && !quizOpenRef.current) {
+      if ((e.code === 'Escape' || e.code === 'KeyP') && !e.repeat) {
+        if (
+          ((modeRef.current === 'playing' && isPlayingRef.current) ||
+            modeRef.current === 'paused') &&
+          !quizOpenRef.current
+        ) {
           e.preventDefault();
           onTogglePauseRef.current();
         }
         return;
       }
-      if (e.code === 'KeyM') {
+      if (e.code === 'KeyM' && !e.repeat) {
         onToggleMuteRef.current();
         return;
       }
-      if (e.code === 'KeyV') {
+      if (e.code === 'KeyV' && !e.repeat && activePlay) {
         onToggleCameraModeRef.current();
         return;
       }
-      if (modeRef.current !== 'playing' || !isPlayingRef.current || quizOpenRef.current) return;
+      if (activePlay && (e.code === 'Equal' || e.code === 'NumpadAdd')) {
+        e.preventDefault();
+        targetCamZoom = THREE.MathUtils.clamp(targetCamZoom - 0.16, 0.65, 2.1);
+        return;
+      }
+      if (activePlay && (e.code === 'Minus' || e.code === 'NumpadSubtract')) {
+        e.preventDefault();
+        targetCamZoom = THREE.MathUtils.clamp(targetCamZoom + 0.16, 0.65, 2.1);
+        return;
+      }
+      if (activePlay && (e.code === 'Digit0' || e.code === 'Numpad0') && !e.repeat) {
+        e.preventDefault();
+        targetCamZoom = 1.0;
+        return;
+      }
+      if (!activePlay) return;
       keys.add(e.code);
       if (e.code === 'KeyC' && !e.repeat) {
         isCrouching = !isCrouching;
@@ -897,7 +1152,15 @@ export default function HouseScene({
     };
     const onPointerDown = (e: PointerEvent) => {
       radio.unlock();
-      if (dragPointerId !== null || modeRef.current !== 'playing') return;
+      audio.init();
+      if (
+        dragPointerId !== null ||
+        modeRef.current !== 'playing' ||
+        !isPlayingRef.current ||
+        quizOpenRef.current
+      ) {
+        return;
+      }
       dragPointerId = e.pointerId;
       lastPX = e.clientX;
       lastPY = e.clientY;
@@ -908,7 +1171,14 @@ export default function HouseScene({
       }
     };
     const onPointerMove = (e: PointerEvent) => {
-      if (dragPointerId !== e.pointerId || modeRef.current !== 'playing') return;
+      if (
+        dragPointerId !== e.pointerId ||
+        modeRef.current !== 'playing' ||
+        !isPlayingRef.current ||
+        quizOpenRef.current
+      ) {
+        return;
+      }
       const dx = e.clientX - lastPX;
       const dy = e.clientY - lastPY;
       lastPX = e.clientX;
@@ -933,6 +1203,13 @@ export default function HouseScene({
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
+      if (!disposed && !isContextLost) {
+        try {
+          renderer.render(scene, camera);
+        } catch {
+          // ignore
+        }
+      }
     };
     const resizeObs = new ResizeObserver(onResize);
     resizeObs.observe(container);
@@ -940,10 +1217,12 @@ export default function HouseScene({
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', clearInputs);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
     renderer.domElement.addEventListener('pointermove', onPointerMove);
     renderer.domElement.addEventListener('pointerup', onPointerUp);
     renderer.domElement.addEventListener('pointercancel', onPointerUp);
+    renderer.domElement.addEventListener('lostpointercapture', onPointerUp);
     window.addEventListener('wheel', onWheelZoom, { passive: false });
     window.addEventListener('touchstart', onTouchStartPinch, { passive: true });
     window.addEventListener('touchmove', onTouchMovePinch, { passive: false });
@@ -954,6 +1233,12 @@ export default function HouseScene({
     let timerId = 0;
     let lastTs = performance.now();
     let hudAccum = 0;
+    let shadowAccum = 0;
+    let prevShadowNight = lightingModeRef.current === 'night';
+    let prevShadowX = px;
+    let prevShadowZ = pz;
+    let stepAccum = 0;
+    let crackAccum = 0;
     let visualTimeSec = 0;
     let aftershockDamageAccum = 0;
 
@@ -989,9 +1274,28 @@ export default function HouseScene({
 
     const tick = (now: number) => {
       if (disposed) return;
-      const rawDt = Math.min(0.05, Math.max(0.004, (now - lastTs) / 1000));
+      const elapsedFrameMs = Math.max(4, now - lastTs);
+      const rawDt = Math.min(0.05, Math.max(0.004, elapsedFrameMs / 1000));
       lastTs = now;
       visualTimeSec += rawDt;
+      frameCount += 1;
+
+      // Adaptive DPR scaler to keep mobile & integrated GPUs smooth without frame drops
+      if (!isSoftwareGl && !isContextLost) {
+        ewmaFrameMs = ewmaFrameMs * 0.92 + Math.min(80, elapsedFrameMs) * 0.08;
+        dprAdjustCooldown = Math.max(0, dprAdjustCooldown - rawDt);
+        if (dprAdjustCooldown <= 0) {
+          if (ewmaFrameMs > 28 && currentDpr > minAdaptiveDpr + 0.04) {
+            currentDpr = Math.max(minAdaptiveDpr, Number((currentDpr - 0.15).toFixed(2)));
+            renderer.setPixelRatio(currentDpr);
+            dprAdjustCooldown = 2.5;
+          } else if (ewmaFrameMs < 18 && currentDpr < baseMaxDpr - 0.04) {
+            currentDpr = Math.min(baseMaxDpr, Number((currentDpr + 0.1).toFixed(2)));
+            renderer.setPixelRatio(currentDpr);
+            dprAdjustCooldown = 3.0;
+          }
+        }
+      }
 
       const activeRun =
         modeRef.current === 'playing' &&
@@ -1062,11 +1366,23 @@ export default function HouseScene({
           const wz = -moveX * sinY + moveZ * cosY;
           const prevPx = px;
           const prevPz = pz;
-          const next = resolveHouseCollision(
+          const activeDynBoxesNow = houseDynamicEvents
+            .filter((ev) => ev.state === 'blocked' || ev.fallProgress >= 0.45)
+            .map((ev) => ({ id: ev.id, ...ev.blockerBox }));
+          const playerExtraColliders = getHouseSolidObstacleColliders(
+            activeMag,
+            obstaclesWereActive,
+            jumpY >= 0.26,
+            activeDynBoxesNow,
+          );
+          const next = stepHousePosition(
+            px,
+            pz,
             px + wx * speed * rawDt,
             pz + wz * speed * rawDt,
             0.34,
             effectiveCrouching,
+            playerExtraColliders,
           );
           px = next.x;
           pz = next.z;
@@ -1081,12 +1397,16 @@ export default function HouseScene({
               10,
             );
             distanceTraveled = nextDist;
+            if (jumpY <= 0.02) {
+              stepAccum += stepDist;
+              const stride = effectiveCrouching ? 0.92 : sprinting ? 1.55 : 1.25;
+              if (stepAccum >= stride) {
+                stepAccum = 0;
+                audio.playFootstep(effectiveCrouching);
+              }
+            }
           }
-          const targetYaw = Math.atan2(-wx, -wz);
-          let diff = targetYaw - pYaw;
-          while (diff > Math.PI) diff -= Math.PI * 2;
-          while (diff < -Math.PI) diff += Math.PI * 2;
-          pYaw += diff * Math.min(1, rawDt * 12);
+          pYaw = dampAngleRad(pYaw, Math.atan2(-wx, -wz), 13, rawDt);
         }
 
         const playerInYard =
@@ -1125,11 +1445,15 @@ export default function HouseScene({
         obstacleHitCooldown = Math.max(0, obstacleHitCooldown - rawDt);
         electricFlash = Math.max(0, electricFlash - rawDt * 2.5);
         damageFlash = Math.max(0, damageFlash - rawDt * 2.2);
+        if (activeNpcBubble) {
+          activeNpcBubble.ttl -= rawDt;
+          if (activeNpcBubble.ttl <= 0) activeNpcBubble = null;
+        }
         stumbling = false;
 
         // Auto-complete prep phase when 2-minute countdown expires
         if (!prepDone && elapsedSec >= HOUSE_PREP_DURATION_SEC) {
-          finishPrepPhase();
+          finishPrepPhase(true);
         }
 
         const phState = evaluateHousePhaseState({
@@ -1155,8 +1479,8 @@ export default function HouseScene({
           announcedPrep = true;
           radio.broadcast(
             isTouchNow
-              ? 'Waktu persiapan 2 menit! Kumpulkan 6 barang penting dari rumah & masukkan ke Tas Siaga dekat pintu.'
-              : 'Waktu persiapan 2 menit! Kumpulkan 6 barang penting dari rumah & masukkan ke Tas Siaga dekat pintu [E].',
+              ? 'Waktu 2 menit! Masukkan 6 barang penting ke Tas Siaga dekat pintu.'
+              : 'Waktu 2 menit! Masukkan 6 barang penting ke Tas Siaga dekat pintu [E].',
             'info',
             'chime',
             6500,
@@ -1166,8 +1490,8 @@ export default function HouseScene({
           announcedStart = true;
           radio.broadcast(
             isTouchNow
-              ? 'Kenali meja makan kokoh di depanmu. Saat guncangan mulai, ketuk Merunduk & tahan Bertahan!'
-              : 'Kenali meja makan kokoh di depanmu. Saat guncangan mulai, merunduklah [C] & tahan [E]!',
+              ? 'Kenali meja makan kokoh. Saat gempa, ketuk Merunduk & tahan Bertahan.'
+              : 'Kenali meja makan kokoh. Saat gempa, merunduk [C] & tahan [E].',
             'info',
             'chime',
             5000,
@@ -1193,6 +1517,11 @@ export default function HouseScene({
             6000,
             magAudioKey,
           );
+          const scaredMember =
+            familyNpcs.find((f) => f.def.id === 'anak') ??
+            familyNpcs.find((f) => f.def.id === 'nenek') ??
+            familyNpcs[0];
+          if (scaredMember) emitFamilyBubble(scaredMember, 'shaking', 'high');
         } else if (phState.phase === 'evacuation' && !announcedEvac) {
           announcedEvac = true;
           radio.broadcast(
@@ -1202,6 +1531,10 @@ export default function HouseScene({
             7000,
             'houseEvacuation',
           );
+          if (!gasClosed) {
+            const istri = familyNpcs.find((f) => f.def.id === 'istri') ?? familyNpcs[0];
+            if (istri) emitFamilyBubble(istri, 'gas_warning', 'normal');
+          }
         } else if (phState.phase === 'aftershock' && !announcedAftershock) {
           announcedAftershock = true;
           radio.broadcast(
@@ -1213,6 +1546,11 @@ export default function HouseScene({
             5500,
             'houseAftershock',
           );
+          const elderOrClosest =
+            familyNpcs.find((f) => !f.inYard && (f.def.id === 'nenek' || f.def.id === 'kakek')) ??
+            familyNpcs.find((f) => !f.inYard) ??
+            familyNpcs[0];
+          if (elderOrClosest) emitFamilyBubble(elderOrClosest, 'aftershock', 'high');
         }
 
         // Prep-phase item pick-up & bag drop-off
@@ -1322,12 +1660,14 @@ export default function HouseScene({
               activeTaskId = nearestTask.id;
               taskProgress = 0;
             }
-            taskProgress += rawDt / nearestTask.holdDurationSec;
+            const holdScale = getHouseTaskHoldScale(activeMag);
+            taskProgress += rawDt / (nearestTask.holdDurationSec * holdScale);
             if (taskProgress >= 1) {
               taskProgress = 0;
               activeTaskId = null;
               if (nearestTask.id === 'gas_valve') {
                 gasClosed = true;
+                audio.playValveTurn();
                 radio.broadcast(
                   'Regulator Gas LPG berhasil ditutup! Aman dari risiko kebakaran.',
                   'safe',
@@ -1338,6 +1678,7 @@ export default function HouseScene({
                 openHouseQuiz('house_quiz_lpg');
               } else if (nearestTask.id === 'mcb_panel') {
                 mcbTripped = true;
+                audio.playBreakerClunk();
                 radio.broadcast(
                   'Panel MCB dimatikan! Arus listrik rumah diputus demi keamanan.',
                   'safe',
@@ -1347,6 +1688,7 @@ export default function HouseScene({
                 );
               } else if (nearestTask.id === 'tas_siaga') {
                 bagPicked = true;
+                audio.playNpcRescueChime();
                 if (bagEval.hasFirstAid) {
                   health = Math.min(100, health + 20);
                 }
@@ -1389,8 +1731,9 @@ export default function HouseScene({
         } | null = null;
 
         if (obstaclesActive) {
-          // Check proximity cues & damage for indoor post-quake obstacles
+          // Check proximity cues & damage for indoor post-quake obstacles (scaled by magnitude)
           for (const obs of HOUSE_OBSTACLES) {
+            if (activeMag < obs.minMagnitude) continue;
             if (obs.clearedByMcb && mcbTripped) continue;
             const dx = Math.abs(px - obs.x);
             const dz = Math.abs(pz - obs.z);
@@ -1403,6 +1746,7 @@ export default function HouseScene({
                 stumbling = true;
                 damageFlash = 0.55;
                 health = Math.max(15, health - 4);
+                audio.playDebrisImpact(0.65);
                 radio.broadcast(
                   isTouchNow
                     ? `Hati-hati ${obs.label.replace(/\s*\([^)]+\)/g, '')}! Ketuk tombol Lompat untuk melewati.`
@@ -1417,6 +1761,7 @@ export default function HouseScene({
                 electricFlash = 0.85;
                 damageFlash = 0.65;
                 health = Math.max(15, health - 7);
+                audio.playElectricZap(0);
                 radio.broadcast(
                   isTouchNow
                     ? 'Terkena kabel listrik menjuntai! Ketuk Merunduk atau matikan MCB.'
@@ -1430,6 +1775,7 @@ export default function HouseScene({
                 obstacleHitCooldown = 1.35;
                 damageFlash = isProtectingHead ? 0.24 : 0.45;
                 health = Math.max(15, health - (isProtectingHead ? 2 : 3));
+                audio.playGlassCrunch();
                 radio.broadcast(
                   isTouchNow
                     ? `Awas ${obs.label.replace(/\s*\([^)]+\)/g, '')}! Hindari atau lompati rintangan.`
@@ -1457,6 +1803,7 @@ export default function HouseScene({
               };
               if (interactTapped) {
                 hasExtinguisher = true;
+                audio.playNpcRescueChime();
                 radio.broadcast(
                   isTouchNow
                     ? 'APAR diambil! Semprotkan ke api kecil di kompor dapur lewat tombol Aksi.'
@@ -1481,6 +1828,7 @@ export default function HouseScene({
               };
               if (interactTapped) {
                 stoveFireOut = true;
+                audio.playExtinguisherSpray();
                 radio.broadcast(
                   'Api kecil di kompor padam! Segera tutup regulator gas LPG.',
                   'safe',
@@ -1492,14 +1840,48 @@ export default function HouseScene({
             }
           }
 
-          // Indoor smoke haze (mitigated by crouching, cleared outdoors or once fire/gas secured)
+          // Cascading smoke haze (kitchen fire/gas leak) + short-circuit sparks near live MCB
           const indoor = pz < 5.5;
-          const targetSmoke = !indoor
+          const activeSmokeIds = new Set<string>();
+          if (!stoveFireOut || !gasClosed) activeSmokeIds.add('kitchen_smoke');
+          houseSmoke.update(activeSmokeIds, visualTimeSec, rawDt);
+
+          const activeArcIds = new Set<string>();
+          if (!mcbTripped && activeMag >= 7.4) {
+            activeArcIds.add('house_mcb_arc');
+            if (activeMag >= 8.2) activeArcIds.add('house_wire_arc');
+          }
+          houseArcs.update(activeArcIds, visualTimeSec);
+
+          const cascExp = evaluateCascadingExposure({
+            playerX: px,
+            playerZ: pz,
+            isCrouching: effectiveCrouching,
+            timeSec: visualTimeSec,
+            smokeZones: activeSmokeIds.size
+              ? [{ id: 'kitchen_smoke', x: HOUSE_STOVE_FIRE_POS.x, z: HOUSE_STOVE_FIRE_POS.z + 0.5, radius: 6.2, maxDensity: !stoveFireOut ? 0.58 : 0.28 }]
+              : [],
+            shortCircuits: activeArcIds.size
+              ? [{ id: 'house_mcb_arc', x: -2.65, z: 4.45, radius: 2.3 }]
+              : [],
+          });
+
+          // Occasional spatial zap crackle when near live sparking MCB panel
+          houseArcZapCooldown = Math.max(0, houseArcZapCooldown - rawDt);
+          if (cascExp.nearShortCircuit && !mcbTripped && houseArcZapCooldown <= 0) {
+            houseArcZapCooldown = 2.6 + Math.random() * 1.4;
+            audio.playElectricZap(0);
+          }
+
+          const baseIndoorSmoke = !indoor
             ? 0
             : (!stoveFireOut ? 0.36 : 0) + (!gasClosed ? 0.16 : 0);
-          const adjustedSmoke = isCrouching ? targetSmoke * 0.45 : targetSmoke;
-          smokeLevel += (adjustedSmoke - smokeLevel) * Math.min(1, rawDt * 2.2);
+          const targetSmoke = Math.max(baseIndoorSmoke, indoor ? cascExp.smokeDensity : 0);
+          const adjustedSmoke = effectiveCrouching ? targetSmoke * 0.42 : targetSmoke;
+          smokeLevel += (adjustedSmoke - smokeLevel) * Math.min(1, rawDt * 2.6);
         } else {
+          houseSmoke.update(new Set(), visualTimeSec, rawDt);
+          houseArcs.update(new Set(), visualTimeSec);
           smokeLevel = Math.max(0, smokeLevel - rawDt * 2.0);
         }
 
@@ -1521,6 +1903,7 @@ export default function HouseScene({
                 usedMedkitIds.add(mk.id);
                 health = Math.min(100, health + 25);
                 medkitHealedAt = visualTimeSec;
+                audio.playNpcRescueChime();
                 radio.broadcast(
                   `${mk.label} digunakan! Kesehatan pulih +25 HP.`,
                   'safe',
@@ -1533,14 +1916,101 @@ export default function HouseScene({
           }
         }
 
+        obstaclesWereActive = obstaclesActive;
+
+        // Step progressive structural cracks, dust motes, and dynamic ceiling-beam collapse
+        if (phState.quakeIntensity > 0.05) {
+          houseQuakeStress = Math.min(1, houseQuakeStress + phState.quakeIntensity * rawDt * 0.14);
+        }
+        houseCracks.update(houseQuakeStress, rawDt);
+        houseDust.updateAmbient(
+          px,
+          0,
+          pz,
+          3.1,
+          phState.quakeIntensity > 0.05 ? phState.quakeIntensity : obstaclesActive ? 0.14 : 0,
+          rawDt,
+        );
+
+        const housePhaseReadyForCollapse =
+          phState.phase === 'evacuation' || phState.phase === 'aftershock';
+        const activeDynBoxesFrame: Array<{
+          id: string;
+          minX: number;
+          maxX: number;
+          minZ: number;
+          maxZ: number;
+        }> = [];
+        for (const item of houseDynVisuals) {
+          const stepRes = stepDynamicCollapseEvent(
+            item.ev,
+            px,
+            pz,
+            housePhaseReadyForCollapse,
+            rawDt,
+          );
+          if (stepRes.justTriggered) {
+            item.vis.fallingGroup.visible = true;
+            item.vis.detourGroup.visible = true;
+            audio.playDebrisImpact(0.9);
+            houseDust.triggerBurst(item.cx, 0.4, item.cz, 1.9);
+            radio.broadcast(
+              `Balok atap runtuh! Ikuti ${item.ev.detourLabel}.`,
+              'danger',
+              'danger',
+              4200,
+              'houseAftershock',
+            );
+          }
+          if (stepRes.justLanded) {
+            houseDust.triggerBurst(item.cx, 0.25, item.cz, 2.3);
+            audio.playDebrisImpact(0.85);
+          }
+          if (item.ev.state !== 'armed') {
+            item.vis.fallingGroup.visible = true;
+            item.vis.detourGroup.visible = true;
+            item.vis.fallingGroup.position.y = (1 - item.ev.fallProgress) * 2.55;
+            item.vis.detourGroup.position.y = 0.02 + Math.sin(visualTimeSec * 4.5) * 0.015;
+          }
+          if (stepRes.isSolid) {
+            activeDynBoxesFrame.push({ id: item.ev.id, ...item.ev.blockerBox });
+          }
+        }
+
+        const npcSolidColliders = getHouseSolidObstacleColliders(
+          activeMag,
+          obstaclesActive,
+          false,
+          activeDynBoxesFrame,
+        );
+        const playerSolidCollidersFrame = getHouseSolidObstacleColliders(
+          activeMag,
+          obstaclesActive,
+          jumpY >= 0.26,
+          activeDynBoxesFrame,
+        );
+        // Ensure player is never trapped inside a newly fallen beam
+        const playerReclampInit = resolveHouseCollision(
+          px,
+          pz,
+          0.34,
+          effectiveCrouching,
+          playerSolidCollidersFrame,
+        );
+        px = playerReclampInit.x;
+        pz = playerReclampInit.z;
+
         // Update 4 Family NPCs (recruit radius boosted by whistle/masker!)
         const recruitRadius = bagPicked && bagEval.hasWhistle ? 4.8 : 2.3;
-        for (const f of familyNpcs) {
+        for (let famIdx = 0; famIdx < familyNpcs.length; famIdx++) {
+          const f = familyNpcs[famIdx];
           if (!f.joined && !isPrepPhase) {
             const dPlayer = Math.hypot(px - f.x, pz - f.z);
             if (dPlayer <= recruitRadius && (phState.phase !== 'calm' || holdingInteract)) {
               f.joined = true;
               f.marker.material = markerMatJoined;
+              audio.playNpcRescueChime();
+              emitFamilyBubble(f, 'joined', 'high');
               radio.broadcast(
                 `${f.def.name} bergabung! Tuntun menuju Halaman Terbuka.`,
                 'safe',
@@ -1553,45 +2023,122 @@ export default function HouseScene({
               }
             }
           } else if (f.joined && !f.inYard) {
-            const wp = getFamilyRouteWaypoint(f.def, f.waypointStage);
+            let wp = getFamilyRouteWaypoint(f.def, f.waypointStage);
+            let usingDetour = false;
+            // Steer cleanly around fallen roof beam only when the NPC's route segment actually crosses it
+            const liveDyn = houseDynamicEvents[0];
+            if (liveDyn && (liveDyn.state === 'blocked' || liveDyn.fallProgress >= 0.45)) {
+              const bb = liveDyn.blockerBox;
+              if (f.z < bb.minZ + 0.2 && wp.z > bb.maxZ - 0.2) {
+                const midZ = (bb.minZ + bb.maxZ) * 0.5;
+                const t = Math.max(0, Math.min(1, (midZ - f.z) / Math.max(0.01, wp.z - f.z)));
+                const ix = f.x + (wp.x - f.x) * t;
+                if (ix > bb.minX - 0.38 && ix < bb.maxX + 0.38) {
+                  wp = {
+                    x: liveDyn.detourWaypoint.x,
+                    z: f.z < bb.minZ - 0.15 ? bb.minZ - 0.25 : liveDyn.detourWaypoint.z,
+                  };
+                  usingDetour = true;
+                }
+              }
+            }
             const dx = wp.x - f.x;
             const dz = wp.z - f.z;
             const dist = Math.hypot(dx, dz);
-            if (dist < 0.65) {
-              if (f.waypointStage < 3) {
+            if (!usingDetour && dist < 0.65) {
+              if (f.waypointStage < 4) {
                 f.waypointStage += 1;
               } else {
                 f.inYard = true;
                 f.marker.visible = false;
+                emitFamilyBubble(f, 'reached_yard', 'normal');
               }
-            } else {
+            } else if (dist > 0.05) {
               const step = 2.65 * f.def.speedMul * rawDt;
-              const nx = f.x + (dx / dist) * Math.min(dist, step);
-              const nz = f.z + (dz / dist) * Math.min(dist, step);
-              const col = resolveHouseCollision(nx, nz, 0.28, false);
-              f.x = col.x;
-              f.z = col.z;
-              f.yaw = Math.atan2(-dx, -dz);
+              const steered = steerHouseNpcStep(
+                f.x,
+                f.z,
+                wp.x,
+                wp.z,
+                step,
+                0.3,
+                npcSolidColliders,
+                f.steerBias ?? (famIdx % 2 === 0 ? 1 : -1),
+              );
+              f.x = steered.x;
+              f.z = steered.z;
+              f.steerBias = steered.steerBias;
+              if (steered.movedDist > 0.002) {
+                f.yaw = dampAngleRad(f.yaw, Math.atan2(-steered.steerX, -steered.steerZ), 10, rawDt);
+              }
+              if (steered.movedDist < step * 0.25) {
+                f.stuckTimer = (f.stuckTimer ?? 0) + rawDt;
+                if (f.stuckTimer > 0.65) {
+                  f.steerBias = (f.steerBias ?? 1) === 1 ? -1 : 1;
+                }
+                if (f.stuckTimer > 1.8 && !usingDetour && f.waypointStage < 3) {
+                  f.waypointStage += 1;
+                  f.stuckTimer = 0;
+                }
+              } else {
+                f.stuckTimer = Math.max(0, (f.stuckTimer ?? 0) - rawDt * 1.5);
+              }
             }
           }
+        }
 
+        // Solid body-to-body separation between Player and all 4 Family NPCs, then swept re-clamp against thin 0.24m walls
+        const houseActors = [
+          { x: px, z: pz, radius: 0.34, immovable: false },
+          ...familyNpcs.map((f) => ({ x: f.x, z: f.z, radius: 0.3, immovable: false })),
+        ];
+        resolveActorSeparation(houseActors);
+        const clampedPlayerPostSep = stepHousePosition(
+          px,
+          pz,
+          houseActors[0].x,
+          houseActors[0].z,
+          0.34,
+          effectiveCrouching,
+          playerSolidCollidersFrame,
+        );
+        px = clampedPlayerPostSep.x;
+        pz = clampedPlayerPostSep.z;
+
+        for (let famIdx = 0; famIdx < familyNpcs.length; famIdx++) {
+          const f = familyNpcs[famIdx];
+          const clampedNpc = stepHousePosition(
+            f.x,
+            f.z,
+            houseActors[famIdx + 1].x,
+            houseActors[famIdx + 1].z,
+            0.3,
+            false,
+            npcSolidColliders,
+          );
+          f.x = clampedNpc.x;
+          f.z = clampedNpc.z;
           f.rig.root.position.set(f.x, 0, f.z);
           f.rig.root.rotation.y = f.yaw;
           f.marker.visible = !isPrepPhase && !f.inYard;
           f.marker.rotation.y = visualTimeSec * 2.2;
-          f.rig.update({
-            dt: rawDt,
-            speed: f.joined && !f.inYard ? 2.4 * f.def.speedMul : 0,
-            isMoving: f.joined && !f.inYard,
-            stumbling: false,
-            isCrouching: !f.joined && phState.phase === 'shaking',
-            inShelter: false,
-            isHoldingOn: false,
-            isProtectingHead: !f.joined && phState.phase === 'shaking',
-            isPushingDoor: false,
-            breachPulse: 0,
-            shakeIntensity: phState.quakeIntensity,
-          });
+          const famDist = Math.hypot(f.x - px, f.z - pz);
+          const skipFarIdleFam = isMobile && !f.joined && famDist > 6.5 && frameCount % 2 !== famIdx % 2;
+          if (!skipFarIdleFam) {
+            f.rig.update({
+              dt: isMobile && !f.joined && famDist > 6.5 ? rawDt * 2 : rawDt,
+              speed: f.joined && !f.inYard ? 2.4 * f.def.speedMul : 0,
+              isMoving: f.joined && !f.inYard,
+              stumbling: false,
+              isCrouching: !f.joined && phState.phase === 'shaking',
+              inShelter: false,
+              isHoldingOn: false,
+              isProtectingHead: !f.joined && phState.phase === 'shaking',
+              isPushingDoor: false,
+              breachPulse: 0,
+              shakeIntensity: phState.quakeIntensity,
+            });
+          }
         }
 
         // Update player rig & world visuals
@@ -1602,7 +2149,9 @@ export default function HouseScene({
           speed: isMoving ? speed : 0,
           isMoving,
           isAirborne: jumpY > 0.08,
+          jumpPhase: jumpY > 0.08 ? THREE.MathUtils.clamp(0.5 - (jumpVy / 5.2) * 0.5, 0, 1) : undefined,
           stumbling: stumbling || (phState.quakeIntensity > 0.35 && !effectiveCrouching && !isHoldingOn),
+          isEscorting: familyNpcs.some((f) => f.joined && !f.inYard),
           isCrouching: effectiveCrouching,
           inShelter,
           isHoldingOn,
@@ -1657,8 +2206,9 @@ export default function HouseScene({
 
         // Sky & ambient sync (reuse Color instances — zero GC per frame)
         scene.background = isNight ? skyNightColor : skyDayColor;
-        hemi.intensity = isNight ? (mcbTripped ? 0.22 : 0.42) : 0.95;
+        hemi.intensity = isNight ? (mcbTripped ? 0.22 : 0.42) : 0.92;
         sun.intensity = isNight ? 0.38 : 1.75;
+        fillRimLight.intensity = isNight ? (mcbTripped ? 0.14 : 0.22) : 0.36;
 
         // Seismograph feed
         seismographValueRef.current =
@@ -1666,11 +2216,40 @@ export default function HouseScene({
             ? sampleSeismicNoise(visualTimeSec, phState.quakeIntensity).seismographSignal
             : sampleSeismicNoise(visualTimeSec, 0.04).seismographSignal * 0.15;
 
+        // Earthquake audio rumble & ambient structural cracks (parity with Mode Gempa Kuat)
+        const housePowerState: 'on' | 'flicker' | 'emergency' = mcbTripped
+          ? 'emergency'
+          : phState.quakeIntensity > 0.35
+            ? 'flicker'
+            : 'on';
+        audio.update(
+          rawDt,
+          isPrepPhase ? 0 : phState.quakeIntensity,
+          housePowerState,
+          health,
+          !isPrepPhase,
+          isPrepPhase ? 0 : phState.magnitude,
+          'house',
+        );
+        if (!isPrepPhase && phState.quakeIntensity > 0.3) {
+          crackAccum += rawDt;
+          if (crackAccum >= 3.2) {
+            crackAccum = 0;
+            audio.playConcreteCrack(
+              Math.min(1.2, 0.5 + phState.quakeIntensity * 0.7),
+              (Math.random() - 0.5) * 1.1,
+            );
+          }
+        } else {
+          crackAccum = 0;
+        }
+
         // Check completion
         if (prepDone && playerInYard && familyNpcs.filter((n) => n.inYard).length >= familyNpcs.length && !finishHandledRef.current) {
           finishHandledRef.current = true;
+          audio.playOutcomeSting(true);
           radio.broadcast(
-            'Hebat! Seluruh keluarga berhasil berkumpul di halaman terbuka dengan selamat!',
+            'Seluruh keluarga selamat di halaman terbuka!',
             'safe',
             'chime',
             5500,
@@ -1738,37 +2317,79 @@ export default function HouseScene({
         const shX = quakeShake > 0 ? Math.sin(visualTimeSec * 41) * quakeShake : 0;
         const shY = quakeShake > 0 ? Math.cos(visualTimeSec * 37) * quakeShake * 0.7 : 0;
 
+        if (touchInputRef.current.zoomReset) {
+          targetCamZoom = 1.0;
+          touchInputRef.current.zoomReset = false;
+        }
+        if (touchInputRef.current.zoomDelta) {
+          targetCamZoom = THREE.MathUtils.clamp(
+            targetCamZoom + touchInputRef.current.zoomDelta,
+            0.65,
+            2.1,
+          );
+          touchInputRef.current.zoomDelta = 0;
+        }
         camZoom = THREE.MathUtils.damp(camZoom, targetCamZoom, 10, rawDt);
+        const wantThird = cameraModeRef.current !== 'first';
+        houseCamBlend = dampScalarExp(houseCamBlend, wantThird ? 1 : 0, 8.5, rawDt);
         const targetFov = THREE.MathUtils.clamp(
-          (cameraModeRef.current === 'first' ? 70 : isMobile ? 64 : 58) +
+          THREE.MathUtils.lerp(70, isMobile ? 64 : 58, houseCamBlend) +
             (camZoom - 1.0) * 16 -
             focusBlur * 4,
           46,
           88,
         );
-        if (Math.abs(camera.fov - targetFov) > 0.1) {
-          camera.fov = targetFov;
+        if (Math.abs(camera.fov - targetFov) > 0.08) {
+          camera.fov = dampScalarExp(camera.fov, targetFov, 8.5, rawDt);
           camera.updateProjectionMatrix();
         }
-        if (cameraModeRef.current === 'first') {
-          world.setFrontCutaway(false);
-          camera.position.set(px + shX, (isCrouching ? 0.72 : 1.54) + shY, pz);
-          camera.lookAt(
-            px - Math.sin(camYaw) * 4,
-            (isCrouching ? 0.65 : 1.4) - Math.sin(camPitch - 0.3) * 2.2 + panicPitch * 2.5,
-            pz - Math.cos(camYaw) * 4,
-          );
-          playerRig.setVisible(false);
+        const isPerspectiveBlending = houseCamBlend > 0.02 && houseCamBlend < 0.98;
+        // 1P camera pose
+        const eyeY1p = isCrouching ? 0.72 : 1.54;
+        _house1pPos.set(px + shX, eyeY1p + shY, pz);
+        _house1pLook.set(
+          px - Math.sin(camYaw) * 4,
+          (isCrouching ? 0.65 : 1.4) - Math.sin(camPitch - 0.3) * 2.2 + panicPitch * 2.5,
+          pz - Math.cos(camYaw) * 4,
+        );
+        // 3P camera pose with smart wall clipping & asymmetric damping
+        const dist = 5.4 * camZoom;
+        const rawCx = px + Math.sin(camYaw) * Math.cos(camPitch) * dist;
+        const rawCz = pz + Math.cos(camYaw) * Math.cos(camPitch) * dist;
+        const clipFrac = clipCameraRayToBoxes2D(
+          px,
+          pz,
+          rawCx,
+          rawCz,
+          houseCamWalls,
+          0.34,
+          0.28,
+        );
+        const targetPull = dist * clipFrac;
+        const pullDamp = computeCameraPullDampRate(houseCamPullDist, targetPull, isPerspectiveBlending);
+        houseCamPullDist = dampScalarExp(houseCamPullDist, targetPull, pullDamp, rawDt);
+        const cx = px + Math.sin(camYaw) * Math.cos(camPitch) * houseCamPullDist;
+        const cy = Math.max(2.15, Math.sin(camPitch) * houseCamPullDist + 1.85);
+        const cz = pz + Math.cos(camYaw) * Math.cos(camPitch) * houseCamPullDist;
+        _house3pPos.set(cx + shX, cy + shY, cz);
+        _house3pLook.set(px, 1.0, pz);
+
+        const desiredPos = _house1pPos.lerp(_house3pPos, houseCamBlend);
+        const desiredLook = _house1pLook.lerp(_house3pLook, houseCamBlend);
+        if (!houseCamInit) {
+          _houseSmoothCam.copy(desiredPos);
+          _houseSmoothLook.copy(desiredLook);
+          houseCamInit = true;
         } else {
-          playerRig.setVisible(true);
-          const dist = 5.4 * camZoom;
-          const cx = px + Math.sin(camYaw) * Math.cos(camPitch) * dist;
-          const cy = Math.max(2.35, Math.sin(camPitch) * dist + 1.9);
-          const cz = pz + Math.cos(camYaw) * Math.cos(camPitch) * dist;
-          world.setFrontCutaway(pz < 5.45 && cz > 5.05);
-          camera.position.set(cx + shX, cy + shY, cz);
-          camera.lookAt(px, 1.0, pz);
+          const camFollow = isPerspectiveBlending ? 9.5 : 12.5;
+          const k = 1 - Math.exp(-camFollow * rawDt);
+          _houseSmoothCam.lerp(desiredPos, k);
+          _houseSmoothLook.lerp(desiredLook, k);
         }
+        world.setFrontCutaway(houseCamBlend > 0.2 && pz < 5.45 && _houseSmoothCam.z > 5.05);
+        playerRig.setVisible(houseCamBlend > 0.22);
+        camera.position.copy(_houseSmoothCam);
+        camera.lookAt(_houseSmoothLook);
         if (panicRoll !== 0) {
           camera.rotation.z += panicRoll;
         }
@@ -1782,11 +2403,231 @@ export default function HouseScene({
           damageVignetteRef.current.style.opacity = `${Math.min(0.65, Math.max(phState.quakeIntensity * 0.25, lowHpVig, damageFlash * 0.45))}`;
         }
 
-        // Emit HUD snapshot ~10Hz
+        // Resolve active navigation target every frame (unified across 3D chevrons, beacon, and HUD waypoint)
+        const pendingFamily = familyNpcs.filter((n) => !n.joined);
+        const carriedDef = carriedItemId ? getEmergencyBagItem(carriedItemId) : undefined;
+        const nearestPrepDef = nearestPrepItemId ? getEmergencyBagItem(nearestPrepItemId) : undefined;
+
+        let wpX: number = HOUSE_WORLD.assemblyCenter.x;
+        let wpZ: number = HOUSE_WORLD.assemblyCenter.z;
+        let wpLabel = 'Titik Kumpul';
+        let wpKind: WaypointScreenIndicator['kind'] = 'exit';
+        let wpY = 1.65;
+
+        if (isPrepPhase) {
+          if (carriedDef) {
+            wpX = TAS_SIAGA_POS.x;
+            wpZ = TAS_SIAGA_POS.z;
+            wpY = 1.1;
+            wpLabel = nearBagDrop
+              ? isTouchNow
+                ? 'Masukkan ke Tas'
+                : 'Masukkan ke Tas [E]'
+              : 'Tas Siaga';
+            wpKind = 'action';
+          } else if (nearestPrepDef) {
+            wpX = nearestPrepDef.surfacePos.x;
+            wpZ = nearestPrepDef.surfacePos.z;
+            wpY = nearestPrepDef.surfacePos.y + 0.55;
+            wpLabel = `Ambil ${nearestPrepDef.label}`;
+            wpKind = 'action';
+          } else if (packedIds.length >= EMERGENCY_BAG_MAX_SLOTS) {
+            wpX = TAS_SIAGA_POS.x;
+            wpZ = TAS_SIAGA_POS.z;
+            wpY = 1.1;
+            wpLabel = 'Tas Penuh · Mulai Gempa';
+            wpKind = 'exit';
+          } else {
+            const nextAvail = EMERGENCY_BAG_ITEMS.find((it) => !packedIdSet.has(it.id));
+            if (nextAvail) {
+              wpX = nextAvail.surfacePos.x;
+              wpZ = nextAvail.surfacePos.z;
+              wpY = nextAvail.surfacePos.y + 0.55;
+              wpLabel = nextAvail.label;
+              wpKind = 'action';
+            }
+          }
+        } else if (
+          (phState.phase === 'shaking' || phState.phase === 'aftershock') &&
+          !playerInYard &&
+          pz < 5.6
+        ) {
+          // Guide straight to the nearest sturdy shelter spot during active shaking indoors
+          let bestSpot = HOUSE_SHELTER_SPOTS[0];
+          let bestDist = Infinity;
+          for (const spot of HOUSE_SHELTER_SPOTS) {
+            const d = Math.hypot(spot.x - px, spot.z - pz);
+            if (d < bestDist) {
+              bestDist = d;
+              bestSpot = spot;
+            }
+          }
+          wpX = bestSpot.x;
+          wpZ = bestSpot.z;
+          wpY = 1.15;
+          wpLabel = `Berlindung: ${bestSpot.label}`;
+          wpKind = 'shelter';
+        } else if (obstaclesActive && !stoveFireOut && hasExtinguisher) {
+          wpX = HOUSE_STOVE_FIRE_POS.x;
+          wpZ = HOUSE_STOVE_FIRE_POS.z;
+          wpY = 1.25;
+          wpLabel = 'Padamkan Api Kompor';
+          wpKind = 'action';
+        } else if (nearestTask) {
+          wpX = nearestTask.x;
+          wpZ = nearestTask.z;
+          wpLabel = nearestTask.label;
+          wpKind = 'action';
+        } else if (obstaclesActive && !stoveFireOut && !hasExtinguisher) {
+          wpX = HOUSE_EXTINGUISHER_POS.x;
+          wpZ = HOUSE_EXTINGUISHER_POS.z;
+          wpY = 0.95;
+          wpLabel = 'Ambil APAR';
+          wpKind = 'action';
+        } else if (pendingFamily.length > 0 && phState.phase !== 'shaking') {
+          let closestFam = pendingFamily[0];
+          let closestDist = Math.hypot(closestFam.x - px, closestFam.z - pz);
+          for (let i = 1; i < pendingFamily.length; i++) {
+            const d = Math.hypot(pendingFamily[i].x - px, pendingFamily[i].z - pz);
+            if (d < closestDist) {
+              closestDist = d;
+              closestFam = pendingFamily[i];
+            }
+          }
+          wpX = closestFam.x;
+          wpZ = closestFam.z;
+          wpLabel = closestFam.def.name;
+          wpKind = 'npc';
+        } else if (!gasClosed) {
+          wpX = HOUSE_TASKS[0].x;
+          wpZ = HOUSE_TASKS[0].z;
+          wpLabel = 'Katup Gas LPG';
+          wpKind = 'action';
+        } else if (!mcbTripped) {
+          wpX = HOUSE_TASKS[1].x;
+          wpZ = HOUSE_TASKS[1].z;
+          wpLabel = 'MCB Listrik';
+          wpKind = 'action';
+        } else if (!bagPicked) {
+          wpX = HOUSE_TASKS[2].x;
+          wpZ = HOUSE_TASKS[2].z;
+          wpLabel = 'Tas Siaga';
+          wpKind = 'action';
+        }
+
+        // Per-frame 3D target beacon ring + luminous floor chevrons + ribbon trail (target-colored & colorblind-safe)
+        const navColors = resolveNavTargetColors(wpKind, colorblindModeRef.current);
+        const showNavGuides = phState.phase !== 'resolved';
+        const showBeacon = showNavGuides && wpKind !== 'npc';
+        objBeaconMesh.visible = showBeacon;
+        if (showBeacon) {
+          const pulseScale = 1 + Math.sin(visualTimeSec * 4.2) * 0.12;
+          objBeaconMesh.position.set(wpX, 0.036, wpZ);
+          objBeaconMesh.scale.setScalar(pulseScale);
+          objBeaconMat.color.setHex(navColors.beaconHex);
+          objBeaconMat.opacity = 0.62 + Math.sin(visualTimeSec * 4.2) * 0.22;
+        }
+
+        if (showNavGuides) {
+          const waypoints = computeHousePathWaypoints(px, pz, wpX, wpZ);
+          const isDarkTrail = isNight || mcbTripped;
+          const isPanicTrail = focus < 45 || phState.quakeIntensity > 0.35;
+          const glowBoost = isDarkTrail ? 1.45 : isPanicTrail ? 1.25 : 1.0;
+          const pulseSpeed = isDarkTrail || isPanicTrail ? 7.2 : 5.2;
+          const chevY = 0.045;
+          const ribbonY = 0.036;
+          let placed = 0;
+          let prevX = px;
+          let prevZ = pz;
+          const stepMeters = 1.05;
+          let trailCount = 1;
+          trailPointsScratch[0].x = px;
+          trailPointsScratch[0].z = pz;
+
+          for (const wp of waypoints) {
+            const segDx = wp.x - prevX;
+            const segDz = wp.z - prevZ;
+            const segLen = Math.hypot(segDx, segDz);
+            if (segLen > 0.75) {
+              const dirAngle = computeFloorChevronAngle(segDx, segDz);
+              const startD = placed === 0 ? 0.85 : 0.35;
+              for (let d = startD; d < segLen - 0.4 && placed < CHEVRON_COUNT; d += stepMeters) {
+                const t = d / segLen;
+                const cx = prevX + segDx * t;
+                const cz = prevZ + segDz * t;
+                const slot = chevronMeshes[placed];
+                const wave = 0.5 + 0.5 * Math.sin(visualTimeSec * pulseSpeed - placed * 0.72);
+                const coreOpacity = Math.min(0.98, (0.56 + wave * 0.4) * (glowBoost > 1 ? 1.12 : 1));
+                const haloOpacity = Math.min(0.85, (0.2 + wave * 0.34) * glowBoost);
+                const haloScale = 1 + wave * (isDarkTrail || isPanicTrail ? 0.22 : 0.12);
+
+                slot.mesh.visible = true;
+                slot.mesh.position.set(cx, chevY, cz);
+                slot.mesh.rotation.y = dirAngle;
+                slot.mat.color.setHex(navColors.chevronHex);
+                slot.mat.opacity = coreOpacity;
+
+                slot.halo.visible = true;
+                slot.halo.position.set(cx, chevY - 0.004, cz);
+                slot.halo.rotation.y = dirAngle;
+                slot.halo.scale.setScalar(haloScale);
+                slot.haloMat.color.setHex(navColors.chevronHex);
+                slot.haloMat.opacity = haloOpacity;
+
+                const tp = trailPointsScratch[trailCount];
+                tp.x = cx;
+                tp.z = cz;
+                trailCount += 1;
+                placed += 1;
+              }
+            }
+            prevX = wp.x;
+            prevZ = wp.z;
+            if (placed >= CHEVRON_COUNT) break;
+          }
+          for (let i = placed; i < CHEVRON_COUNT; i++) {
+            chevronMeshes[i].mesh.visible = false;
+            chevronMeshes[i].halo.visible = false;
+          }
+
+          let ribbonIdx = 0;
+          for (let i = 0; i < trailCount - 1 && ribbonIdx < trailRibbons.length; i++) {
+            const a = trailPointsScratch[i];
+            const b = trailPointsScratch[i + 1];
+            const rdx = b.x - a.x;
+            const rdz = b.z - a.z;
+            const rLen = Math.hypot(rdx, rdz);
+            if (rLen < 0.2 || rLen > 4.5) continue;
+            const r = trailRibbons[ribbonIdx];
+            const rWave = 0.5 + 0.5 * Math.sin(visualTimeSec * pulseSpeed - i * 0.72);
+            r.mesh.visible = true;
+            r.mesh.position.set((a.x + b.x) * 0.5, ribbonY, (a.z + b.z) * 0.5);
+            r.mesh.rotation.y = Math.atan2(rdx, rdz);
+            r.mesh.scale.set(isDarkTrail || isPanicTrail ? 1.35 : 1.0, 1, rLen);
+            r.mat.color.setHex(navColors.chevronHex);
+            r.mat.opacity = Math.min(0.68, (0.28 + rWave * 0.24) * glowBoost);
+            ribbonIdx += 1;
+          }
+          for (let i = ribbonIdx; i < trailRibbons.length; i++) {
+            trailRibbons[i].mesh.visible = false;
+          }
+        } else {
+          for (const c of chevronMeshes) {
+            c.mesh.visible = false;
+            c.halo.visible = false;
+          }
+          for (const r of trailRibbons) r.mesh.visible = false;
+        }
+
+        // Emit HUD snapshot at paced interval to reduce React re-render overhead
         hudAccum += rawDt;
-        if (hudAccum >= 0.1) {
+        const hudInterval = computeHudEmitInterval({
+          isMobile,
+          isPausedOrStatic: modeRef.current !== 'playing' || quizOpenRef.current,
+          isHighIntensity: phState.quakeIntensity > 0.35,
+        });
+        if (hudAccum >= hudInterval) {
           hudAccum = 0;
-          const pendingFamily = familyNpcs.filter((n) => !n.joined);
           const familyJoinedCount = familyNpcs.filter((n) => n.joined).length;
           const room = getHouseRoomAt(px, pz);
           const objectives = buildHouseObjectives({
@@ -1822,81 +2663,12 @@ export default function HouseScene({
           });
 
           // 3D Waypoint projection
-          let waypointScreen: WaypointScreenIndicator | null = null;
-          let wpX: number = HOUSE_WORLD.assemblyCenter.x;
-          let wpZ: number = HOUSE_WORLD.assemblyCenter.z;
-          let wpLabel = 'Titik Kumpul';
-          let wpKind: WaypointScreenIndicator['kind'] = 'exit';
-          let wpY = 1.65;
-          const carriedDef = carriedItemId ? getEmergencyBagItem(carriedItemId) : undefined;
-          const nearestPrepDef = nearestPrepItemId ? getEmergencyBagItem(nearestPrepItemId) : undefined;
-
-          if (isPrepPhase) {
-            if (carriedDef) {
-              wpX = TAS_SIAGA_POS.x;
-              wpZ = TAS_SIAGA_POS.z;
-              wpY = 1.1;
-              wpLabel = nearBagDrop
-                ? isTouchNow
-                  ? 'Masukkan ke Tas'
-                  : 'Masukkan ke Tas [E]'
-                : 'Tas Siaga';
-              wpKind = 'action';
-            } else if (nearestPrepDef) {
-              wpX = nearestPrepDef.surfacePos.x;
-              wpZ = nearestPrepDef.surfacePos.z;
-              wpY = nearestPrepDef.surfacePos.y + 0.55;
-              wpLabel = `Ambil ${nearestPrepDef.label}`;
-              wpKind = 'action';
-            } else if (packedIds.length >= EMERGENCY_BAG_MAX_SLOTS) {
-              wpX = TAS_SIAGA_POS.x;
-              wpZ = TAS_SIAGA_POS.z;
-              wpY = 1.1;
-              wpLabel = 'Tas Penuh · Mulai Gempa';
-              wpKind = 'exit';
-            } else {
-              const nextAvail = EMERGENCY_BAG_ITEMS.find((it) => !packedIdSet.has(it.id));
-              if (nextAvail) {
-                wpX = nextAvail.surfacePos.x;
-                wpZ = nextAvail.surfacePos.z;
-                wpY = nextAvail.surfacePos.y + 0.55;
-                wpLabel = nextAvail.label;
-                wpKind = 'action';
-              }
-            }
-          } else if (nearestTask) {
-            wpX = nearestTask.x;
-            wpZ = nearestTask.z;
-            wpLabel = nearestTask.label;
-            wpKind = 'action';
-          } else if (pendingFamily.length > 0 && phState.phase !== 'shaking') {
-            wpX = pendingFamily[0].x;
-            wpZ = pendingFamily[0].z;
-            wpLabel = pendingFamily[0].def.name;
-            wpKind = 'npc';
-          } else if (!gasClosed) {
-            wpX = HOUSE_TASKS[0].x;
-            wpZ = HOUSE_TASKS[0].z;
-            wpLabel = 'Katup Gas LPG';
-            wpKind = 'action';
-          } else if (!mcbTripped) {
-            wpX = HOUSE_TASKS[1].x;
-            wpZ = HOUSE_TASKS[1].z;
-            wpLabel = 'MCB Listrik';
-            wpKind = 'action';
-          } else if (!bagPicked) {
-            wpX = HOUSE_TASKS[2].x;
-            wpZ = HOUSE_TASKS[2].z;
-            wpLabel = 'Tas Siaga';
-            wpKind = 'action';
-          }
-
           _projVec.set(wpX, wpY, wpZ).project(camera);
           const inFront = _projVec.z <= 1;
           const normX = inFront ? (_projVec.x + 1) * 0.5 : (1 - _projVec.x) * 0.5;
           const normY = inFront ? (1 - _projVec.y) * 0.5 : 0.16;
           const onScreen = inFront && normX >= 0.08 && normX <= 0.92 && normY >= 0.12 && normY <= 0.86;
-          waypointScreen = {
+          const waypointScreen: WaypointScreenIndicator = {
             x: Math.max(0.08, Math.min(0.92, normX)),
             y: Math.max(0.14, Math.min(0.84, normY)),
             visible: true,
@@ -1907,113 +2679,42 @@ export default function HouseScene({
             relativeAngleDeg: markers[0]?.relativeAngleDeg ?? 0,
           };
 
-          const showBeacon = mode === 'playing' && phState.phase !== 'resolved' && !quizUi.activeQuiz;
-          objBeaconMesh.visible = showBeacon;
-          if (showBeacon) {
-            const pulseScale = 1 + Math.sin(visualTimeSec * 4.2) * 0.12;
-            objBeaconMesh.position.set(wpX, 0.034, wpZ);
-            objBeaconMesh.scale.setScalar(pulseScale);
-            objBeaconMat.color.setHex(
-              wpKind === 'exit' ? 0x00a859 : wpKind === 'npc' ? 0x38bdf8 : 0xf5a623,
-            );
-            objBeaconMat.opacity = 0.56 + Math.sin(visualTimeSec * 4.2) * 0.22;
-          }
-
-          if (mode === 'playing' && phState.phase !== 'resolved' && !quizUi.activeQuiz) {
-            const waypoints = computeHousePathWaypoints(px, pz, wpX, wpZ);
-            const pulseSpeed = 5.2;
-            const targetHex =
-              wpKind === 'exit'
-                ? 0x00ff88
-                : wpKind === 'npc'
-                  ? 0x38bdf8
-                  : 0xf5a623;
-            const chevY = 0.04;
-            const ribbonY = 0.032;
-            let placed = 0;
-            let prevX = px;
-            let prevZ = pz;
-            const stepMeters = 1.1;
-            const trailPoints: Array<{ x: number; z: number }> = [{ x: px, z: pz }];
-
-            for (const wp of waypoints) {
-              const segDx = wp.x - prevX;
-              const segDz = wp.z - prevZ;
-              const segLen = Math.hypot(segDx, segDz);
-              if (segLen > 0.85) {
-                const dirAngle = computeFloorChevronAngle(segDx, segDz);
-                const startD = placed === 0 ? 0.95 : 0.35;
-                for (let d = startD; d < segLen - 0.45 && placed < CHEVRON_COUNT; d += stepMeters) {
-                  const t = d / segLen;
-                  const cx = prevX + segDx * t;
-                  const cz = prevZ + segDz * t;
-                  const slot = chevronMeshes[placed];
-                  const wave = 0.5 + 0.5 * Math.sin(visualTimeSec * pulseSpeed - placed * 0.72);
-                  const coreOpacity = Math.min(1, 0.36 + wave * 0.58);
-                  const haloOpacity = Math.min(0.88, 0.18 + wave * 0.34);
-                  const haloScale = 1 + wave * 0.12;
-
-                  slot.mesh.visible = true;
-                  slot.mesh.position.set(cx, chevY, cz);
-                  slot.mesh.rotation.y = dirAngle;
-                  slot.mat.color.setHex(targetHex);
-                  slot.mat.opacity = coreOpacity;
-
-                  slot.halo.visible = true;
-                  slot.halo.position.set(cx, chevY - 0.004, cz);
-                  slot.halo.rotation.y = dirAngle;
-                  slot.halo.scale.setScalar(haloScale);
-                  slot.haloMat.color.setHex(targetHex);
-                  slot.haloMat.opacity = haloOpacity;
-
-                  trailPoints.push({ x: cx, z: cz });
-                  placed += 1;
-                }
-              }
-              prevX = wp.x;
-              prevZ = wp.z;
-              if (placed >= CHEVRON_COUNT) break;
-            }
-            for (let i = placed; i < CHEVRON_COUNT; i++) {
-              chevronMeshes[i].mesh.visible = false;
-              chevronMeshes[i].halo.visible = false;
-            }
-
-            let ribbonIdx = 0;
-            for (let i = 0; i < trailPoints.length - 1 && ribbonIdx < trailRibbons.length; i++) {
-              const a = trailPoints[i];
-              const b = trailPoints[i + 1];
-              const rdx = b.x - a.x;
-              const rdz = b.z - a.z;
-              const rLen = Math.hypot(rdx, rdz);
-              if (rLen < 0.2 || rLen > 4.5) continue;
-              const r = trailRibbons[ribbonIdx];
-              const rWave = 0.5 + 0.5 * Math.sin(visualTimeSec * pulseSpeed - i * 0.72);
-              r.mesh.visible = true;
-              r.mesh.position.set((a.x + b.x) * 0.5, ribbonY, (a.z + b.z) * 0.5);
-              r.mesh.rotation.y = Math.atan2(rdx, rdz);
-              r.mesh.scale.set(1, 1, rLen);
-              r.mat.color.setHex(targetHex);
-              r.mat.opacity = Math.min(0.62, 0.14 + rWave * 0.2);
-              ribbonIdx += 1;
-            }
-            for (let i = ribbonIdx; i < trailRibbons.length; i++) {
-              trailRibbons[i].mesh.visible = false;
-            }
-          } else {
-            for (const c of chevronMeshes) {
-              c.mesh.visible = false;
-              c.halo.visible = false;
-            }
-            for (const r of trailRibbons) r.mesh.visible = false;
-          }
-
           const minimapNpcs: MinimapNpcPin[] = familyNpcs.map((n) => ({
             x: n.x,
             z: n.z,
             injured: false,
             following: n.joined,
           }));
+
+          let npcBubble: NpcSpeechBubbleState | null = null;
+          if (activeNpcBubble) {
+            const speakerObj = familyNpcs.find((n) => n.def.id === activeNpcBubble?.npcId);
+            if (speakerObj) {
+              _projVec.set(speakerObj.x, 1.98, speakerObj.z).project(camera);
+              const bInFront = _projVec.z >= -1 && _projVec.z <= 1;
+              const bx = _projVec.x * 0.5 + 0.5;
+              const by = -_projVec.y * 0.5 + 0.5;
+              const bOnScreen =
+                bInFront &&
+                bx >= 0.08 &&
+                bx <= 0.92 &&
+                by >= 0.12 &&
+                by <= 0.78 &&
+                Math.hypot(px - speakerObj.x, pz - speakerObj.z) < 14.0;
+              npcBubble = {
+                npcId: activeNpcBubble.npcId,
+                speaker: activeNpcBubble.speaker,
+                roleLabel: activeNpcBubble.roleLabel,
+                emotion: activeNpcBubble.emotion,
+                text: activeNpcBubble.text,
+                screenX: THREE.MathUtils.clamp(bx, 0.14, 0.86),
+                screenY: THREE.MathUtils.clamp(by, 0.18, 0.72),
+                visible: true,
+                onScreen: bOnScreen,
+                ttl: activeNpcBubble.ttl,
+              };
+            }
+          }
 
           const prepPrompt = isPrepPhase
             ? carriedDef && nearBagDrop
@@ -2113,8 +2814,15 @@ export default function HouseScene({
             npcsTotal: familyNpcs.length,
             hazardsCleared: isPrepPhase
               ? packedIds.length
-              : Number(gasClosed) + Number(mcbTripped) + Number(bagPicked) + Number(stoveFireOut),
-            hazardsTotal: isPrepPhase ? EMERGENCY_BAG_MAX_SLOTS : 4,
+              : Number(gasClosed) +
+                Number(mcbTripped) +
+                Number(bagPicked) +
+                (isHouseStoveFireActive(activeMag) && stoveFireOut ? 1 : 0),
+            hazardsTotal: isPrepPhase
+              ? EMERGENCY_BAG_MAX_SLOTS
+              : isHouseStoveFireActive(activeMag)
+                ? 4
+                : 3,
             contextualPrompt: prepPrompt ?? nearExtraPrompt,
             medkitHealedAt,
             steamBlur: 0,
@@ -2142,10 +2850,13 @@ export default function HouseScene({
             timeRemaining: isPrepPhase ? Math.ceil(phState.prepTimeRemaining ?? 0) : null,
             quizCorrect: quizStatsRef.current.correct,
             quizTotal: quizStatsRef.current.total,
-            hazardsSpotted: isPrepPhase ? 0 : Number(stoveFireOut) + usedMedkitIds.size,
+            hazardsSpotted: isPrepPhase
+              ? 0
+              : (isHouseStoveFireActive(activeMag) && stoveFireOut ? 1 : 0) + usedMedkitIds.size,
             hazardsSpotTotal: isPrepPhase
               ? 0
-              : 1 + HOUSE_MEDKITS.filter((mk) => activeMag >= mk.minMagnitude).length,
+              : (isHouseStoveFireActive(activeMag) ? 1 : 0) +
+                HOUSE_MEDKITS.filter((mk) => activeMag >= mk.minMagnitude).length,
             obstacleCue: activeObstacleCue,
             minimap: {
               isSchool: false,
@@ -2175,7 +2886,9 @@ export default function HouseScene({
                     kind: 'task' as const,
                   }))
                 : [
-                    ...HOUSE_OBSTACLES.filter((o) => !(o.clearedByMcb && mcbTripped)).map((o) => ({
+                    ...HOUSE_OBSTACLES.filter(
+                      (o) => activeMag >= o.minMagnitude && !(o.clearedByMcb && mcbTripped),
+                    ).map((o) => ({
                       x: o.x,
                       z: o.z,
                       w: o.w,
@@ -2208,6 +2921,7 @@ export default function HouseScene({
               essentialCount: liveBagEval.essentialCount,
               totalWeightKg: liveBagEval.totalWeightKg,
             },
+            npcBubble,
           };
           onHudUpdateRef.current(snapshot);
         }
@@ -2215,6 +2929,14 @@ export default function HouseScene({
 
       // Smooth live 3D cutaway showcase orbit behind main menu; keep player camera when paused/quiz open
       if (!activeRun) {
+        audio.update(rawDt, 0, 'on', health, false, 0);
+        objBeaconMesh.visible = false;
+        for (const c of chevronMeshes) {
+          c.mesh.visible = false;
+          c.halo.visible = false;
+        }
+        for (const r of trailRibbons) r.mesh.visible = false;
+
         if (modeRef.current === 'title') {
           playerRig.setVisible(true);
           const orbitAngle = visualTimeSec * 0.14;
@@ -2250,7 +2972,27 @@ export default function HouseScene({
         }
       }
 
-      renderer.render(scene, camera);
+      if (allowShadows) {
+        shadowAccum += rawDt;
+        const lightChanged = isNight !== prevShadowNight;
+        if (lightChanged) prevShadowNight = isNight;
+        const movedThisFrame = Math.hypot(px - prevShadowX, pz - prevShadowZ) > 0.015;
+        prevShadowX = px;
+        prevShadowZ = pz;
+        const refreshInterval = computeShadowRefreshInterval({
+          allowShadows,
+          isPlaying: activeRun,
+          isMoving: movedThisFrame || jumpY > 0.05,
+        });
+        if (lightChanged || shadowAccum >= refreshInterval) {
+          shadowAccum = 0;
+          renderer.shadowMap.needsUpdate = true;
+        }
+      }
+
+      if (!isContextLost) {
+        renderer.render(scene, camera);
+      }
       if (isSoftwareGl) afterDraw(tick);
       else rafId = requestAnimationFrame(tick);
     };
@@ -2266,6 +3008,7 @@ export default function HouseScene({
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', clearInputs);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
       if (housePrepControlRef) {
@@ -2273,6 +3016,7 @@ export default function HouseScene({
       }
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
       renderer.domElement.removeEventListener('pointercancel', onPointerUp);
+      renderer.domElement.removeEventListener('lostpointercapture', onPointerUp);
       window.removeEventListener('wheel', onWheelZoom);
       window.removeEventListener('touchstart', onTouchStartPinch);
       window.removeEventListener('touchmove', onTouchMovePinch);
@@ -2281,6 +3025,9 @@ export default function HouseScene({
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
       radio.dispose();
+      audio.dispose();
+      audioRef.current = null;
+      radioRef.current = null;
       world.dispose();
       playerRig.dispose();
       for (const n of familyNpcs) n.rig.dispose();
@@ -2290,6 +3037,18 @@ export default function HouseScene({
       objBeaconGeo.dispose();
       objBeaconMat.dispose();
       scene.remove(objBeaconMesh);
+      houseCracks.dispose();
+      scene.remove(houseCracks.group);
+      houseDust.dispose();
+      scene.remove(houseDust.points);
+      houseSmoke.dispose();
+      scene.remove(houseSmoke.points);
+      houseArcs.dispose();
+      scene.remove(houseArcs.group);
+      for (const item of houseDynVisuals) {
+        item.vis.dispose();
+        scene.remove(item.vis.root);
+      }
       chevronGeo.dispose();
       chevronHaloGeo.dispose();
       trailRibbonGeo.dispose();
@@ -2321,16 +3080,19 @@ export default function HouseScene({
         data-testid="house-canvas"
         className="w-full h-full touch-none"
       />
-      {quizUi.activeQuiz && (
+      {mode === 'playing' && quizUi.activeQuiz && (
         <div
           data-testid="house-quiz-modal"
-          className="fixed inset-0 z-40 flex items-center justify-center p-4 bg-[#040c18]/88"
+          className="fixed inset-0 z-40 flex items-center justify-center p-4 bg-[#060f1d]/82 backdrop-blur-sm ui-overlay-enter"
           role="dialog"
           aria-modal="true"
           aria-label={quizUi.activeQuiz.title}
         >
-          <div className="k3-panel rounded-2xl max-w-md w-full p-5 text-[#FFFFFF]">
-            <div className="text-[11px] font-bold uppercase tracking-wider text-[#F5A623] mb-1">
+          <div
+            data-scrollable="true"
+            className="k3-panel rounded-2xl max-w-md w-full max-h-[90vh] overflow-y-auto p-5 text-[#FFFFFF] ui-modal-enter"
+          >
+            <div className="text-[11px] font-bold uppercase tracking-wider text-[#fbbf24] mb-1">
               {quizUi.activeQuiz.title}
             </div>
             <p className="text-sm font-semibold leading-snug mb-3.5">
@@ -2343,14 +3105,14 @@ export default function HouseScene({
                 const isRight = idx === quizUi.activeQuiz!.correctIndex;
                 return (
                   <button
-                    key={opt}
+                    key={idx}
                     type="button"
                     disabled={answered}
                     onClick={() => handleSelectQuizOption(idx)}
                     className={`k3-btn text-left px-3.5 py-2.5 rounded-xl text-xs font-medium leading-snug cursor-pointer ${
                       answered
                         ? isRight
-                          ? 'k3-btn-green'
+                          ? 'k3-btn-green text-[#052e23] font-bold'
                           : isSelected
                             ? 'k3-btn-red'
                             : 'k3-btn-slate opacity-65'
@@ -2366,10 +3128,10 @@ export default function HouseScene({
               <div className="mt-3.5 p-3 rounded-xl k3-recess text-xs leading-relaxed">
                 <div
                   className={`font-bold mb-1 ${
-                    quizUi.feedback.isCorrect ? 'text-[#73eba9]' : 'text-[#fca5a5]'
+                    quizUi.feedback.isCorrect ? 'text-[#6ee7b7]' : 'text-[#fca5a5]'
                   }`}
                 >
-                  {quizUi.feedback.isCorrect ? 'Tepat Sekali!' : 'Kurang Tepat — Simak Pelajarannya:'}
+                  {quizUi.feedback.isCorrect ? 'Benar!' : 'Salah.'}
                 </div>
                 <p className="text-[#E2E8F0]">{quizUi.feedback.explanation}</p>
                 <button

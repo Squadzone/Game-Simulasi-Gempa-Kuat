@@ -460,11 +460,13 @@ export interface HouseObstacleDef {
   d: number;
   /** Cleared by turning off MCB (for low sagging live wires) */
   clearedByMcb?: boolean;
+  /** Minimum earthquake magnitude required for this obstacle to appear */
+  minMagnitude: number;
 }
 
 /**
- * Post-quake indoor obstacles (appear only once shaking begins, never blocking
- * the 2-minute Tas Siaga prep phase or doorway spawn clearances).
+ * Post-quake indoor obstacles (appear only once shaking begins, scaled by magnitude:
+ * M 6.0 -> 2 light hazards, M 7.4 -> 3, M 8.2 -> 4 (+ live dangling cable), M 9.1 -> all 5).
  */
 export const HOUSE_OBSTACLES: readonly HouseObstacleDef[] = [
   {
@@ -475,15 +477,17 @@ export const HOUSE_OBSTACLES: readonly HouseObstacleDef[] = [
     z: 4.15,
     w: 1.1,
     d: 0.72,
+    minMagnitude: 6.0,
   },
   {
     id: 'obs_shelf_anak',
     label: 'Balok Rak Jatuh (Lompat [Space])',
     kind: 'jump',
-    x: -2.4,
-    z: 2.75,
-    w: 0.65,
-    d: 1.4,
+    x: -2.15,
+    z: 2.85,
+    w: 0.6,
+    d: 0.94,
+    minMagnitude: 6.0,
   },
   {
     id: 'obs_debris_kitchen',
@@ -493,6 +497,7 @@ export const HOUSE_OBSTACLES: readonly HouseObstacleDef[] = [
     z: -2.35,
     w: 1.75,
     d: 0.62,
+    minMagnitude: 7.4,
   },
   {
     id: 'obs_wire_hall',
@@ -503,6 +508,7 @@ export const HOUSE_OBSTACLES: readonly HouseObstacleDef[] = [
     w: 1.9,
     d: 0.55,
     clearedByMcb: true,
+    minMagnitude: 8.2,
   },
   {
     id: 'obs_glass_utama',
@@ -512,8 +518,24 @@ export const HOUSE_OBSTACLES: readonly HouseObstacleDef[] = [
     z: -1.65,
     w: 1.1,
     d: 0.85,
+    minMagnitude: 9.1,
   },
 ];
+
+export function getActiveHouseObstacles(magnitude: number): HouseObstacleDef[] {
+  return HOUSE_OBSTACLES.filter((o) => magnitude >= o.minMagnitude);
+}
+
+export function isHouseStoveFireActive(magnitude: number): boolean {
+  return magnitude >= 7.4;
+}
+
+export function getHouseTaskHoldScale(magnitude: number): number {
+  if (magnitude >= 8.7) return 1.18;
+  if (magnitude >= 7.8) return 1.02;
+  if (magnitude >= 6.7) return 0.88;
+  return 0.74;
+}
 
 export interface HouseMedkitDef {
   id: string;
@@ -598,87 +620,355 @@ export const HOUSE_QUIZ_BANK: readonly HouseQuizQuestion[] = [
   {
     id: 'house_quiz_lpg',
     floor: 'floor3',
-    title: 'Kuis Keselamatan Dapur & Gas',
-    question:
-      'Setelah gempa utama di rumah mereda dan Anda mencium bau menyengat di dekat kompor, langkah paling aman adalah:',
+    title: 'Kuis Dapur & Gas',
+    question: 'Tercium bau gas di dekat kompor setelah gempa mereda. Langkah paling aman?',
     options: [
-      'Menyalakan sakelar lampu dapur untuk melihat letak kebocoran gas',
-      'Menutup katup/regulator tabung LPG, tidak menyalakan api atau listrik, dan buka ventilasi',
-      'Langsung menyalakan kompor untuk memeriksa apakah aliran gas masih tersambung',
+      'Menyalakan sakelar lampu dapur',
+      'Tutup regulator LPG, jauhkan api/listrik, buka ventilasi',
+      'Menyalakan kompor untuk mengecek aliran gas',
     ],
     correctIndex: 1,
-    explanation:
-      'Percikan listrik dari sakelar atau api dapat menyulut kebocoran gas LPG. Selalu lepas/tutup regulator dan jauhkan sumber api.',
+    explanation: 'Percikan listrik atau api bisa menyulut gas LPG. Tutup regulator dan buka ventilasi.',
   },
   {
     id: 'house_quiz_elderly',
     floor: 'floor2',
-    title: 'Kuis Evakuasi Lansia & Anak',
-    question:
-      'Saat mengevakuasi kakek dan nenek keluar dari rumah menuju halaman terbuka setelah gempa kuat:',
+    title: 'Kuis Evakuasi Keluarga',
+    question: 'Cara tepat mengevakuasi lansia keluar rumah setelah gempa:',
     options: [
-      'Lari cepat ke halaman lebih dulu lalu biarkan lansia berjalan sendiri menyusul',
-      'Pandu perlahan di sisi mereka, pastikan jalur bebas pecahan kaca, dan matikan MCB bila aman',
-      'Minta lansia menunggu di depan lemari pakaian besar agar mudah terlihat',
+      'Lari duluan ke halaman dan biarkan menyusul sendiri',
+      'Dampingi perlahan, hindari kaca, matikan MCB bila aman',
+      'Minta menunggu di depan lemari besar',
     ],
     correctIndex: 1,
-    explanation:
-      'Lansia memiliki kecepatan jalan lebih lambat dan rentan tersandung; pendampingan langsung dan penyingkiran bahaya sangat krusial.',
+    explanation: 'Dampingi lansia secara langsung dan pastikan jalur bebas pecahan kaca.',
   },
   {
     id: 'house_quiz_tas',
     floor: 'floor1',
-    title: 'Kuis Tas Siaga & Titik Kumpul',
-    question:
-      'Mengapa Tas Siaga Bencana Keluarga sebaiknya ditempatkan di dekat pintu keluar rumah?',
+    title: 'Kuis Tas Siaga',
+    question: 'Mengapa Tas Siaga diletakkan dekat pintu keluar?',
     options: [
-      'Agar bisa segera diraih dalam hitungan detik saat keluar menuju halaman terbuka tanpa masuk kembali ke kamar',
-      'Karena lebih mudah dibongkar setiap malam untuk mengambil mainan',
-      'Supaya lemari dapur tidak penuh sesak oleh air minum',
+      'Mudah diraih cepat saat keluar tanpa kembali ke kamar',
+      'Mudah dibongkar tiap malam untuk mainan',
+      'Agar lemari dapur tidak penuh',
     ],
     correctIndex: 0,
-    explanation:
-      'Meletakkan Tas Siaga dekat pintu memudahkan keluarga langsung membawanya saat evakuasi tanpa menunda waktu di dalam rumah.',
+    explanation: 'Tas Siaga dekat pintu bisa langsung dibawa saat keluar rumah.',
   },
 ];
+
+export const HOUSE_QUIZ_VARIANTS: Readonly<Record<string, readonly HouseQuizQuestion[]>> = {
+  house_quiz_lpg: [
+    HOUSE_QUIZ_BANK[0],
+    {
+      id: 'house_quiz_lpg',
+      floor: 'floor3',
+      title: 'Kuis Dapur & Api',
+      question: 'Jika muncul percikan api kecil di dekat kompor pascagempa, langkah paling tepat adalah?',
+      options: [
+        'Tutup katup gas terlebih dahulu lalu padamkan dengan APAR atau kain basah',
+        'Biarkan api menyala sambil menutup semua jendela dapur',
+        'Semprotkan parfum atau pengharum ruangan ke arah api',
+      ],
+      correctIndex: 0,
+      explanation: 'Memutus suplai gas LPG dan memakai APAR menghentikan api sebelum membesar.',
+    },
+  ],
+  house_quiz_elderly: [
+    HOUSE_QUIZ_BANK[1],
+    {
+      id: 'house_quiz_elderly',
+      floor: 'floor2',
+      title: 'Kuis Listrik & Keluarga',
+      question: 'Mengapa panel MCB rumah dianjurkan dimatikan sebelum keluar bila jalur aman?',
+      options: [
+        'Mencegah korsleting dan kebakaran dari kabel rusak saat rumah ditinggal',
+        'Supaya jam dinding rumah berhenti berputar',
+        'Agar pintu depan otomatis terbuka sendiri',
+      ],
+      correctIndex: 0,
+      explanation: 'Kabel terkelupas akibat guncangan bisa memicu kebakaran jika listrik tetap menyala.',
+    },
+  ],
+  house_quiz_tas: [
+    HOUSE_QUIZ_BANK[2],
+    {
+      id: 'house_quiz_tas',
+      floor: 'floor1',
+      title: 'Kuis Isi Tas Siaga',
+      question: 'Barang wajib mana yang harus diprioritaskan di dalam Tas Siaga Keluarga?',
+      options: [
+        'Air minum, kotak P3K, senter, peluit, obat rutin, dan dokumen penting',
+        'Konsol game, hiasan meja, dan pajangan keramik',
+        'Peralatan masak berat dan tumpukan majalah lama',
+      ],
+      correctIndex: 0,
+      explanation: 'Prioritaskan kebutuhan bertahan hidup 72 jam pertama dan dokumen identitas keluarga.',
+    },
+  ],
+};
+
+export function pickHouseQuiz(
+  quizId: string,
+  rng: () => number = Math.random,
+): HouseQuizQuestion | null {
+  const pool = HOUSE_QUIZ_VARIANTS[quizId];
+  if (pool && pool.length > 0) {
+    return pool[Math.floor(rng() * pool.length) % pool.length];
+  }
+  return HOUSE_QUIZ_BANK.find((q) => q.id === quizId) ?? null;
+}
+
+export function getHouseSolidObstacleColliders(
+  magnitude: number,
+  obstaclesActive: boolean,
+  allowJumpOver = false,
+  dynamicBoxes: readonly { id: string; minX: number; maxX: number; minZ: number; maxZ: number }[] = [],
+): HouseColliderBox[] {
+  const out: HouseColliderBox[] = [];
+  if (obstaclesActive) {
+    for (const obs of getActiveHouseObstacles(magnitude)) {
+      if (obs.kind === 'jump' && !allowJumpOver) {
+        out.push({
+          id: obs.id,
+          minX: obs.x - obs.w * 0.44,
+          maxX: obs.x + obs.w * 0.44,
+          minZ: obs.z - obs.d * 0.44,
+          maxZ: obs.z + obs.d * 0.44,
+          kind: 'furniture',
+        });
+      }
+    }
+  }
+  for (const box of dynamicBoxes) {
+    out.push({
+      id: box.id,
+      minX: box.minX,
+      maxX: box.maxX,
+      minZ: box.minZ,
+      maxZ: box.maxZ,
+      kind: 'wall',
+    });
+  }
+  return out;
+}
+
+function resolveCircleBoxHouse(
+  nx: number,
+  nz: number,
+  radius: number,
+  c: HouseColliderBox,
+): { x: number; z: number; hit: boolean } {
+  const cx = Math.max(c.minX, Math.min(c.maxX, nx));
+  const cz = Math.max(c.minZ, Math.min(c.maxZ, nz));
+  const dx = nx - cx;
+  const dz = nz - cz;
+  const d2 = dx * dx + dz * dz;
+  if (d2 >= radius * radius) {
+    return { x: nx, z: nz, hit: false };
+  }
+  if (d2 > 1e-6) {
+    const d = Math.sqrt(d2);
+    const push = radius - d + 0.002;
+    return { x: nx + (dx / d) * push, z: nz + (dz / d) * push, hit: true };
+  }
+  // Center is strictly inside collider: eject to nearest face
+  const dLeft = Math.abs(nx - c.minX);
+  const dRight = Math.abs(c.maxX - nx);
+  const dTop = Math.abs(nz - c.minZ);
+  const dBottom = Math.abs(c.maxZ - nz);
+  const m = Math.min(dLeft, dRight, dTop, dBottom);
+  if (m === dLeft) return { x: c.minX - radius - 0.002, z: nz, hit: true };
+  if (m === dRight) return { x: c.maxX + radius + 0.002, z: nz, hit: true };
+  if (m === dTop) return { x: nx, z: c.minZ - radius - 0.002, hit: true };
+  return { x: nx, z: c.maxZ + radius + 0.002, hit: true };
+}
 
 export function resolveHouseCollision(
   x: number,
   z: number,
   radius = 0.34,
   isCrouching = false,
+  extraColliders: readonly HouseColliderBox[] = [],
 ): { x: number; z: number } {
-  let nx = Math.max(
-    HOUSE_WORLD.bounds.minX + radius,
-    Math.min(HOUSE_WORLD.bounds.maxX - radius, x),
-  );
-  let nz = Math.max(
-    HOUSE_WORLD.bounds.minZ + radius,
-    Math.min(HOUSE_WORLD.bounds.maxZ - radius, z),
-  );
+  const minBX = HOUSE_WORLD.bounds.minX + radius;
+  const maxBX = HOUSE_WORLD.bounds.maxX - radius;
+  const minBZ = HOUSE_WORLD.bounds.minZ + radius;
+  const maxBZ = HOUSE_WORLD.bounds.maxZ - radius;
+  let nx = Math.max(minBX, Math.min(maxBX, x));
+  let nz = Math.max(minBZ, Math.min(maxBZ, z));
 
-  for (let pass = 0; pass < 2; pass++) {
-    for (const c of HOUSE_COLLIDERS) {
+  const overlapsAnyHouseBox = (cx: number, cz: number): boolean => {
+    const rSq = radius * radius - 1e-6;
+    const check = (list: readonly HouseColliderBox[]): boolean => {
+      for (const box of list) {
+        if (isCrouching && box.crouchPassable) continue;
+        const bx = Math.max(box.minX, Math.min(box.maxX, cx));
+        const bz = Math.max(box.minZ, Math.min(box.maxZ, cz));
+        const dxB = cx - bx;
+        const dzB = cz - bz;
+        if (dxB * dxB + dzB * dzB < rSq) return true;
+      }
+      return false;
+    };
+    return check(HOUSE_COLLIDERS) || check(extraColliders);
+  };
+
+  const resolveList = (list: readonly HouseColliderBox[]): boolean => {
+    let hitAny = false;
+    for (const c of list) {
       if (isCrouching && c.crouchPassable) continue;
-      const minX = c.minX - radius;
-      const maxX = c.maxX + radius;
-      const minZ = c.minZ - radius;
-      const maxZ = c.maxZ + radius;
-      if (nx > minX && nx < maxX && nz > minZ && nz < maxZ) {
-        const dLeft = nx - minX;
-        const dRight = maxX - nx;
-        const dTop = nz - minZ;
-        const dBottom = maxZ - nz;
-        const m = Math.min(dLeft, dRight, dTop, dBottom);
-        if (m === dLeft) nx = minX;
-        else if (m === dRight) nx = maxX;
-        else if (m === dTop) nz = minZ;
-        else nz = maxZ;
+      const cx = Math.max(c.minX, Math.min(c.maxX, nx));
+      const cz = Math.max(c.minZ, Math.min(c.maxZ, nz));
+      const dx = nx - cx;
+      const dz = nz - cz;
+      const d2 = dx * dx + dz * dz;
+      if (d2 >= radius * radius) continue;
+      hitAny = true;
+      if (d2 > 1e-6) {
+        const res = resolveCircleBoxHouse(nx, nz, radius, c);
+        nx = res.x;
+        nz = res.z;
+      } else {
+        // Strictly inside collider: try 4 faces + 4 corners and prefer one clear of other boxes
+        const cands: Array<{ x: number; z: number; dist: number }> = [
+          { x: c.minX - radius - 0.002, z: nz, dist: Math.abs(nx - (c.minX - radius)) },
+          { x: c.maxX + radius + 0.002, z: nz, dist: Math.abs((c.maxX + radius) - nx) },
+          { x: nx, z: c.minZ - radius - 0.002, dist: Math.abs(nz - (c.minZ - radius)) },
+          { x: nx, z: c.maxZ + radius + 0.002, dist: Math.abs((c.maxZ + radius) - nz) },
+          { x: c.minX - radius - 0.002, z: c.maxZ + radius + 0.002, dist: Math.hypot(nx - (c.minX - radius), nz - (c.maxZ + radius)) },
+          { x: c.minX - radius - 0.002, z: c.minZ - radius - 0.002, dist: Math.hypot(nx - (c.minX - radius), nz - (c.minZ - radius)) },
+          { x: c.maxX + radius + 0.002, z: c.maxZ + radius + 0.002, dist: Math.hypot(nx - (c.maxX + radius), nz - (c.maxZ + radius)) },
+          { x: c.maxX + radius + 0.002, z: c.minZ - radius - 0.002, dist: Math.hypot(nx - (c.maxX + radius), nz - (c.minZ - radius)) },
+        ].sort((a, b) => a.dist - b.dist);
+        let picked = cands[0];
+        for (const cand of cands) {
+          const clampedX = Math.max(minBX, Math.min(maxBX, cand.x));
+          const clampedZ = Math.max(minBZ, Math.min(maxBZ, cand.z));
+          if (!overlapsAnyHouseBox(clampedX, clampedZ)) {
+            picked = { x: clampedX, z: clampedZ, dist: cand.dist };
+            break;
+          }
+        }
+        nx = picked.x;
+        nz = picked.z;
       }
     }
+    return hitAny;
+  };
+
+  for (let pass = 0; pass < 6; pass++) {
+    const h1 = resolveList(HOUSE_COLLIDERS);
+    const h2 = resolveList(extraColliders);
+    nx = Math.max(minBX, Math.min(maxBX, nx));
+    nz = Math.max(minBZ, Math.min(maxBZ, nz));
+    if (!h1 && !h2) break;
   }
 
   return { x: nx, z: nz };
+}
+
+/**
+ * Swept movement helper for House mode that prevents tunneling through thin 0.24m interior walls.
+ */
+export function stepHousePosition(
+  prevX: number,
+  prevZ: number,
+  nextX: number,
+  nextZ: number,
+  radius = 0.34,
+  isCrouching = false,
+  extraColliders: readonly HouseColliderBox[] = [],
+): { x: number; z: number } {
+  const totalDist = Math.hypot(nextX - prevX, nextZ - prevZ);
+  const maxSub = Math.max(0.08, radius * 0.35);
+  if (totalDist <= maxSub || totalDist <= 1e-6) {
+    return resolveHouseCollision(nextX, nextZ, radius, isCrouching, extraColliders);
+  }
+  const steps = Math.min(20, Math.ceil(totalDist / maxSub));
+  const stepX = (nextX - prevX) / steps;
+  const stepZ = (nextZ - prevZ) / steps;
+  let cx = prevX;
+  let cz = prevZ;
+  for (let i = 0; i < steps; i++) {
+    const r = resolveHouseCollision(cx + stepX, cz + stepZ, radius, isCrouching, extraColliders);
+    const moved = Math.hypot(r.x - cx, r.z - cz);
+    cx = r.x;
+    cz = r.z;
+    if (moved < 1e-4) break;
+  }
+  return { x: cx, z: cz };
+}
+
+/**
+ * Tangent wall-sliding steering step for House family NPCs so they smoothly bypass corners,
+ * fallen shelves, and dynamic roof beams instead of pinning against obstacles.
+ */
+export function steerHouseNpcStep(
+  x: number,
+  z: number,
+  targetX: number,
+  targetZ: number,
+  stepDist: number,
+  radius: number,
+  extraColliders: readonly HouseColliderBox[] = [],
+  steerBias: 1 | -1 = 1,
+): { x: number; z: number; movedDist: number; steerX: number; steerZ: number; steerBias: 1 | -1 } {
+  const dx = targetX - x;
+  const dz = targetZ - z;
+  const dist = Math.hypot(dx, dz);
+  if (dist < 1e-4 || stepDist <= 1e-5) {
+    return { x, z, movedDist: 0, steerX: 0, steerZ: 0, steerBias };
+  }
+  const step = Math.min(dist, stepDist);
+  const dirX = dx / dist;
+  const dirZ = dz / dist;
+
+  let best = stepHousePosition(x, z, x + dirX * step, z + dirZ * step, radius, false, extraColliders);
+  let bestMoved = Math.hypot(best.x - x, best.z - z);
+  let bestSteerX = dirX;
+  let bestSteerZ = dirZ;
+  let bestBias: 1 | -1 = steerBias;
+
+  if (bestMoved < step * 0.4) {
+    const magAngles = [0.52, 1.05, 1.57, 2.09, 2.62]; // 30°, 60°, 90°, 120°, 150° (U-pocket back-out)
+    let bestScore = bestMoved;
+    for (const mag of magAngles) {
+      const obtusePenalty = mag > 1.7 ? -0.15 * step : 0;
+      for (const side of [steerBias, -steerBias] as Array<1 | -1>) {
+        const ang = mag * side;
+        const ca = Math.cos(ang);
+        const sa = Math.sin(ang);
+        const tx = dirX * ca - dirZ * sa;
+        const tz = dirX * sa + dirZ * ca;
+        const cand = stepHousePosition(x, z, x + tx * step, z + tz * step, radius, false, extraColliders);
+        const cd = Math.hypot(cand.x - x, cand.z - z);
+        const gain = (cand.x - x) * dirX + (cand.z - z) * dirZ;
+        const score = cd + Math.max(0, gain) * 0.6 + (side === steerBias ? 0.03 * step : 0) + obtusePenalty;
+        if (cd > step * 0.18 && score > bestScore) {
+          bestScore = score;
+          best = cand;
+          bestMoved = cd;
+          bestSteerX = tx;
+          bestSteerZ = tz;
+          bestBias = side;
+        }
+      }
+    }
+    if (bestMoved < step * 0.12) {
+      bestBias = steerBias === 1 ? -1 : 1;
+    }
+  }
+
+  return {
+    x: best.x,
+    z: best.z,
+    movedDist: bestMoved,
+    steerX: bestSteerX,
+    steerZ: bestSteerZ,
+    steerBias: bestBias,
+  };
 }
 
 export function getHouseRoomAt(x: number, z: number): HouseRoomDef {

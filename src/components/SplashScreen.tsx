@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import { Check } from 'lucide-react';
 import {
   evaluateSplashProgress,
-  getStudentGradeConfig,
   type ChallengeMode,
   type StudentGrade,
 } from '../game/earthquakeEngine';
@@ -33,7 +32,6 @@ export default function SplashScreen({
   const isStudent = challengeMode === 'student';
   const isTsunami = challengeMode === 'tsunami';
   const isHouse = challengeMode === 'house';
-  const gradeConfig = getStudentGradeConfig(studentGrade);
 
   const mountTimeRef = useRef<number>(performance.now());
   const finishedRef = useRef(false);
@@ -60,7 +58,8 @@ export default function SplashScreen({
   };
 
   useEffect(() => {
-    let raf = 0;
+    let timerId = 0;
+    let disposed = false;
     let fadeTimer = 0;
     let doneTimer = 0;
     const history = new Array(84).fill(0);
@@ -68,7 +67,9 @@ export default function SplashScreen({
     let lastUiUpdate = 0;
     const seismoCtx = seismoCanvasRef.current?.getContext('2d') ?? null;
 
-    const frame = (now: number) => {
+    const frame = () => {
+      if (disposed) return;
+      const now = performance.now();
       const elapsed = Math.max(0, now - mountTimeRef.current);
       const isReady = elapsed >= SPLASH_MIN_DURATION_MS && loadProgress.allLoaded;
       if (isReady || now - lastUiUpdate >= 100) {
@@ -135,12 +136,13 @@ export default function SplashScreen({
         return;
       }
 
-      raf = requestAnimationFrame(frame);
+      timerId = window.setTimeout(frame, 40);
     };
 
-    raf = requestAnimationFrame(frame);
+    frame();
     return () => {
-      cancelAnimationFrame(raf);
+      disposed = true;
+      window.clearTimeout(timerId);
       window.clearTimeout(fadeTimer);
       window.clearTimeout(doneTimer);
     };
@@ -170,36 +172,16 @@ export default function SplashScreen({
     (loadProgress.propsTotal ?? 0) > 0
       ? ` (${loadProgress.propsLoaded ?? 0}/${loadProgress.propsTotal})`
       : '';
-  const waitingExtra = elapsedMs >= SPLASH_MIN_DURATION_MS && !loadProgress.allLoaded;
-
   const statusText = readyToFinish
-    ? 'Semua area siap'
+    ? 'Siap'
     : !loadProgress.stages.structure
-      ? isHouse
-        ? 'Menyiapkan rumah & halaman...'
-        : isTsunami
-          ? 'Menyiapkan pantai, perumahan & bukit...'
-          : isStudent
-            ? 'Menyiapkan sekolah & 8 ruang kelas...'
-            : 'Menyiapkan gedung 5 lantai...'
+      ? 'Memuat area...'
       : !loadProgress.stages.characters
-        ? isHouse
-          ? `Menyiapkan 4 anggota keluarga${charsCounter}...`
-          : isTsunami
-            ? `Menyiapkan 15 warga & karakter${charsCounter}...`
-            : isStudent
-              ? `Menyiapkan siswa ${gradeConfig.shortLabel}${charsCounter}...`
-              : `Menyiapkan karakter & rekan kerja${charsCounter}...`
+        ? `Memuat karakter${charsCounter}...`
         : !loadProgress.stages.environment
-          ? isTsunami
-            ? `Menyiapkan laut & suasana pantai${envCounter}...`
-            : `Menyiapkan pencahayaan & ruangan${envCounter}...`
+          ? `Memuat pencahayaan${envCounter}...`
           : !loadProgress.stages.props
-            ? isTsunami
-              ? `Menyiapkan jalur perbukitan${propsCounter}...`
-              : isStudent
-                ? `Menyiapkan perlengkapan kelas${propsCounter}...`
-                : `Menyiapkan ruangan & rintangan${propsCounter}...`
+            ? `Memuat objek${propsCounter}...`
             : 'Hampir siap...';
 
   return (
@@ -224,7 +206,7 @@ export default function SplashScreen({
         aria-hidden="true"
       />
 
-      <div className="relative w-full max-w-lg k3-panel rounded-2xl p-5 sm:p-6 flex flex-col items-center text-center gap-3.5">
+      <div className="relative w-full max-w-lg max-h-[94dvh] overflow-y-auto k3-panel rounded-2xl p-4 sm:p-6 flex flex-col items-center text-center gap-2.5 sm:gap-3.5">
         {/* Animated Game Icon */}
         <div className="relative flex items-center justify-center w-16 h-16 shrink-0">
           <span
@@ -277,9 +259,9 @@ export default function SplashScreen({
                   key={label}
                   className={`py-1 rounded text-[10px] font-mono-num font-bold flex items-center justify-center gap-1 transition-colors duration-200 ${
                     cleared
-                      ? 'bg-[#009B4D]/25 text-[#73eba9]'
+                      ? 'bg-[#10b981]/22 text-[#6ee7b7]'
                       : current
-                        ? 'bg-[#F5A623]/22 text-[#F5A623]'
+                        ? 'bg-[#f59e0b]/22 text-[#fbbf24]'
                         : 'bg-white/5 text-[#94a3b8]/65'
                   }`}
                 >
@@ -305,8 +287,8 @@ export default function SplashScreen({
               style={{
                 transform: `scaleX(${Math.max(0.03, displayRatio)})`,
                 background: readyToFinish
-                  ? 'linear-gradient(90deg, #009B4D 0%, #22d37b 100%)'
-                  : 'linear-gradient(90deg, #0072CE 0%, #F5A623 65%, #22d37b 100%)',
+                  ? 'linear-gradient(90deg, #10b981 0%, #34d399 100%)'
+                  : 'linear-gradient(90deg, #38bdf8 0%, #f59e0b 65%, #34d399 100%)',
               }}
             />
           </div>
@@ -320,14 +302,10 @@ export default function SplashScreen({
             <button
               type="button"
               onClick={handleFastSkip}
-              className="mt-1 py-1.5 px-3 rounded-lg bg-[#009B4D]/35 border border-[#009B4D]/70 text-[#73eba9] text-xs font-bold tracking-wide hover:bg-[#009B4D]/50 transition-colors cursor-pointer text-center"
+              className="mt-1 py-1.5 px-3 rounded-lg bg-[#10b981]/25 border border-[#10b981]/60 text-[#6ee7b7] text-xs font-bold tracking-wide hover:bg-[#10b981]/38 transition-colors cursor-pointer text-center"
             >
-              Area Siap · Ketuk untuk Langsung Mulai →
+              Siap · Ketuk untuk Mulai →
             </button>
-          ) : waitingExtra ? (
-            <p className="text-[10px] text-[#93c5fd]/90 leading-tight text-left">
-              Menyiapkan seluruh area agar simulasi berjalan lancar.
-            </p>
           ) : null}
         </div>
       </div>

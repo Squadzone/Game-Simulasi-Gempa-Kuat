@@ -1501,9 +1501,12 @@ export function buildOfficeScene(
     addBoxMesh(scene, ROOM_HALF_W * 2, 0.05, 0.05, mats.metal, 0, ROOM_HEIGHT - 0.01, z, false, true);
   }
 
-  // Office West & East Walls
+  // Office West & East Walls (East wall split for Ruang Rapat Timur doorway at z in [-4.2, -2.4])
   addBoxMesh(scene, 0.24, ROOM_HEIGHT, f5Depth + 0.2, mats.wall, -ROOM_HALF_W - 0.12, ROOM_HEIGHT / 2, f5MidZ, false, true);
-  addBoxMesh(scene, 0.24, ROOM_HEIGHT, f5Depth + 0.2, mats.wall, ROOM_HALF_W + 0.12, ROOM_HEIGHT / 2, f5MidZ, false, true);
+  // North segment: -6.9..-4.2 (len 2.7, mid -5.55); South segment: -2.4..3.9 (len 6.3, mid 0.75)
+  addBoxMesh(scene, 0.24, ROOM_HEIGHT, 2.7, mats.wall, ROOM_HALF_W + 0.12, ROOM_HEIGHT / 2, -5.55, false, true);
+  addBoxMesh(scene, 0.24, ROOM_HEIGHT, 6.3, mats.wall, ROOM_HALF_W + 0.12, ROOM_HEIGHT / 2, 0.75, false, true);
+  addBoxMesh(scene, 0.24, ROOM_HEIGHT - 2.42, 1.8, mats.wall, ROOM_HALF_W + 0.12, 2.42 + (ROOM_HEIGHT - 2.42) / 2, -3.3, false, true);
 
   // Office South Wall SPLIT for REAL OPEN DOORWAY at x in [1.45, 2.65]
   const doorX = 2.05;
@@ -1556,7 +1559,8 @@ export function buildOfficeScene(
   solidObstacles.push(
     { id: 'f5-wall-n', minX: -ROOM_HALF_W - 0.3, maxX: ROOM_HALF_W + 0.3, minZ: f5MinZ - 0.3, maxZ: f5MinZ + 0.02, minY: elev, maxY: elev + ROOM_HEIGHT, floor: 'floor5' },
     { id: 'f5-wall-w', minX: -ROOM_HALF_W - 0.3, maxX: -ROOM_HALF_W + 0.02, minZ: f5MinZ - 0.3, maxZ: ROOM_HALF_D + 0.3, minY: elev, maxY: elev + ROOM_HEIGHT, floor: 'floor5' },
-    { id: 'f5-wall-e', minX: ROOM_HALF_W - 0.02, maxX: ROOM_HALF_W + 0.3, minZ: f5MinZ - 0.3, maxZ: ROOM_HALF_D + 0.3, minY: elev, maxY: elev + ROOM_HEIGHT, floor: 'floor5' },
+    { id: 'f5-wall-e-n', minX: ROOM_HALF_W - 0.02, maxX: ROOM_HALF_W + 0.3, minZ: f5MinZ - 0.3, maxZ: -4.2, minY: elev, maxY: elev + ROOM_HEIGHT, floor: 'floor5' },
+    { id: 'f5-wall-e-s', minX: ROOM_HALF_W - 0.02, maxX: ROOM_HALF_W + 0.3, minZ: -2.4, maxZ: ROOM_HALF_D + 0.3, minY: elev, maxY: elev + ROOM_HEIGHT, floor: 'floor5' },
     { id: 'f5-wall-sl', minX: -ROOM_HALF_W - 0.3, maxX: 1.44, minZ: ROOM_HALF_D - 0.02, maxZ: ROOM_HALF_D + 0.26, minY: elev, maxY: elev + ROOM_HEIGHT, floor: 'floor5' },
     { id: 'f5-wall-sr', minX: 2.66, maxX: ROOM_HALF_W + 0.3, minZ: ROOM_HALF_D - 0.02, maxZ: ROOM_HALF_D + 0.26, minY: elev, maxY: elev + ROOM_HEIGHT, floor: 'floor5' },
   );

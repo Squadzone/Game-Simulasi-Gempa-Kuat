@@ -12,6 +12,9 @@ export const ROCKETBOX_NPC_URLS = {
   floor3: '/assets/rocketbox/Business_Male_06.low.glb',
   floor2: '/assets/rocketbox/Security_Male_01.low.glb',
   floor1: '/assets/rocketbox/Male_Adult_17.low.glb',
+  female01: '/assets/rocketbox/Female_Adult_01.low.glb',
+  female02: '/assets/rocketbox/Female_Adult_02.low.glb',
+  male03: '/assets/rocketbox/Male_Adult_03.low.glb',
 } as const;
 
 export const ROCKETBOX_CHILD_URLS = {

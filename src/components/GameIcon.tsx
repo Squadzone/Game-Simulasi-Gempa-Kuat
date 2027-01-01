@@ -30,28 +30,28 @@ export default function GameIcon({
     >
       <defs>
         <linearGradient id={bgId} x1="16" y1="8" x2="112" y2="120" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#123a6b" />
-          <stop offset="55%" stopColor="#071e3a" />
-          <stop offset="100%" stopColor="#041122" />
+          <stop offset="0%" stopColor="#1e334f" />
+          <stop offset="55%" stopColor="#132238" />
+          <stop offset="100%" stopColor="#0b1524" />
         </linearGradient>
         <linearGradient id={rimId} x1="64" y1="4" x2="64" y2="124" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#8ec8ff" stopOpacity="0.78" />
-          <stop offset="45%" stopColor="#1d6bb8" stopOpacity="0.5" />
-          <stop offset="100%" stopColor="#051324" stopOpacity="0.95" />
+          <stop offset="0%" stopColor="#94a3b8" stopOpacity="0.65" />
+          <stop offset="45%" stopColor="#334155" stopOpacity="0.55" />
+          <stop offset="100%" stopColor="#0b1524" stopOpacity="0.95" />
         </linearGradient>
         <linearGradient id={towerId} x1="64" y1="22" x2="64" y2="96" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#2c6cb0" />
-          <stop offset="100%" stopColor="#0e2c52" />
+          <stop offset="0%" stopColor="#2c4a6e" />
+          <stop offset="100%" stopColor="#132238" />
         </linearGradient>
         <linearGradient id={waveId} x1="18" y1="64" x2="110" y2="64" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#F5A623" />
-          <stop offset="48%" stopColor="#ffd166" />
-          <stop offset="72%" stopColor="#ff5a36" />
-          <stop offset="100%" stopColor="#00c462" />
+          <stop offset="0%" stopColor="#f59e0b" />
+          <stop offset="48%" stopColor="#fbbf24" />
+          <stop offset="72%" stopColor="#ef4444" />
+          <stop offset="100%" stopColor="#10b981" />
         </linearGradient>
         <linearGradient id={exitId} x1="64" y1="86" x2="64" y2="112" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#22d37b" />
-          <stop offset="100%" stopColor="#008c45" />
+          <stop offset="0%" stopColor="#34d399" />
+          <stop offset="100%" stopColor="#059669" />
         </linearGradient>
       </defs>
 
@@ -81,7 +81,7 @@ export default function GameIcon({
 
       <path
         d="M22 92 C34 106, 50 112, 64 112 C78 112, 94 106, 106 92"
-        stroke="#009B4D"
+        stroke="#10b981"
         strokeOpacity="0.45"
         strokeWidth="4"
         strokeLinecap="round"
@@ -113,10 +113,10 @@ export default function GameIcon({
           <rect x="68" y="51" width="15" height="6" rx="1.5" fill="#93c5fd" fillOpacity="0.6" />
 
           <rect x="45" y="62" width="15" height="6" rx="1.5" fill="#93c5fd" fillOpacity="0.55" />
-          <rect x="68" y="62" width="15" height="6" rx="1.5" fill="#73eba9" fillOpacity="0.85" />
+          <rect x="68" y="62" width="15" height="6" rx="1.5" fill="#6ee7b7" fillOpacity="0.85" />
 
-          <rect x="45" y="73" width="15" height="6" rx="1.5" fill="#73eba9" fillOpacity="0.72" />
-          <rect x="68" y="73" width="15" height="6" rx="1.5" fill="#73eba9" fillOpacity="0.95" />
+          <rect x="45" y="73" width="15" height="6" rx="1.5" fill="#6ee7b7" fillOpacity="0.72" />
+          <rect x="68" y="73" width="15" height="6" rx="1.5" fill="#6ee7b7" fillOpacity="0.95" />
         </g>
       </g>
 

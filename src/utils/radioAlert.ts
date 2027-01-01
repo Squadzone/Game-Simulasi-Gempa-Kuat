@@ -1,186 +1,445 @@
 export type AlertTone = 'info' | 'warning' | 'danger' | 'safe';
+export type RadioChannelMode = 'home' | 'intercom' | 'walkie';
 export type RadioMessageKey = keyof typeof RADIO_MESSAGES;
 
 export interface RadioSubtitle {
   active: boolean;
   text: string;
   tone: AlertTone;
+  channel?: RadioChannelMode;
+}
+
+export interface IntercomProfile {
+  channel: RadioChannelMode;
+  staticEnabled: boolean;
+  hissGain: number;
+  crackleGain: number;
+  carrierGain: number;
+  bandpassHz: number;
+  bandpassQ: number;
+  squelchTailSec: number;
+  pttClickGain: number;
+  rogerBeepHiHz: number;
+  rogerBeepLoHz: number;
+  rogerBeepGain: number;
+  reverbSendGain: number;
+  dropoutBlipCount: number;
+  lfoDepth: number;
+  lfoRateHz: number;
 }
 
 export const RADIO_MESSAGES = {
   workStart:
-    'Pusat Kendali K3: Sesi kerja lantai lima aktif. Selesaikan cek kesiapan di terminal meja sebelum bertugas.',
+    'Cek kesiapan di terminal meja sebelum mulai.',
   workPreTremor:
-    'Peringatan dini seismik! Terdeteksi gelombang awal gempa. Hentikan pekerjaan dan bersiap berlindung!',
+    'Getaran awal terdeteksi! Bersiap berlindung!',
   prolog:
-    'Sistem Peringatan Gedung: Kenali posisi meja kokoh, area kaca berbahaya, dan pintu keluar sebelum guncangan memuncak.',
+    'Kenali meja kokoh, jendela kaca, dan pintu keluar.',
   pWave:
-    'Gempa kuat segera tiba! Berlindung di bawah meja sekarang... tahan posisi!',
+    'Gempa kuat! Berlindung di bawah meja dan tahan!',
   sWave:
-    'Guncangan memuncak! Tetap di bawah meja, jangan keluar ruangan!',
+    'Guncangan memuncak! Tetap di bawah meja!',
   evacuation:
-    'Guncangan mereda! Dobrak pintu macet, tutup katup gas, matikan listrik, ajak rekan kerja, lalu turun lewat tangga darurat.',
+    'Guncangan mereda! Dobrak pintu, tutup gas, matikan listrik, ajak rekan ke tangga darurat.',
   gasShut:
-    'Katup gas tertutup... jalur koridor kini aman dari kebocoran.',
+    'Katup gas ditutup.',
   powerF5Off:
-    'Panel listrik lantai lima diputus... risiko korsleting berhasil dicegah.',
+    'Panel listrik Lt. 5 dimatikan.',
   liftLockF5:
-    'Alarm darurat lantai lima aktif... jauhi lift dan segera turun lewat tangga darurat barat!',
+    'Alarm Lt. 5 aktif! Jauhi lift, lewat tangga darurat barat.',
   coworkerLiftWarn:
-    'Jangan ikuti rekan ke arah lift! Arahkan dia ke tangga darurat hijau di ujung barat.',
+    'Jangan pakai lift! Arahkan rekan ke tangga darurat barat.',
   floor4Entry:
-    'Lantai empat ruang server... matikan sakelar rak, putus baterai UPS, tarik alarm gedung, dan ajak teknisi IT.',
+    'Lt. 4 Ruang Server: matikan sakelar rak, UPS, tarik alarm, dan ajak teknisi.',
   breakerOff:
-    'Sakelar server diputus... lanjut matikan baterai UPS dan tarik alarm darurat sebelum turun.',
+    'Sakelar server dimatikan.',
   upsF4Off:
-    'Baterai cadangan UPS diputus... tegangan tinggi di ruang server kini aman.',
+    'Baterai UPS diputus.',
   alarmF4Pulled:
-    'Alarm evakuasi gedung aktif... seluruh penghuni sudah diperingatkan.',
+    'Alarm gedung aktif.',
   floor3Entry:
-    'Lantai tiga kafetaria... matikan kompor dapur, tutup katup uap, pasang rambu licin, dan ajak staf klinik.',
+    'Lt. 3 Kafetaria: matikan kompor, tutup uap, pasang rambu licin, dan ajak staf klinik.',
   stoveF3Off:
-    'Kompor dapur dimatikan... potensi kebakaran berhasil dihentikan.',
+    'Kompor dapur dimatikan.',
   valveF3Closed:
-    'Katup uap ditutup... pasang rambu lantai licin agar rombongan aman lewat.',
+    'Katup uap ditutup. Pasang rambu licin.',
   spillMarkF3:
-    'Rambu lantai licin terpasang... lanjut ke klinik untuk ajak staf medis turun ke tangga barat.',
+    'Rambu lantai licin terpasang.',
   floor2Entry:
-    'Lantai dua arsip... ambil APAR untuk padamkan api panel, matikan MCB, dan buka grendel pintu darurat.',
+    'Lt. 2 Arsip: ambil APAR, padamkan api panel, matikan MCB, dan buka grendel pintu.',
   fireCleared:
-    'Api panel padam... segera matikan MCB di ruang utilitas.',
+    'Api panel padam. Matikan MCB di ruang utilitas.',
   mcbOff:
-    'Daya listrik diputus... genangan aman dilewati. Buka grendel pintu darurat sebelum turun.',
+    'Listrik diputus. Buka grendel pintu darurat.',
   doorLatchF2Opened:
-    'Grendel pintu darurat terbuka... pastikan jalur tangga bebas hambatan.',
+    'Grendel pintu darurat terbuka.',
   floor1Entry:
-    'Lantai dasar... tarik tuas rilis di pos keamanan, bawa tas siaga bila aman, hindari kaca lobi menuju keluar.',
+    'Lt. 1 Lobi: tarik tuas rilis keamanan, bawa tas siaga, keluar ke Titik Kumpul.',
   doorReleased:
-    'Kunci darurat lepas... ambil tas siaga di meja resepsionis lalu dorong pintu utama!',
+    'Kunci darurat lepas! Ambil tas siaga lalu keluar lewat pintu utama.',
   goBagPicked:
-    'Tas siaga dibawa... berisi air, peluit, senter, dan P3K untuk di Titik Kumpul.',
+    'Tas siaga dibawa.',
   wireBarrierF1:
-    'Barikade pengaman kabel terpasang... arahkan rombongan menuju Titik Kumpul.',
+    'Barikade kabel terpasang. Lanjut ke Titik Kumpul.',
   npcJoined:
-    'Rekan bergabung... lindungi bersama jika gempa susulan kembali mengguncang.',
+    'Rekan bergabung.',
   aftershock:
-    'Gempa susulan! Berhenti, merunduk, dan lindungi kepala bersama rekan!',
+    'Gempa susulan! Berhenti, merunduk, dan lindungi kepala!',
   elevatorDanger:
     'Jangan gunakan lift! Lewat tangga darurat!',
   assemblyReached:
-    'Titik Kumpul tercapai. Semua aman... tetap waspadai gempa susulan.',
+    'Titik Kumpul tercapai. Tetap waspada gempa susulan.',
   schoolStart:
-    'Mode Pelajar aktif! Kenali meja kelas yang kokoh, jendela kaca, dan pintu keluar sebelum latihan dimulai.',
+    'Kenali meja kelas, jendela kaca, dan pintu keluar.',
   schoolProlog:
-    'Mode Pelajar aktif! Kenali meja kelas yang kokoh, jendela kaca, dan pintu keluar sebelum latihan dimulai.',
+    'Kenali meja kelas, jendela kaca, dan pintu keluar.',
   schoolPWave:
-    'Gempa mulai terasa! Jangan panik, segera merunduk ke kolong meja kelas sekarang.',
+    'Gempa mulai! Segera merunduk ke kolong meja kelas.',
   schoolSWave:
-    'Guncangan kuat! Tetap berlindung di bawah meja kelas dan pegang kaki meja sampai reda.',
+    'Guncangan kuat! Tetap berlindung di bawah meja.',
   schoolEvacOpen:
-    'Guncangan mereda! Buka pintu kelas satu, ajak teman sekelas, dan ikuti panah hijau ke lapangan sekolah.',
+    'Guncangan mereda! Buka pintu kelas, ajak teman, ikuti panah hijau ke lapangan.',
   schoolEvacuation:
-    'Guncangan mereda! Buka pintu kelas satu, ajak teman sekelas, dan ikuti panah hijau ke lapangan sekolah.',
+    'Guncangan mereda! Buka pintu kelas, ajak teman, ikuti panah hijau ke lapangan.',
   schoolDoorOpen:
-    'Pintu kelas terbuka! Jalan teratur ke koridor dan ikuti panah hijau menuju lapangan sekolah.',
+    'Pintu kelas terbuka! Ikuti panah hijau ke lapangan.',
   schoolPowerOff:
-    'Sakelar listrik sekolah sudah dimatikan... jalur koridor kini aman dari korsleting.',
+    'Sakelar listrik sekolah dimatikan.',
   schoolAlarmDone:
-    'Bel evakuasi sekolah berbunyi... seluruh siswa menuju lapangan terbuka.',
+    'Bel evakuasi berbunyi! Menuju lapangan terbuka.',
   schoolAlarmPulled:
-    'Bel evakuasi sekolah berbunyi... seluruh siswa menuju lapangan terbuka.',
+    'Bel evakuasi berbunyi! Menuju lapangan terbuka.',
   schoolUksPicked:
-    'Tas P3K UKS dibawa! Perlengkapan pertolongan pertama siap dipakai di Titik Kumpul.',
+    'Tas P3K UKS dibawa.',
   schoolNpcJoined:
-    'Teman sekelas ikut bergabung! Ayo jaga kekompakan menuju pintu keluar lapangan.',
+    'Teman sekelas bergabung!',
   schoolGlassHint:
-    'Hati-hati ada pecahan kaca jendela di koridor! Melangkahlah di sisi lantai yang bersih.',
+    'Awas pecahan kaca di koridor! Lewat sisi yang bersih.',
   schoolDetourHint:
-    'Ada rak buku roboh di sebelah kiri koridor! Berjalan tenang di sisi kanan yang aman.',
+    'Rak buku roboh di kiri! Lewat sisi kanan.',
   schoolCrawlHint:
-    'Ada balok plafon rendah! Merunduk dan lindungi kepala saat melintas bersama teman.',
+    'Balok plafon rendah! Merunduk saat melintas.',
   schoolYardHint:
-    'Sudah di halaman sekolah! Berjalan tenang ke area hijau Titik Kumpul Lapangan.',
+    'Menuju area hijau Titik Kumpul Lapangan.',
   schoolAftershock:
-    'Ada gempa susulan! Berhenti sejenak, merunduk, dan lindungi kepala bersama teman-teman.',
+    'Gempa susulan! Berhenti, merunduk, dan lindungi kepala!',
   schoolMainExit:
-    'Pintu keluar sekolah terbuka! Berjalan tenang menuju Titik Kumpul di lapangan sekolah.',
+    'Pintu keluar terbuka! Menuju Titik Kumpul Lapangan.',
   schoolAssemblyReached:
-    'Hebat! Kamu dan teman-teman sampai di Titik Kumpul Sekolah dengan selamat dan tenang.',
+    'Sampai di Titik Kumpul Sekolah dengan selamat!',
+  microFlicker_floor4:
+    'Lampu koridor Lt. 4 mulai berkedip.',
+  microFlicker_floor3:
+    'Lampu area klinik Lt. 3 berkedip.',
+  microFlicker_floor2:
+    'Lampu ruang arsip Lt. 2 melemah.',
+  tsunamiQuake_6_0:
+    'Gempa M 6,0 di pantai! Bersiap evakuasi ke bukit.',
   tsunamiQuake_7_4:
-    'Peringatan gempa M 7,4! Guncangan kuat terasa di pantai. Waspadai potensi tsunami dan bersiap evakuasi ke perbukitan!',
+    'Gempa kuat M 7,4 di pantai! Waspada tsunami, bersiap ke bukit!',
   tsunamiQuake_8_2:
-    'Peringatan gempa M 8,2! Guncangan kuat terasa di pantai. Waspadai potensi tsunami dan bersiap evakuasi ke perbukitan!',
+    'Gempa kuat M 8,2 di pantai! Waspada tsunami, bersiap ke bukit!',
   tsunamiQuake_9_1:
-    'Peringatan gempa M 9,1! Guncangan kuat terasa di pantai. Waspadai potensi tsunami dan bersiap evakuasi ke perbukitan!',
+    'Gempa dahsyat M 9,1 di pantai! Segera bersiap ke bukit!',
   tsunamiReceding:
-    'Air laut mulai surut jauh dari pantai! Ini tanda alami tsunami! Ajak 6 warga tugas dan segera berlari naik ke perbukitan!',
+    'Air laut surut jauh! Ajak 6 warga dan lari naik ke bukit!',
   tsunamiApproaching:
-    'Gelombang tsunami terlihat mendekat dari laut lepas! Jangan berhenti di jalan atau perumahan, terus naik ke bukit!',
+    'Gelombang tsunami mendekat! Terus lari naik ke bukit!',
   tsunamiInundation:
-    'Tsunami menghantam dataran rendah! Pastikan seluruh rombongan berada di lereng atas atau Titik Kumpul Bukit!',
+    'Tsunami menghantam pesisir! Naik ke Titik Kumpul Bukit!',
   tsunamiWaterWarn:
-    'Kamu terkena arus tsunami! Segera lari ke tempat lebih tinggi!',
+    'Terkena arus tsunami! Lari ke tempat lebih tinggi!',
+  tsunamiObsJump:
+    'Awas rintangan! Lompat atau hindari.',
+  tsunamiObsCrouch:
+    'Awas kabel listrik menjuntai! Merunduk atau matikan panel listrik.',
+  tsunamiObsDanger:
+    'Awas rintangan berbahaya! Hindari atau lompati.',
+  tsunamiBreakerOff:
+    'Panel listrik pantai diputus.',
+  tsunamiMedkitUsed:
+    'Kotak P3K digunakan (+25 HP).',
   tsunamiNpcJoined:
-    'Warga bergabung! Terus pandu menuju Titik Kumpul di puncak bukit.',
+    'Warga bergabung! Pandu ke puncak bukit.',
   tsunamiAssemblyReached:
-    'Hebat! Kamu berhasil mencapai Titik Kumpul Bukit Aman di atas ketinggian dua puluh meter!',
+    'Titik Kumpul Bukit Aman tercapai!',
   houseStart:
-    'Kenali meja makan kokoh di depanmu. Saat guncangan mulai, segera merunduk dan tahan pegangan.',
+    'Kenali meja makan kokoh di depan. Saat gempa, merunduk dan bertahan.',
   housePrep:
-    'Waktu persiapan 2 menit! Kumpulkan 6 barang penting dari rumah dan masukkan ke Tas Siaga dekat pintu.',
+    'Waktu 2 menit! Masukkan 6 barang penting ke Tas Siaga dekat pintu.',
   housePrepDone:
-    'Waktu persiapan selesai! Tas Siaga sudah siap. Bersiaplah, guncangan gempa segera datang!',
+    'Waktu persiapan habis! Gempa segera datang!',
   houseBagCarry:
-    'Barang sedang dibawa. Segera antar ke Tas Siaga dekat pintu depan.',
+    'Antar barang ke Tas Siaga dekat pintu.',
   houseBagPacked:
-    'Bagus! Barang sudah masuk ke dalam Tas Siaga.',
+    'Barang masuk ke Tas Siaga.',
   houseBagRemoved:
-    'Barang dikeluarkan dari Tas Siaga dan dikembalikan ke tempatnya.',
+    'Barang dikeluarkan dari Tas Siaga.',
   houseBagDropped:
-    'Barang dikembalikan ke meja semula.',
+    'Barang diletakkan kembali.',
   houseBagFull:
-    'Tas Siaga penuh (6/6)! Hapus salah satu barang jika ingin menukar.',
+    'Tas Siaga penuh (6/6).',
   houseShaking:
-    'Gempa terjadi! Segera merunduk di kolong meja makan atau meja belajar dan lindungi kepala!',
+    'Gempa! Merunduk di kolong meja dan lindungi kepala!',
   houseShaking_6_0:
-    'Gempa M 6,0! Segera merunduk di kolong meja dan lindungi kepala!',
+    'Gempa M 6,0! Merunduk di kolong meja!',
   houseShaking_7_4:
-    'Gempa kuat M 7,4! Segera berlindung di kolong meja yang kokoh!',
+    'Gempa kuat M 7,4! Berlindung di kolong meja!',
   houseShaking_8_2:
-    'Gempa sangat kuat M 8,2! Berlindung di kolong meja sekarang dan pegang kakinya!',
+    'Gempa sangat kuat M 8,2! Berlindung di kolong meja!',
   houseShaking_9_1:
-    'Gempa dahsyat M 9,1! Tetap merunduk di kolong meja dan lindungi kepala!',
+    'Gempa dahsyat M 9,1! Tetap di kolong meja!',
   houseEvacuation:
-    'Guncangan mereda! Tutup regulator gas LPG, matikan MCB listrik, ambil Tas Siaga, dan ajak keluarga keluar!',
+    'Guncangan mereda! Tutup gas LPG, matikan MCB, ambil Tas Siaga & ajak keluarga!',
   houseAftershock:
-    'Ada gempa susulan! Berlindung dan lindungi kepala, atau segera keluar menuju halaman terbuka!',
+    'Gempa susulan! Berlindung atau segera keluar rumah!',
   houseGasClosed:
-    'Regulator gas LPG ditutup! Aman dari risiko kebakaran.',
+    'Regulator gas LPG ditutup.',
   houseMcbOff:
-    'Panel MCB dimatikan! Arus listrik rumah diputus demi keamanan.',
+    'Panel MCB dimatikan.',
   houseBagPicked:
-    'Tas Siaga diambil! Pastikan seluruh anggota keluarga ikut keluar rumah.',
+    'Tas Siaga diambil!',
   houseFamilyJoined:
-    'Anggota keluarga bergabung! Tuntun dengan tenang menuju halaman terbuka.',
+    'Anggota keluarga bergabung!',
   houseAssemblyReached:
-    'Hebat! Seluruh keluarga berkumpul di halaman terbuka dengan selamat!',
+    'Seluruh keluarga selamat di halaman terbuka!',
   houseAparPicked:
-    'APAR diambil! Semprotkan ke api kecil di kompor dapur.',
+    'APAR diambil! Semprotkan ke api kompor.',
   houseStoveFireOut:
-    'Api kompor padam! Segera tutup regulator gas LPG.',
+    'Api kompor padam! Tutup gas LPG.',
   houseMedkitUsed:
-    'Kotak P3K digunakan! Kesehatan pulih +25 HP.',
+    'Kotak P3K digunakan (+25 HP).',
   houseObsJump:
-    'Hati-hati ada rintangan di lantai! Lompat atau hindari agar tidak jatuh.',
+    'Awas rintangan! Lompat atau hindari.',
   houseObsCrouch:
-    'Awas kabel listrik menjuntai! Merunduk saat melintas atau matikan MCB.',
+    'Awas kabel listrik menjuntai! Merunduk atau matikan MCB.',
   houseObsDanger:
-    'Awas pecahan kaca dan benda tajam! Hindari area berbahaya tersebut.',
+    'Awas pecahan kaca! Hindari area ini.',
 } as const;
 
 export function formatPWaveMessage(magnitude: number): string {
   const magText = magnitude.toFixed(1).replace('.', ',');
   return `Peringatan gempa M ${magText}! Segera merunduk ke bawah meja dan bertahan!`;
+}
+
+/**
+ * Expands shorthand abbreviations and symbols so Indonesian speech synthesis
+ * pronounces them smoothly with natural breathing pauses instead of robotic bursts.
+ */
+export function normalizeSpeechTextForNaturalPacing(rawText: string): string {
+  return rawText
+    .replace(/\bLt\.\s*(\d+)/gi, 'Lantai $1')
+    .replace(/\bM\s+(\d+)[,.](\d+)/g, 'magnitudo $1 koma $2')
+    .replace(/\bAPAR\b/g, 'A-PAR')
+    .replace(/\bMCB\b/g, 'M-C-B')
+    .replace(/\bUPS\b/g, 'U-P-S')
+    .replace(/\bP3K\b/g, 'P-3-K')
+    .replace(/\bLPG\b/g, 'L-P-G')
+    .replace(/\bNOC\b/g, 'N-O-C')
+    .replace(/\s*&\s*/g, ' dan ')
+    .replace(/(\d+)\s*\/\s*(\d+)/g, '$1 dari $2')
+    .replace(/\s*·\s*/g, ', ')
+    .replace(/\s*:\s*/g, ', ')
+    .replace(/\s*;\s*/g, '. ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Splits a broadcast sentence into breathable spoken clauses so TTS inserts
+ * natural inter-phrase pauses (~240-360ms) without cutting words off abruptly.
+ */
+export function splitSpeechClauses(rawText: string): string[] {
+  const normalized = normalizeSpeechTextForNaturalPacing(rawText);
+  if (!normalized) return [];
+  const rawParts = normalized
+    .split(/(?<=[.!?])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const clauses: string[] = [];
+  for (const part of rawParts) {
+    // Further split very long sentences on commas if >= 70 chars for natural pacing
+    if (part.length >= 70 && part.includes(',')) {
+      const subParts = part
+        .split(/,\s+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      let acc = '';
+      for (const sp of subParts) {
+        if (!acc) {
+          acc = sp;
+        } else if (acc.length + sp.length < 48) {
+          acc = `${acc}, ${sp}`;
+        } else {
+          clauses.push(acc);
+          acc = sp;
+        }
+      }
+      if (acc) clauses.push(acc);
+    } else {
+      clauses.push(part);
+    }
+  }
+  return clauses.length > 0 ? clauses : [normalized];
+}
+
+/**
+ * Resolves which acoustic transmission channel fits a broadcast message.
+ * - 'home': Mode Rumah (warm, intimate voice without radio static)
+ * - 'walkie': Mode Tsunami (outdoor handheld coastal walkie-talkie)
+ * - 'intercom': Building/School PA emergency intercom with subtle hallway depth
+ */
+export function resolveRadioChannelMode(
+  messageKey?: string,
+  text = '',
+): RadioChannelMode {
+  if (messageKey?.startsWith('house')) return 'home';
+  if (messageKey?.startsWith('tsunami')) return 'walkie';
+  const lower = text.toLowerCase();
+  if (
+    lower.includes('tsunami') ||
+    lower.includes('air laut surut') ||
+    lower.includes('puncak bukit') ||
+    lower.includes('panel listrik pantai')
+  ) {
+    return 'walkie';
+  }
+  if (
+    lower.includes('tas siaga') &&
+    (lower.includes('halaman terbuka') || lower.includes('keluarga'))
+  ) {
+    return 'home';
+  }
+  return 'intercom';
+}
+
+/**
+ * Pure helper mapping dynamic Indonesian broadcast text to an existing pre-recorded
+ * MP3 manifest key so radio alerts never fall back to robotic Web Speech voices.
+ */
+export function resolveFallbackManifestKey(text: string): string | undefined {
+  const lower = text.toLowerCase();
+  if (lower.includes('plafon koridor runtuh')) return 'aftershock';
+  if (lower.includes('balok atap runtuh')) return 'houseAftershock';
+  if (lower.includes('longsor menutup')) return 'tsunamiObsDanger';
+  if (lower.includes('air laut surut')) return 'tsunamiReceding';
+  if (lower.includes('gelombang tsunami mendekat')) return 'tsunamiApproaching';
+  if (lower.includes('tsunami menghantam')) return 'tsunamiInundation';
+  if (lower.includes('arus tsunami')) return 'tsunamiWaterWarn';
+  if (lower.includes('panel listrik pantai')) return 'tsunamiBreakerOff';
+  if (lower.includes('puncak bukit') || lower.includes('bukit aman')) return 'tsunamiAssemblyReached';
+  if (lower.includes('kabel listrik menjuntai')) {
+    return lower.includes('pantai') ? 'tsunamiObsCrouch' : 'houseObsCrouch';
+  }
+  if (lower.includes('tsunami')) return 'tsunamiObsDanger';
+  if (lower.includes('halaman terbuka')) return 'houseAssemblyReached';
+  if (lower.includes('tas siaga')) {
+    if (lower.includes('penuh')) return 'houseBagFull';
+    if (lower.includes('dikeluarkan')) return 'houseBagRemoved';
+    if (lower.includes('dikembalikan')) return 'houseBagDropped';
+    if (lower.includes('diambil')) return 'houseBagPicked';
+    if (lower.includes('membawa')) return 'houseBagCarry';
+    if (lower.includes('masuk')) return 'houseBagPacked';
+    if (lower.includes('habis') || lower.includes('siap')) return 'housePrepDone';
+    return 'housePrep';
+  }
+  if (lower.includes('gas lpg') || lower.includes('regulator gas')) return 'houseGasClosed';
+  if (lower.includes('api kecil di kompor')) return 'houseStoveFireOut';
+  if (lower.includes('apar diambil')) return 'houseAparPicked';
+  if (lower.includes('kotak p3k')) {
+    return lower.includes('uks') ? 'schoolUksPicked' : 'houseMedkitUsed';
+  }
+  if (lower.includes('lift')) return 'elevatorDanger';
+  if (lower.includes('gempa susulan')) return 'aftershock';
+  if (lower.includes('pecahan kaca')) return 'schoolGlassHint';
+  if (lower.includes('rak buku roboh')) return 'schoolDetourHint';
+  if (lower.includes('balok plafon rendah')) return 'schoolCrawlHint';
+  if (lower.includes('titik kumpul')) return 'assemblyReached';
+  if (lower.includes('mcb')) return 'mcbOff';
+  if (lower.includes('katup gas')) return 'gasShut';
+  if (lower.includes('katup uap')) return 'valveF3Closed';
+  if (lower.includes('kompor dapur')) return 'stoveF3Off';
+  if (lower.includes('bergabung')) return 'npcJoined';
+  if (lower.includes('peringatan gempa') || lower.includes('gempa kuat')) return 'pWave';
+  if (lower.includes('guncangan memuncak')) return 'sWave';
+  if (lower.includes('guncangan mereda')) return 'evacuation';
+  if (lower.includes('tersandung') || lower.includes('lompat')) return 'houseObsJump';
+  return undefined;
+}
+
+/**
+ * Pure helper computing balanced, non-harsh walkie-talkie / PA intercom static,
+ * crackle, PTT click, squelch tail, and Roger beep parameters.
+ */
+export function computeWalkieStaticEnvelope(
+  channel: RadioChannelMode,
+  magnitudeSeverity = 1,
+  tone: AlertTone = 'info',
+): IntercomProfile {
+  const sev = Math.max(0.7, Math.min(1.2, Number.isFinite(magnitudeSeverity) ? magnitudeSeverity : 1));
+  const urgency = tone === 'danger' ? 1.0 : tone === 'warning' ? 0.72 : 0.45;
+  const stress = Math.max(0.45, Math.min(1.35, (sev - 0.35) * 0.85 + urgency * 0.45));
+
+  if (channel === 'home') {
+    return {
+      channel: 'home',
+      staticEnabled: false,
+      hissGain: 0,
+      crackleGain: 0,
+      carrierGain: 0,
+      bandpassHz: 1800,
+      bandpassQ: 1.0,
+      squelchTailSec: 0,
+      pttClickGain: 0,
+      rogerBeepHiHz: 0,
+      rogerBeepLoHz: 0,
+      rogerBeepGain: 0,
+      reverbSendGain: 0.04,
+      dropoutBlipCount: 0,
+      lfoDepth: 0,
+      lfoRateHz: 0,
+    };
+  }
+
+  if (channel === 'walkie') {
+    return {
+      channel: 'walkie',
+      staticEnabled: true,
+      hissGain: Math.min(0.022, 0.0085 + stress * 0.0095),
+      crackleGain: Math.min(0.036, 0.012 + stress * 0.017),
+      carrierGain: Math.min(0.012, 0.003 + (tone === 'danger' ? 0.006 : 0.002)),
+      bandpassHz: 1620 + Math.round((sev - 0.7) * 260),
+      bandpassQ: 2.1,
+      squelchTailSec: Number((0.11 + urgency * 0.055).toFixed(3)),
+      pttClickGain: Math.min(0.11, 0.068 + urgency * 0.028),
+      rogerBeepHiHz: 1180,
+      rogerBeepLoHz: 920,
+      rogerBeepGain: 0.046,
+      reverbSendGain: 0.07,
+      dropoutBlipCount: tone === 'danger' ? 2 : 1,
+      lfoDepth: 0.38,
+      lfoRateHz: 1.9 + urgency * 1.1,
+    };
+  }
+
+  return {
+    channel: 'intercom',
+    staticEnabled: true,
+    hissGain: Math.min(0.014, 0.0045 + stress * 0.0065),
+    crackleGain: Math.min(0.024, 0.007 + stress * 0.011),
+    carrierGain: Math.min(0.009, 0.002 + (tone === 'danger' ? 0.0045 : 0.0012)),
+    bandpassHz: 1850 + Math.round((sev - 0.7) * 220),
+    bandpassQ: 1.65,
+    squelchTailSec: Number((0.085 + urgency * 0.04).toFixed(3)),
+    pttClickGain: Math.min(0.085, 0.048 + urgency * 0.024),
+    rogerBeepHiHz: 784,
+    rogerBeepLoHz: 587,
+    rogerBeepGain: 0.036,
+    reverbSendGain: 0.14,
+    dropoutBlipCount: tone === 'danger' ? 1 : 0,
+    lfoDepth: 0.24,
+    lfoRateHz: 1.25 + urgency * 0.65,
+  };
 }
 
 type AudioManifest = Record<string, string | null>;
@@ -202,10 +461,18 @@ interface QueuedBroadcast {
 export class RadioAlertSystem {
   private ctx: AudioContext | null = null;
   private paBus: GainNode | null = null;
+  private walkieBus: GainNode | null = null;
   private homeBus: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
+  private crackleBuffer: AudioBuffer | null = null;
   private staticSource: AudioBufferSourceNode | null = null;
   private staticGain: GainNode | null = null;
+  private crackleSource: AudioBufferSourceNode | null = null;
+  private crackleGain: GainNode | null = null;
+  private carrierOsc: OscillatorNode | null = null;
+  private carrierGain: GainNode | null = null;
+  private staticLfo: OscillatorNode | null = null;
+  private staticTimerIds: number[] = [];
   private activeFileSource: AudioBufferSourceNode | null = null;
   private manifest: AudioManifest | null = null;
   private manifestPromise: Promise<AudioManifest | null> | null = null;
@@ -262,7 +529,7 @@ export class RadioAlertSystem {
     if (pWaveMatch) {
       return `pWave_${pWaveMatch[1]}_${pWaveMatch[2]}`;
     }
-    return undefined;
+    return resolveFallbackManifestKey(text);
   }
 
   public setMuted(muted: boolean): void {
@@ -323,50 +590,99 @@ export class RadioAlertSystem {
           const ctx = new AudioCtx();
           this.ctx = ctx;
           this.noiseBuffer = this.createNoiseBuffer(ctx, 2.5);
+          this.crackleBuffer = this.createCrackleBuffer(ctx, 3.0);
 
-          // Natural building PA speaker chain: clean 140Hz-6200Hz voice clarity + gentle room air
+          // Warm, natural broadcast voice chain: full vocal warmth + gentle de-esser, zero metallic/robotic ring
           const inputGain = ctx.createGain();
-          inputGain.gain.value = 1.05;
+          inputGain.gain.value = 1.0;
 
           const hp = ctx.createBiquadFilter();
           hp.type = 'highpass';
-          hp.frequency.value = 140;
-          hp.Q.value = 0.65;
+          hp.frequency.value = 105;
+          hp.Q.value = 0.58;
+
+          const warmth = ctx.createBiquadFilter();
+          warmth.type = 'peaking';
+          warmth.frequency.value = 260;
+          warmth.Q.value = 0.7;
+          warmth.gain.value = 1.1;
+
+          const presence = ctx.createBiquadFilter();
+          presence.type = 'peaking';
+          presence.frequency.value = 2050;
+          presence.Q.value = 0.9;
+          presence.gain.value = 1.15;
+
+          const deEsser = ctx.createBiquadFilter();
+          deEsser.type = 'peaking';
+          deEsser.frequency.value = 5400;
+          deEsser.Q.value = 1.4;
+          deEsser.gain.value = -2.2;
 
           const lp = ctx.createBiquadFilter();
           lp.type = 'lowpass';
-          lp.frequency.value = 6200;
-          lp.Q.value = 0.7;
+          lp.frequency.value = 8400;
+          lp.Q.value = 0.65;
 
           const comp = ctx.createDynamicsCompressor();
           comp.threshold.value = -18;
-          comp.knee.value = 16;
-          comp.ratio.value = 2.6;
-          comp.attack.value = 0.01;
-          comp.release.value = 0.16;
-
-          const reverb = ctx.createConvolver();
-          reverb.buffer = this.createHallwayImpulse(ctx, 0.55, 3.6);
-          const wetGain = ctx.createGain();
-          wetGain.gain.value = 0.11;
+          comp.knee.value = 24;
+          comp.ratio.value = 1.75;
+          comp.attack.value = 0.016;
+          comp.release.value = 0.24;
 
           const dryGain = ctx.createGain();
           dryGain.gain.value = 0.94;
 
+          // Subtle hallway PA reverb send for realistic building/school intercom depth
+          const convolver = ctx.createConvolver();
+          convolver.buffer = this.createHallwayImpulse(ctx, 0.42, 3.8);
+          const reverbLp = ctx.createBiquadFilter();
+          reverbLp.type = 'lowpass';
+          reverbLp.frequency.value = 2800;
+          const reverbWet = ctx.createGain();
+          reverbWet.gain.value = 0.13;
+
           inputGain.connect(hp);
-          hp.connect(lp);
+          hp.connect(warmth);
+          warmth.connect(presence);
+          presence.connect(deEsser);
+          deEsser.connect(lp);
           lp.connect(comp);
           comp.connect(dryGain);
           dryGain.connect(ctx.destination);
-          comp.connect(reverb);
-          reverb.connect(wetGain);
-          wetGain.connect(ctx.destination);
+          comp.connect(convolver);
+          convolver.connect(reverbLp);
+          reverbLp.connect(reverbWet);
+          reverbWet.connect(ctx.destination);
 
           this.paBus = inputGain;
 
-          // Warm clean voice bus for Mode Rumah (zero radio squelch or hallway tinny filter)
+          // Tighter VHF handheld walkie-talkie bus for Mode Tsunami (preserves vocal clarity)
+          const walkieIn = ctx.createGain();
+          walkieIn.gain.value = 1.02;
+          const walkieHp = ctx.createBiquadFilter();
+          walkieHp.type = 'highpass';
+          walkieHp.frequency.value = 270;
+          walkieHp.Q.value = 0.72;
+          const walkieMid = ctx.createBiquadFilter();
+          walkieMid.type = 'peaking';
+          walkieMid.frequency.value = 1580;
+          walkieMid.Q.value = 1.1;
+          walkieMid.gain.value = 2.4;
+          const walkieLp = ctx.createBiquadFilter();
+          walkieLp.type = 'lowpass';
+          walkieLp.frequency.value = 4150;
+          walkieLp.Q.value = 0.85;
+          walkieIn.connect(walkieHp);
+          walkieHp.connect(walkieMid);
+          walkieMid.connect(walkieLp);
+          walkieLp.connect(comp);
+          this.walkieBus = walkieIn;
+
+          // Warm clean voice bus for Mode Rumah (direct, intimate vocal clarity)
           const homeGain = ctx.createGain();
-          homeGain.gain.value = 0.96;
+          homeGain.gain.value = 0.98;
           homeGain.connect(ctx.destination);
           this.homeBus = homeGain;
         }
@@ -426,11 +742,14 @@ export class RadioAlertSystem {
   }
 
   private estimateSpeechMs(text: string, alarmDelayMs: number): number {
-    // Indonesian speech rate ~12-13 chars/sec at 0.96 rate + breathing pauses
-    const words = text.trim().split(/\s+/).length;
-    const byWords = words * 460;
-    const byChars = text.length * 88;
-    return alarmDelayMs + Math.max(2600, Math.max(byWords, byChars)) + 2600;
+    const clauses = splitSpeechClauses(text);
+    const spoken = clauses.join(' ');
+    // Relaxed natural Indonesian pacing (~11.5 chars/sec at 0.94 rate) + inter-clause breathing pauses
+    const words = spoken.trim().split(/\s+/).filter(Boolean).length;
+    const byWords = words * 510;
+    const byChars = spoken.length * 94;
+    const clausePauseMs = Math.max(0, clauses.length - 1) * 320;
+    return alarmDelayMs + Math.max(2800, Math.max(byWords, byChars)) + clausePauseMs + 2600;
   }
 
   private finishActiveItem(seq: number): void {
@@ -441,14 +760,17 @@ export class RadioAlertSystem {
       this.activeItem?.text ?? '',
       this.activeItem?.messageKey,
     );
-    const isCleanHome = Boolean(activeKey?.startsWith('house'));
+    const channel = resolveRadioChannelMode(activeKey, this.activeItem?.text ?? '');
+    const profile = computeWalkieStaticEnvelope(
+      channel,
+      this.magnitudeSeverity,
+      this.activeItem?.tone ?? 'info',
+    );
 
-    if (!this.muted && !this.paused && this.active && !isCleanHome) {
-      this.playRadioSquelch(0);
+    if (!this.muted && !this.paused && this.active && profile.staticEnabled) {
+      this.playPttClose(profile, 0);
     }
-    if (this.staticGain && this.ctx) {
-      this.staticGain.gain.setTargetAtTime(0.001, this.ctx.currentTime, 0.14);
-    }
+    this.fadeOutStaticBed();
 
     this.activeItem = null;
     this.onSubtitle({ active: false, text: '', tone: 'info' });
@@ -459,7 +781,7 @@ export class RadioAlertSystem {
         if (!this.activeItem && this.active && !this.paused) {
           this.playNext();
         }
-      }, 360);
+      }, 480);
     }
   }
 
@@ -471,18 +793,20 @@ export class RadioAlertSystem {
     const seq = ++this.activeSeq;
     this.activeItem = next;
     this.clearPlaybackTimers();
-    this.onSubtitle({ active: true, text: next.text, tone: next.tone });
+    const resolvedKey = this.resolveManifestKey(next.text, next.messageKey);
+    const channel = resolveRadioChannelMode(resolvedKey, next.text);
+    const profile = computeWalkieStaticEnvelope(channel, this.magnitudeSeverity, next.tone);
+    const isCleanHome = channel === 'home';
+
+    this.onSubtitle({ active: true, text: next.text, tone: next.tone, channel });
 
     const alarmDelayMs =
-      next.alarmType === 'chime' ? 880 : next.alarmType === 'danger' ? 740 : 180;
-    const hasSpeechApi =
-      typeof window !== 'undefined' && 'speechSynthesis' in window && Boolean(window.speechSynthesis);
-
-    // Fallback watchdog ensures queue advances even if mobile Web Speech omits onend
-    const watchdogMs =
-      !this.muted && hasSpeechApi
-        ? Math.max(next.minDurationMs, this.estimateSpeechMs(next.text, alarmDelayMs))
-        : Math.max(3200, Math.min(next.minDurationMs, next.text.length * 80 + 2200));
+      next.alarmType === 'chime' ? 880 : next.alarmType === 'danger' ? 740 : 190;
+    // Watchdog ensures subtitle & queue always advance cleanly even if an MP3 fails to decode
+    const watchdogMs = Math.max(
+      3400,
+      Math.min(Math.max(next.minDurationMs, 6500), this.estimateSpeechMs(next.text, alarmDelayMs)),
+    );
 
     this.watchdogTimer = window.setTimeout(() => {
       this.finishActiveItem(seq);
@@ -491,21 +815,18 @@ export class RadioAlertSystem {
     if (this.muted) return;
     this.unlock();
 
-    const resolvedKey = this.resolveManifestKey(next.text, next.messageKey);
-    const isCleanHome = Boolean(resolvedKey?.startsWith('house'));
     const effectiveAlarmDelayMs =
       isCleanHome && next.alarmType === 'squelch' ? 60 : alarmDelayMs;
 
-    if (next.alarmType === 'chime') {
-      this.playTwoToneChime(isCleanHome);
-    } else if (next.alarmType === 'danger') {
-      this.playElevatorDangerAlarm(isCleanHome);
-    } else if (!isCleanHome) {
-      this.playRadioSquelch(0);
+    if (profile.staticEnabled) {
+      this.playPttOpen(profile, 0);
+      this.startStaticBed(Math.max(2.6, Math.min(18, watchdogMs / 1000)), profile, seq);
     }
 
-    if (!isCleanHome) {
-      this.startStaticBed(watchdogMs / 1000);
+    if (next.alarmType === 'chime') {
+      this.playTwoToneChime(isCleanHome, channel);
+    } else if (next.alarmType === 'danger') {
+      this.playElevatorDangerAlarm(isCleanHome, channel);
     }
 
     void this.playFromManifestOrFallback(
@@ -513,7 +834,7 @@ export class RadioAlertSystem {
       next.text,
       effectiveAlarmDelayMs,
       seq,
-      isCleanHome,
+      profile,
     );
   }
 
@@ -522,34 +843,47 @@ export class RadioAlertSystem {
     text: string,
     alarmDelayMs: number,
     seq: number,
-    isCleanHome = false,
+    profile: IntercomProfile,
   ): Promise<void> {
     const manifest = this.manifest ?? (await this.loadManifestOnce());
     if (!this.active || this.muted || this.paused || seq !== this.activeSeq) return;
 
+    const fallbackKey = resolveFallbackManifestKey(text);
     const audioUrl =
       (resolvedKey && manifest?.[resolvedKey]) ||
+      (fallbackKey && manifest?.[fallbackKey]) ||
       (resolvedKey?.startsWith('pWave_') ? manifest?.pWave : null) ||
       (resolvedKey?.startsWith('houseShaking_') ? manifest?.houseShaking : null) ||
+      (resolvedKey?.startsWith('tsunamiQuake_') ? manifest?.tsunamiQuake_7_4 : null) ||
+      manifest?.[
+        profile.channel === 'home'
+          ? 'houseStart'
+          : profile.channel === 'walkie'
+            ? 'tsunamiApproaching'
+            : 'evacuation'
+      ] ||
       null;
 
     if (audioUrl) {
-      const played = await this.playAudioFile(audioUrl, alarmDelayMs, seq, isCleanHome);
+      const played = await this.playAudioFile(audioUrl, alarmDelayMs, seq, profile);
       if (played) return;
     }
+    // Never fall back to robotic browser SpeechSynthesis: keep subtitle + intercom cues active
+  }
 
-    if (seq === this.activeSeq && this.active && !this.muted && !this.paused) {
-      this.speakNaturalIndonesian(text, alarmDelayMs, seq);
-    }
+  private getBusForChannel(channel: RadioChannelMode): AudioNode | null {
+    if (channel === 'home') return this.homeBus ?? this.paBus;
+    if (channel === 'walkie') return this.walkieBus ?? this.paBus;
+    return this.paBus;
   }
 
   private async playAudioFile(
     url: string,
     delayMs: number,
     seq: number,
-    isCleanHome = false,
+    profile: IntercomProfile,
   ): Promise<boolean> {
-    const targetBus = isCleanHome ? (this.homeBus ?? this.paBus) : this.paBus;
+    const targetBus = this.getBusForChannel(profile.channel);
     if (!this.active || !this.ctx || !targetBus || this.muted || this.paused || seq !== this.activeSeq) {
       return false;
     }
@@ -566,17 +900,22 @@ export class RadioAlertSystem {
       if (!this.active || this.muted || this.paused || !this.ctx || seq !== this.activeSeq) {
         return false;
       }
-      const bus = isCleanHome ? (this.homeBus ?? this.paBus) : this.paBus;
+      const bus = this.getBusForChannel(profile.channel);
       if (!bus) return false;
       this.stopFileSource();
 
+      const totalSec = buf.duration + delayMs / 1000 + 0.9;
       // Extend watchdog to match actual audio buffer duration + cushion
       if (this.watchdogTimer) {
         window.clearTimeout(this.watchdogTimer);
       }
       this.watchdogTimer = window.setTimeout(() => {
         this.finishActiveItem(seq);
-      }, buf.duration * 1000 + delayMs + 900);
+      }, totalSec * 1000);
+
+      if (profile.staticEnabled) {
+        this.startStaticBed(Math.max(1.8, buf.duration + delayMs / 1000 + 0.25), profile, seq);
+      }
 
       const src = this.ctx.createBufferSource();
       src.buffer = buf;
@@ -618,6 +957,8 @@ export class RadioAlertSystem {
 
   public dispose(): void {
     this.stop();
+    this.audioBufferCache.clear();
+    this.spokenIds.clear();
     try {
       void this.ctx?.close();
     } catch {
@@ -625,7 +966,10 @@ export class RadioAlertSystem {
     }
     this.ctx = null;
     this.paBus = null;
+    this.walkieBus = null;
     this.homeBus = null;
+    this.noiseBuffer = null;
+    this.crackleBuffer = null;
   }
 
   private stopFileSource(): void {
@@ -640,39 +984,73 @@ export class RadioAlertSystem {
     }
   }
 
+  private clearStaticTimers(): void {
+    for (const tid of this.staticTimerIds) {
+      window.clearTimeout(tid);
+    }
+    this.staticTimerIds = [];
+  }
+
+  private fadeOutStaticBed(): void {
+    this.clearStaticTimers();
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    if (this.staticGain) {
+      this.staticGain.gain.cancelScheduledValues(now);
+      this.staticGain.gain.setTargetAtTime(0.0001, now, 0.08);
+    }
+    if (this.crackleGain) {
+      this.crackleGain.gain.cancelScheduledValues(now);
+      this.crackleGain.gain.setTargetAtTime(0.0001, now, 0.06);
+    }
+    if (this.carrierGain) {
+      this.carrierGain.gain.cancelScheduledValues(now);
+      this.carrierGain.gain.setTargetAtTime(0.0001, now, 0.05);
+    }
+  }
+
+  private stopStaticNodes(): void {
+    this.clearStaticTimers();
+    const stopSafe = (node: AudioScheduledSourceNode | null) => {
+      if (!node) return;
+      try {
+        node.stop();
+      } catch {
+        // ignore
+      }
+      try {
+        node.disconnect();
+      } catch {
+        // ignore
+      }
+    };
+    stopSafe(this.staticSource);
+    stopSafe(this.crackleSource);
+    stopSafe(this.carrierOsc);
+    stopSafe(this.staticLfo);
+    this.staticSource = null;
+    this.crackleSource = null;
+    this.carrierOsc = null;
+    this.staticLfo = null;
+    this.staticGain = null;
+    this.crackleGain = null;
+    this.carrierGain = null;
+  }
+
   private stopNarrationAndStatic(): void {
     if (this.speechTimer) {
       window.clearTimeout(this.speechTimer);
       this.speechTimer = 0;
     }
     this.stopFileSource();
-    try {
-      if (
-        typeof window !== 'undefined' &&
-        'speechSynthesis' in window &&
-        (window.speechSynthesis.speaking || window.speechSynthesis.pending)
-      ) {
-        window.speechSynthesis.cancel();
-      }
-    } catch {
-      // ignore
-    }
-    if (this.staticSource) {
-      try {
-        this.staticSource.stop();
-      } catch {
-        // ignore
-      }
-      this.staticSource = null;
-    }
-    this.staticGain = null;
+    this.stopStaticNodes();
   }
 
-  private playTwoToneChime(cleanHome = false): void {
+  private playTwoToneChime(cleanHome = false, channel: RadioChannelMode = 'intercom'): void {
     if (!this.ctx || this.muted || this.paused) return;
     const target = cleanHome
       ? (this.homeBus ?? this.ctx.destination)
-      : (this.paBus ?? this.ctx.destination);
+      : (this.getBusForChannel(channel) ?? this.ctx.destination);
     const now = this.ctx.currentTime;
     const tones = [
       { freq: 880, start: 0, dur: 0.24 },
@@ -697,148 +1075,300 @@ export class RadioAlertSystem {
     });
   }
 
-  private playElevatorDangerAlarm(cleanHome = false): void {
+  private playElevatorDangerAlarm(
+    cleanHome = false,
+    channel: RadioChannelMode = 'intercom',
+  ): void {
     if (!this.ctx || this.muted || this.paused) return;
     const target = cleanHome
       ? (this.homeBus ?? this.ctx.destination)
-      : (this.paBus ?? this.ctx.destination);
+      : (this.getBusForChannel(channel) ?? this.ctx.destination);
     const now = this.ctx.currentTime;
     const pulses = this.magnitudeSeverity >= 1.0 ? 5 : this.magnitudeSeverity >= 0.85 ? 4 : 3;
     const step = this.magnitudeSeverity >= 1.0 ? 0.14 : 0.17;
     const hiFreq = Math.round(690 + this.magnitudeSeverity * 95);
     const loFreq = Math.round(490 + this.magnitudeSeverity * 40);
+    const toneFilter = this.ctx.createBiquadFilter();
+    toneFilter.type = 'lowpass';
+    toneFilter.frequency.value = 2100;
+    toneFilter.connect(target);
     for (let i = 0; i < pulses; i++) {
       const start = i * step;
       const osc = this.ctx.createOscillator();
-      osc.type = 'sawtooth';
+      osc.type = 'triangle';
       osc.frequency.setValueAtTime(i % 2 === 0 ? hiFreq : loFreq, now + start);
 
       const gain = this.ctx.createGain();
       gain.gain.setValueAtTime(0.001, now + start);
-      gain.gain.linearRampToValueAtTime(0.18 + this.magnitudeSeverity * 0.04, now + start + 0.015);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + start + step - 0.025);
+      gain.gain.linearRampToValueAtTime(0.16 + this.magnitudeSeverity * 0.035, now + start + 0.018);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + start + step - 0.02);
 
       osc.connect(gain);
-      gain.connect(target);
+      gain.connect(toneFilter);
       osc.start(now + start);
       osc.stop(now + start + step - 0.015);
     }
   }
 
-  private playRadioSquelch(offsetSec: number): void {
-    if (!this.ctx || this.muted || this.paused) return;
-    const target = this.paBus ?? this.ctx.destination;
+  /**
+   * Mechanical PTT key-up micro-click + short opening squelch chirp + carrier lock pip.
+   */
+  private playPttOpen(profile: IntercomProfile, offsetSec: number): void {
+    if (!this.ctx || !this.noiseBuffer || this.muted || this.paused) return;
+    const target = this.getBusForChannel(profile.channel) ?? this.ctx.destination;
     const now = this.ctx.currentTime + offsetSec;
-    const osc = this.ctx.createOscillator();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(1620, now);
-    osc.frequency.exponentialRampToValueAtTime(920, now + 0.065);
 
-    const gain = this.ctx.createGain();
-    gain.gain.setValueAtTime(0.085, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
+    // 1) Tactile plastic PTT button click transient
+    const clickSrc = this.ctx.createBufferSource();
+    clickSrc.buffer = this.noiseBuffer;
+    const clickBp = this.ctx.createBiquadFilter();
+    clickBp.type = 'bandpass';
+    clickBp.frequency.value = 1950;
+    clickBp.Q.value = 3.2;
+    const clickGain = this.ctx.createGain();
+    clickGain.gain.setValueAtTime(0.0001, now);
+    clickGain.gain.linearRampToValueAtTime(profile.pttClickGain, now + 0.002);
+    clickGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.014);
+    clickSrc.connect(clickBp);
+    clickBp.connect(clickGain);
+    clickGain.connect(target);
+    clickSrc.start(now, Math.random() * 1.2, 0.022);
 
-    osc.connect(gain);
-    gain.connect(target);
-    osc.start(now);
-    osc.stop(now + 0.08);
+    // 2) Short ascending analog squelch opening burst
+    const openSrc = this.ctx.createBufferSource();
+    openSrc.buffer = this.noiseBuffer;
+    const openBp = this.ctx.createBiquadFilter();
+    openBp.type = 'bandpass';
+    openBp.frequency.setValueAtTime(1150, now + 0.012);
+    openBp.frequency.exponentialRampToValueAtTime(2450, now + 0.068);
+    openBp.Q.value = profile.bandpassQ;
+    const openGain = this.ctx.createGain();
+    openGain.gain.setValueAtTime(0.0001, now + 0.012);
+    openGain.gain.linearRampToValueAtTime(profile.hissGain * 3.1, now + 0.026);
+    openGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.075);
+    openSrc.connect(openBp);
+    openBp.connect(openGain);
+    openGain.connect(target);
+    openSrc.start(now + 0.012, Math.random() * 1.1, 0.08);
+
+    // 3) Soft carrier lock tone (non-harsh sine pip)
+    const pip = this.ctx.createOscillator();
+    pip.type = 'sine';
+    pip.frequency.setValueAtTime(profile.rogerBeepLoHz, now + 0.028);
+    pip.frequency.setValueAtTime(profile.rogerBeepHiHz, now + 0.062);
+    const pipGain = this.ctx.createGain();
+    pipGain.gain.setValueAtTime(0.0001, now + 0.028);
+    pipGain.gain.linearRampToValueAtTime(profile.rogerBeepGain * 0.72, now + 0.036);
+    pipGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.115);
+    pip.connect(pipGain);
+    pipGain.connect(target);
+    pip.start(now + 0.028);
+    pip.stop(now + 0.125);
   }
 
-  private startStaticBed(seconds: number): void {
+  /**
+   * Authentic walkie-talkie Roger beep + descending squelch tail ("khsshk") + release thump.
+   */
+  private playPttClose(profile: IntercomProfile, offsetSec: number): void {
     if (!this.ctx || !this.noiseBuffer || this.muted || this.paused) return;
-    const target = this.paBus ?? this.ctx.destination;
-    if (this.staticSource) {
-      try {
-        this.staticSource.stop();
-      } catch {
-        // ignore
-      }
+    const target = this.getBusForChannel(profile.channel) ?? this.ctx.destination;
+    const now = this.ctx.currentTime + offsetSec;
+    const tail = Math.max(0.06, profile.squelchTailSec);
+
+    // 1) Classic two-tone Roger beep
+    const rogerNotes = [
+      { freq: profile.rogerBeepHiHz, start: 0, dur: 0.058 },
+      { freq: profile.rogerBeepLoHz, start: 0.056, dur: 0.072 },
+    ];
+    for (const n of rogerNotes) {
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(n.freq, now + n.start);
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, now + n.start);
+      gain.gain.linearRampToValueAtTime(profile.rogerBeepGain, now + n.start + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + n.start + n.dur);
+      osc.connect(gain);
+      gain.connect(target);
+      osc.start(now + n.start);
+      osc.stop(now + n.start + n.dur + 0.015);
     }
 
+    // 2) Swept descending squelch noise tail
+    const tailStart = now + 0.04;
+    const tailSrc = this.ctx.createBufferSource();
+    tailSrc.buffer = this.noiseBuffer;
+    const tailBp = this.ctx.createBiquadFilter();
+    tailBp.type = 'bandpass';
+    tailBp.frequency.setValueAtTime(2550, tailStart);
+    tailBp.frequency.exponentialRampToValueAtTime(860, tailStart + tail);
+    tailBp.Q.value = Math.max(1.4, profile.bandpassQ);
+    const tailGain = this.ctx.createGain();
+    tailGain.gain.setValueAtTime(0.0001, tailStart);
+    tailGain.gain.linearRampToValueAtTime(profile.hissGain * 3.8, tailStart + 0.018);
+    tailGain.gain.exponentialRampToValueAtTime(0.0001, tailStart + tail);
+    tailSrc.connect(tailBp);
+    tailBp.connect(tailGain);
+    tailGain.connect(target);
+    tailSrc.start(tailStart, Math.random() * 1.1, tail + 0.02);
+
+    // 3) Subtle mechanical release thump
+    const thump = this.ctx.createOscillator();
+    thump.type = 'triangle';
+    thump.frequency.setValueAtTime(195, tailStart + tail * 0.55);
+    thump.frequency.exponentialRampToValueAtTime(82, tailStart + tail * 0.55 + 0.028);
+    const thumpGain = this.ctx.createGain();
+    thumpGain.gain.setValueAtTime(0.0001, tailStart + tail * 0.55);
+    thumpGain.gain.linearRampToValueAtTime(profile.pttClickGain * 0.55, tailStart + tail * 0.55 + 0.004);
+    thumpGain.gain.exponentialRampToValueAtTime(0.0001, tailStart + tail * 0.55 + 0.03);
+    thump.connect(thumpGain);
+    thumpGain.connect(target);
+    thump.start(tailStart + tail * 0.55);
+    thump.stop(tailStart + tail * 0.55 + 0.036);
+  }
+
+  /**
+   * Brief RF static dropout/interference chirp scheduled inside active transmissions.
+   */
+  private playStaticInterferenceBlip(profile: IntercomProfile): void {
+    if (!this.ctx || !this.noiseBuffer || this.muted || this.paused) return;
+    const target = this.getBusForChannel(profile.channel) ?? this.ctx.destination;
     const now = this.ctx.currentTime;
     const src = this.ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
-    src.loop = true;
-
-    const filter = this.ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    filter.frequency.value = 1750;
-    filter.Q.value = 1.6;
-
-    const gain = this.ctx.createGain();
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.005, now + 0.22);
-    gain.gain.setValueAtTime(0.005, now + Math.max(0.5, seconds - 0.6));
-    gain.gain.exponentialRampToValueAtTime(0.001, now + seconds);
-
-    src.connect(filter);
-    filter.connect(gain);
-    gain.connect(target);
-    src.start(now);
-    src.stop(now + seconds + 0.05);
-
-    this.staticSource = src;
-    this.staticGain = gain;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1350 + Math.random() * 1300, now);
+    bp.Q.value = 3.6;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(profile.crackleGain * 0.85, now + 0.014);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.07 + Math.random() * 0.06);
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(target);
+    src.start(now, Math.random() * 1.4, 0.16);
   }
 
-  private pickBestIndonesianVoice(): SpeechSynthesisVoice | null {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window) || !window.speechSynthesis) {
-      return null;
+  /**
+   * Layered live walkie-talkie/intercom static bed:
+   * - Bandpass RF hiss modulated by a slow LFO fading shimmer
+   * - Sparse analog static crackle impulses
+   * - Soft 120Hz intercom transformer/carrier hum
+   * - Optional brief interference micro-blips on longer transmissions
+   */
+  private startStaticBed(seconds: number, profile: IntercomProfile, seq: number): void {
+    if (
+      !this.ctx ||
+      !this.noiseBuffer ||
+      !this.crackleBuffer ||
+      !profile.staticEnabled ||
+      this.muted ||
+      this.paused
+    ) {
+      return;
     }
-    try {
-      const voices = window.speechSynthesis.getVoices?.() ?? [];
-      if (!Array.isArray(voices) || voices.length === 0) return null;
-      const idVoices = voices.filter((v) =>
-        v.lang?.toLowerCase().replace('_', '-').startsWith('id'),
-      );
-      const pool = idVoices.length > 0 ? idVoices : voices;
+    this.stopStaticNodes();
+    const target = this.getBusForChannel(profile.channel) ?? this.ctx.destination;
+    const now = this.ctx.currentTime;
+    const dur = Math.max(1.2, seconds);
 
-      const scoreVoice = (v: SpeechSynthesisVoice): number => {
-        const n = (v.name || '').toLowerCase();
-        let score = (v.lang || '').toLowerCase().startsWith('id') ? 10 : 0;
-        if (n.includes('gadis') || n.includes('ardi')) score += 45;
-        if (n.includes('natural')) score += 35;
-        if (n.includes('online')) score += 28;
-        if (n.includes('google')) score += 24;
-        if (n.includes('microsoft')) score += 12;
-        return score;
-      };
+    // Layer 1: Continuous RF hiss with LFO amplitude shimmer
+    const hissSrc = this.ctx.createBufferSource();
+    hissSrc.buffer = this.noiseBuffer;
+    hissSrc.loop = true;
 
-      return pool.sort((a, b) => scoreVoice(b) - scoreVoice(a))[0] ?? null;
-    } catch {
-      return null;
+    const hissFilter = this.ctx.createBiquadFilter();
+    hissFilter.type = 'bandpass';
+    hissFilter.frequency.value = profile.bandpassHz;
+    hissFilter.Q.value = profile.bandpassQ;
+
+    const hissMod = this.ctx.createGain();
+    hissMod.gain.value = 1.0;
+
+    const lfo = this.ctx.createOscillator();
+    lfo.type = 'sine';
+    lfo.frequency.value = profile.lfoRateHz;
+    const lfoDepth = this.ctx.createGain();
+    lfoDepth.gain.value = Math.min(0.45, profile.lfoDepth);
+    lfo.connect(lfoDepth);
+    lfoDepth.connect(hissMod.gain);
+
+    const hissGain = this.ctx.createGain();
+    hissGain.gain.setValueAtTime(0.0001, now);
+    hissGain.gain.linearRampToValueAtTime(profile.hissGain, now + 0.14);
+    hissGain.gain.setValueAtTime(profile.hissGain, now + Math.max(0.4, dur - 0.35));
+    hissGain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+    hissSrc.connect(hissFilter);
+    hissFilter.connect(hissMod);
+    hissMod.connect(hissGain);
+    hissGain.connect(target);
+    hissSrc.start(now);
+    hissSrc.stop(now + dur + 0.08);
+    lfo.start(now);
+    lfo.stop(now + dur + 0.08);
+
+    // Layer 2: Analog static crackle impulses
+    const crackleSrc = this.ctx.createBufferSource();
+    crackleSrc.buffer = this.crackleBuffer;
+    crackleSrc.loop = true;
+    const crackleBp = this.ctx.createBiquadFilter();
+    crackleBp.type = 'bandpass';
+    crackleBp.frequency.value = profile.bandpassHz + 520;
+    crackleBp.Q.value = 1.4;
+    const crackleGain = this.ctx.createGain();
+    crackleGain.gain.setValueAtTime(0.0001, now);
+    crackleGain.gain.linearRampToValueAtTime(profile.crackleGain, now + 0.18);
+    crackleGain.gain.setValueAtTime(profile.crackleGain, now + Math.max(0.4, dur - 0.35));
+    crackleGain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+    crackleSrc.connect(crackleBp);
+    crackleBp.connect(crackleGain);
+    crackleGain.connect(target);
+    crackleSrc.start(now, Math.random() * 1.5);
+    crackleSrc.stop(now + dur + 0.08);
+
+    // Layer 3: Subtle warm intercom/carrier hum (very low gain)
+    let carrierOsc: OscillatorNode | null = null;
+    let carrierGain: GainNode | null = null;
+    if (profile.carrierGain > 0.0005) {
+      carrierOsc = this.ctx.createOscillator();
+      carrierOsc.type = 'sine';
+      carrierOsc.frequency.value = profile.channel === 'walkie' ? 148 : 120;
+      carrierGain = this.ctx.createGain();
+      carrierGain.gain.setValueAtTime(0.0001, now);
+      carrierGain.gain.linearRampToValueAtTime(profile.carrierGain, now + 0.15);
+      carrierGain.gain.setValueAtTime(profile.carrierGain, now + Math.max(0.4, dur - 0.35));
+      carrierGain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+      carrierOsc.connect(carrierGain);
+      carrierGain.connect(target);
+      carrierOsc.start(now);
+      carrierOsc.stop(now + dur + 0.08);
     }
-  }
 
-  private speakNaturalIndonesian(text: string, delayMs: number, seq: number): void {
-    if (!this.active || typeof window === 'undefined' || !('speechSynthesis' in window) || !window.speechSynthesis) return;
-    try {
-      if (this.speechTimer) {
-        window.clearTimeout(this.speechTimer);
-        this.speechTimer = 0;
+    this.staticSource = hissSrc;
+    this.staticGain = hissGain;
+    this.crackleSource = crackleSrc;
+    this.crackleGain = crackleGain;
+    this.carrierOsc = carrierOsc;
+    this.carrierGain = carrierGain;
+    this.staticLfo = lfo;
+
+    // Layer 4: Subtle scheduled RF interference micro-blips
+    if (profile.dropoutBlipCount > 0 && dur > 2.4) {
+      for (let i = 0; i < profile.dropoutBlipCount; i++) {
+        const delayMs = Math.round(
+          (dur * ((i + 1) / (profile.dropoutBlipCount + 1)) + (Math.random() - 0.5) * 0.45) * 1000,
+        );
+        if (delayMs > 450 && delayMs < dur * 1000 - 450) {
+          const tid = window.setTimeout(() => {
+            if (seq === this.activeSeq && this.active && !this.muted && !this.paused) {
+              this.playStaticInterferenceBlip(profile);
+            }
+          }, delayMs);
+          this.staticTimerIds.push(tid);
+        }
       }
-      this.speechTimer = window.setTimeout(() => {
-        this.speechTimer = 0;
-        if (!this.active || this.muted || this.paused || seq !== this.activeSeq) return;
-        const utter = new SpeechSynthesisUtterance(text);
-        utter.lang = 'id-ID';
-        utter.rate = 0.96;
-        utter.pitch = 0.95;
-        utter.volume = 0.92;
-
-        const bestVoice = this.pickBestIndonesianVoice();
-        if (bestVoice) utter.voice = bestVoice;
-
-        utter.onend = () => {
-          this.finishActiveItem(seq);
-        };
-        utter.onerror = () => {
-          this.finishActiveItem(seq);
-        };
-        window.speechSynthesis.speak(utter);
-      }, delayMs);
-    } catch {
-      // Watchdog advances subtitle cleanly if TTS throws
     }
   }
 
@@ -848,6 +1378,30 @@ export class RadioAlertSystem {
     const data = buffer.getChannelData(0);
     for (let i = 0; i < length; i++) {
       data[i] = Math.random() * 2 - 1;
+    }
+    return buffer;
+  }
+
+  /**
+   * Generates a sparse analog RF crackle impulse buffer for authentic walkie-talkie pops.
+   */
+  private createCrackleBuffer(ctx: AudioContext, seconds: number): AudioBuffer {
+    const length = Math.floor(ctx.sampleRate * seconds);
+    const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    let i = 0;
+    while (i < length) {
+      if (Math.random() < 0.0045) {
+        const amp = (Math.random() * 0.75 + 0.25) * (Math.random() < 0.5 ? 1 : -1);
+        const burstLen = 1 + Math.floor(Math.random() * 5);
+        for (let b = 0; b < burstLen && i + b < length; b++) {
+          data[i + b] = amp * (1 - b / (burstLen + 1));
+        }
+        i += burstLen + 4;
+      } else {
+        data[i] = 0;
+        i += 1;
+      }
     }
     return buffer;
   }

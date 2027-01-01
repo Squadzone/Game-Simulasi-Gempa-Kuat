@@ -3,6 +3,7 @@ import {
   FLOOR_QUIZ_BANK,
   STUDENT_QUIZ_BANK,
   getChallengeModeConfig,
+  getStudentGradeConfig,
   type ChallengeMode,
   type FloorId,
   type FloorQuizQuestion,
@@ -67,8 +68,8 @@ export interface BadgeDef {
 }
 
 export const K3_BADGES: readonly BadgeDef[] = [
-  { id: 'full_team', title: 'Tim Lengkap', desc: 'Ajak seluruh 6 rekan ke Titik Kumpul.' },
-  { id: 'speed_evac', title: 'Evakuasi Kilat', desc: 'Selesai di bawah 240 detik (atau 180 dtk sekolah).' },
+  { id: 'full_team', title: 'Tim Lengkap', desc: 'Ajak seluruh rekan (11 di gedung penuh) ke Titik Kumpul.' },
+  { id: 'speed_evac', title: 'Evakuasi Kilat', desc: 'Selesai ≤ 420 dtk gedung (210/180/150 dtk SD/SMP/SMA).' },
   { id: 'quiz_master', title: 'Ahli Kuis', desc: 'Jawab seluruh kuis darurat dengan benar.' },
   { id: 'sharp_inspector', title: 'Inspektur Teliti', desc: 'Selesaikan 3/3 cek kesiapan awal.' },
   { id: 'dark_navigator', title: 'Penjelajah Gelap', desc: 'Tuntaskan mode Pemadaman atau Susulan Malam sampai aman.' },
@@ -172,7 +173,10 @@ export function evaluateEarnedBadges(
   if (stats.completed && stats.npcsSaved >= stats.npcsTotal && stats.npcsTotal > 0) {
     earned.push('full_team');
   }
-  const timeThreshold = challengeMode === 'student' ? 180 : 240;
+  const timeThreshold =
+    challengeMode === 'student'
+      ? getStudentGradeConfig(stats.studentGrade ?? 'sd').speedTargetSec
+      : (getChallengeModeConfig('time_attack').timeLimitSec ?? 420);
   if (stats.completed && stats.survivedTime <= timeThreshold) {
     earned.push('speed_evac');
   }
@@ -472,6 +476,18 @@ const EXTRA_FLOOR_QUIZZES: Record<FloorId, FloorQuizQuestion[]> = {
       correctIndex: 0,
       explanation: 'Gas yang bocor dapat memicu kebakaran sekunder jika bertemu percikan listrik.',
     },
+    {
+      floor: 'floor5',
+      title: 'Kuis Evakuasi · Lt. 5',
+      question: 'Jika pintu ruang kerja macet miring akibat gempa, langkah aman apa yang tepat?',
+      options: [
+        'Menunggu di dekat jendela kaca sampai tim luar datang',
+        'Dobrak pintu bersama rekan secara terukur atau cari jalur keluar alternatif',
+        'Memecahkan kaca jendela lantai 5 untuk melompat turun',
+      ],
+      correctIndex: 1,
+      explanation: 'Jangan mendekati kaca atau melompat dari ketinggian; buka akses pintu darurat dengan aman.',
+    },
   ],
   floor4: [
     FLOOR_QUIZ_BANK.floor4,
@@ -486,6 +502,18 @@ const EXTRA_FLOOR_QUIZZES: Record<FloorId, FloorQuizQuestion[]> = {
       ],
       correctIndex: 1,
       explanation: 'Memutus sakelar dan baterai cadangan UPS mencegah korsleting di ruang server.',
+    },
+    {
+      floor: 'floor4',
+      title: 'Kuis Evakuasi · Lt. 4',
+      question: 'Saat melewati lorong dengan asap tebal di lantai 4, bagaimana posisi tubuh terbaik?',
+      options: [
+        'Berlari tegak secepat mungkin sambil menahan napas',
+        'Merunduk rendah mendekati lantai karena udara bersih berada di bawah',
+        'Berdiri diam di dekat panel listrik sampai asap hilang',
+      ],
+      correctIndex: 1,
+      explanation: 'Asap panas naik ke atas; merunduk menjaga penglihatan dan mengurangi inhalasi asap.',
     },
   ],
   floor3: [
@@ -502,6 +530,18 @@ const EXTRA_FLOOR_QUIZZES: Record<FloorId, FloorQuizQuestion[]> = {
       correctIndex: 0,
       explanation: 'Tumpahan air atau uap membuat evakuasi cepat sangat rawan cedera jatuh.',
     },
+    {
+      floor: 'floor3',
+      title: 'Kuis Evakuasi · Lt. 3',
+      question: 'Ketika bertemu rekan yang cedera ringan di lantai 3, tindakan prioritasnya adalah?',
+      options: [
+        'Meninggalkannya agar catatan waktu lebih cepat',
+        'Periksa kondisi, beri pertolongan dasar/P3K bila tersedia, lalu bantu menuruni tangga',
+        'Mengangkatnya masuk ke dalam lift gedung',
+      ],
+      correctIndex: 1,
+      explanation: 'Bantu penyintas dengan aman lewat tangga darurat dan hindari lift.',
+    },
   ],
   floor2: [
     FLOOR_QUIZ_BANK.floor2,
@@ -517,6 +557,18 @@ const EXTRA_FLOOR_QUIZZES: Record<FloorId, FloorQuizQuestion[]> = {
       correctIndex: 1,
       explanation: 'Jangan siram api listrik dengan air karena berisiko sengatan listrik.',
     },
+    {
+      floor: 'floor2',
+      title: 'Kuis Evakuasi · Lt. 2',
+      question: 'Apa yang harus dilakukan jika gempa susulan terasa saat menuruni tangga darurat?',
+      options: [
+        'Berhenti sejenak di bordes yang stabil, merunduk dan lindungi kepala hingga reda',
+        'Melompati beberapa anak tangga sekaligus agar cepat ke bawah',
+        'Berlari masuk kembali ke ruang arsip yang penuh rak tinggi',
+      ],
+      correctIndex: 0,
+      explanation: 'Berhenti dan lindungi kepala di area tangga yang stabil mencegah jatuh beruntun.',
+    },
   ],
   floor1: [
     FLOOR_QUIZ_BANK.floor1,
@@ -531,6 +583,18 @@ const EXTRA_FLOOR_QUIZZES: Record<FloorId, FloorQuizQuestion[]> = {
       ],
       correctIndex: 1,
       explanation: 'Perlengkapan dasar di Tas Siaga sangat membantu selama menunggu tim penyelamat.',
+    },
+    {
+      floor: 'floor1',
+      title: 'Kuis Evakuasi · Lt. 1',
+      question: 'Di area luar gedung lantai 1, lokasi Titik Kumpul yang aman memiliki ciri apa?',
+      options: [
+        'Berada tepat di bawah dinding kaca fasad supaya teduh',
+        'Lapangan terbuka jauh dari tiang listrik, pohon besar, dan potensi runtuhan fasad',
+        'Di dalam parkiran basement tertutup di bawah gedung',
+      ],
+      correctIndex: 1,
+      explanation: 'Titik Kumpul wajib di ruang terbuka agar aman dari kaca jatuh atau kabel putus.',
     },
   ],
 };
@@ -549,6 +613,18 @@ const EXTRA_STUDENT_QUIZZES: Record<StudentQuizStageKey, FloorQuizQuestion[]> = 
       correctIndex: 0,
       explanation: 'Melindungi kepala dan leher mengurangi risiko cedera serius dari benda jatuh.',
     },
+    {
+      floor: 'floor5',
+      title: 'Kuis Kelas 1 · Posisi Aman',
+      question: 'Apa arti langkah Drop, Cover, Hold On di dalam ruang kelas?',
+      options: [
+        'Berdiri, membuka jendela, lalu melambai ke luar',
+        'Merunduk, berlindung di kolong meja kokoh, dan pegang kaki meja hingga reda',
+        'Berlari berebutan keluar pintu kelas saat guncangan memuncak',
+      ],
+      correctIndex: 1,
+      explanation: 'Drop, Cover, Hold On melindungi tubuh dari benda jatuh sampai guncangan berhenti.',
+    },
   ],
   floor3: [
     {
@@ -563,6 +639,18 @@ const EXTRA_STUDENT_QUIZZES: Record<StudentQuizStageKey, FloorQuizQuestion[]> = 
       correctIndex: 1,
       explanation: 'Evakuasi yang tenang dan saling mengajak membantu semua siswa selamat bersama.',
     },
+    {
+      floor: 'floor3',
+      title: 'Kuis Koridor · Tertib Berjalan',
+      question: 'Mengapa siswa tidak boleh berlari saling dorong di koridor sekolah saat evakuasi?',
+      options: [
+        'Karena bisa memicu terjatuh dan terinjak di pintu keluar',
+        'Supaya sepatu sekolah tidak cepat kotor',
+        'Karena bel sekolah belum berbunyi tiga kali',
+      ],
+      correctIndex: 0,
+      explanation: 'Berjalan cepat namun tertib menjaga jalur keluar tetap lancar dan aman bagi semua.',
+    },
   ],
   floor1: [
     {
@@ -576,6 +664,18 @@ const EXTRA_STUDENT_QUIZZES: Record<StudentQuizStageKey, FloorQuizQuestion[]> = 
       ],
       correctIndex: 1,
       explanation: 'Gempa susulan bisa terjadi kapan saja; tetap tunggu arahan di Titik Kumpul.',
+    },
+    {
+      floor: 'floor1',
+      title: 'Kuis Lapangan · Pendataan Kelas',
+      question: 'Setibanya di Titik Kumpul lapangan sekolah, hal penting apa yang harus dilakukan?',
+      options: [
+        'Langsung pulang sendiri tanpa melapor ke guru',
+        'Berbaris per kelas agar guru dapat mengecek kehadiran semua siswa',
+        'Bermain di dekat tembok pagar yang retak',
+      ],
+      correctIndex: 1,
+      explanation: 'Pendataan kehadiran membantu memastikan tidak ada teman yang masih tertinggal di dalam.',
     },
   ],
 };

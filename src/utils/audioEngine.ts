@@ -55,6 +55,214 @@ export function computeMagnitudeRumbleParams(
   };
 }
 
+export interface WindCreakParams {
+  windLowGain: number;
+  windHighGain: number;
+  windLowHz: number;
+  windHighHz: number;
+  windQ: number;
+  creakActive: boolean;
+  creakIntervalSec: number;
+  creakIntensity: number;
+}
+
+/**
+ * Pure helper mapping magnitude, shaking intensity, and time to sweeping strong wind
+ * bandpass filters/gains and structural creak cadence.
+ */
+export function computeWindCreakParams(
+  magnitude: number,
+  intensity: number,
+  elapsedSec: number,
+): WindCreakParams {
+  const safeInt = Math.max(0, Math.min(1.5, Number.isFinite(intensity) ? intensity : 0));
+  const safeMag = Math.max(0, Number.isFinite(magnitude) ? magnitude : 0);
+  const safeTime = Math.max(0, Number.isFinite(elapsedSec) ? elapsedSec : 0);
+  const magNorm = Math.min(1, safeMag / 9.1);
+  const activeWind = safeInt > 0.04;
+
+  // Dual non-repeating gust envelopes
+  const gustSlow = 0.5 + 0.5 * Math.sin(safeTime * 0.43 + Math.cos(safeTime * 0.19) * 0.8);
+  const gustFast = 0.5 + 0.5 * Math.cos(safeTime * 0.97 + Math.sin(safeTime * 0.31) * 0.7);
+  const gustMul = 0.48 + gustSlow * 0.42 + gustFast * 0.24;
+
+  const baseWind = activeWind ? Math.min(1, (safeInt - 0.03) * 1.15) * (0.58 + magNorm * 0.52) : 0;
+  const windLowGain = activeWind ? Math.min(0.24, baseWind * 0.135 * gustMul) : 0;
+  const windHighGain = activeWind ? Math.min(0.14, baseWind * 0.072 * (0.4 + gustFast * 0.8)) : 0;
+
+  const windLowHz = 185 + gustSlow * 215 + safeInt * 95 + magNorm * 65;
+  const windHighHz = 680 + gustFast * 560 + safeInt * 280;
+  const windQ = 2.6 + gustSlow * 2.1;
+
+  const creakActive = safeInt > 0.14;
+  const creakIntervalSec = creakActive
+    ? Math.max(0.95, 3.6 - safeInt * 1.9 - magNorm * 0.75)
+    : 4.5;
+  const creakIntensity = creakActive
+    ? Math.max(0.32, Math.min(1.15, 0.34 + safeInt * 0.62 + magNorm * 0.22))
+    : 0;
+
+  return {
+    windLowGain,
+    windHighGain,
+    windLowHz,
+    windHighHz,
+    windQ,
+    creakActive,
+    creakIntervalSec,
+    creakIntensity,
+  };
+}
+
+export type StructuralAudioProfile = 'office' | 'school' | 'house';
+export type MaterialStressKind = 'wood_creak' | 'concrete_groan' | 'steel_stress' | 'glass_rattle';
+
+export interface StructuralStressAudioParams {
+  active: boolean;
+  shudderActive: boolean;
+  shudderIntervalSec: number;
+  shudderGain: number;
+  shudderFreqHz: number;
+  creakIntervalSec: number;
+  creakIntensity: number;
+  pitchMul: number;
+  magNorm: number;
+}
+
+/**
+ * Pure helper mapping selected earthquake magnitude, live shaking intensity, and building profile
+ * to periodic structural slab shudders and material-creak cadence/pitch.
+ */
+export function computeStructuralStressAudioParams(
+  magnitude: number,
+  intensity: number,
+  profile: StructuralAudioProfile = 'office',
+): StructuralStressAudioParams {
+  const safeInt = Math.max(0, Math.min(1.5, Number.isFinite(intensity) ? intensity : 0));
+  const safeMag = Math.max(0, Number.isFinite(magnitude) ? magnitude : 0);
+  const magNorm = Math.min(1, safeMag / 9.1);
+  const active = safeInt > 0.12;
+
+  const profilePitch = profile === 'office' ? 0.86 : profile === 'school' ? 0.98 : 1.1;
+  const pitchMul = Math.max(0.68, profilePitch * (1.12 - magNorm * 0.28));
+
+  const shudderActive = safeInt > 0.2 && safeMag >= 5.2;
+  const shudderIntervalSec = shudderActive
+    ? Math.max(1.15, 4.1 - magNorm * 1.9 - safeInt * 0.95)
+    : 5.0;
+  const shudderGain = shudderActive
+    ? Math.min(0.42, (0.09 + safeInt * 0.18) * (0.55 + magNorm * 0.72) * (profile === 'office' ? 1.08 : profile === 'school' ? 0.96 : 0.88))
+    : 0;
+  const shudderFreqHz = Math.max(32, (74 - magNorm * 32) * (profile === 'office' ? 0.88 : profile === 'school' ? 0.98 : 1.08));
+
+  const creakIntervalSec = active
+    ? Math.max(0.72, 3.2 - safeInt * 1.45 - magNorm * 0.92)
+    : 4.5;
+  const creakIntensity = active
+    ? Math.max(0.28, Math.min(1.22, 0.26 + safeInt * 0.56 + magNorm * 0.34))
+    : 0;
+
+  return {
+    active,
+    shudderActive,
+    shudderIntervalSec,
+    shudderGain,
+    shudderFreqHz,
+    creakIntervalSec,
+    creakIntensity,
+    pitchMul,
+    magNorm,
+  };
+}
+
+/**
+ * Deterministic selector choosing a realistic material creak sound based on building structure
+ * and normalized earthquake magnitude (M 0..9.1).
+ */
+export function pickMaterialStress(
+  profile: StructuralAudioProfile,
+  magNorm: number,
+  roll01: number,
+): MaterialStressKind {
+  const m = Math.max(0, Math.min(1, Number.isFinite(magNorm) ? magNorm : 0));
+  const r = Math.max(0, Math.min(0.9999, Number.isFinite(roll01) ? roll01 : 0));
+  const glassChance = m >= 0.7 ? 0.18 + (m - 0.7) * 0.25 : m >= 0.55 ? 0.08 : 0.0;
+  if (r < glassChance) return 'glass_rattle';
+  const scaled = (r - glassChance) / Math.max(0.01, 1 - glassChance);
+
+  if (profile === 'house') {
+    if (scaled < 0.62) return 'wood_creak';
+    if (scaled < 0.88) return 'concrete_groan';
+    return 'steel_stress';
+  }
+  if (profile === 'school') {
+    if (scaled < 0.44) return 'concrete_groan';
+    if (scaled < 0.82) return 'wood_creak';
+    return 'steel_stress';
+  }
+  // office: reinforced concrete & steel frame high-rise
+  if (scaled < 0.52) return 'concrete_groan';
+  if (scaled < 0.86) return 'steel_stress';
+  return 'wood_creak';
+}
+
+export interface CriticalStressAudioParams {
+  heartbeatActive: boolean;
+  heartbeatIntervalSec: number;
+  heartbeatGain: number;
+  breathActive: boolean;
+  breathIntervalSec: number;
+  breathGain: number;
+  breathDurationSec: number;
+}
+
+/**
+ * Pure helper mapping player HP (0..100) and shaking intensity (0..1.5) to
+ * accelerating heartbeat thumps and tense inhale/exhale breathing cues.
+ */
+export function computeCriticalStressAudioParams(
+  health: number,
+  intensity = 0,
+): CriticalStressAudioParams {
+  const safeHp = Math.max(0, Math.min(100, Number.isFinite(health) ? health : 100));
+  const safeInt = Math.max(0, Math.min(1.5, Number.isFinite(intensity) ? intensity : 0));
+
+  const lowHp = safeHp < 45;
+  const hpNorm = lowHp ? safeHp / 45 : 1; // 0 (critical) -> 1 (threshold)
+  const hpUrgency = lowHp ? 1 - hpNorm : 0;
+
+  const heartbeatActive = lowHp || safeInt > 0.8;
+  const heartbeatIntervalSec = lowHp
+    ? Math.max(0.4, 0.92 - hpUrgency * 0.52)
+    : 0.72;
+  const heartbeatGain = lowHp
+    ? Math.min(0.44, 0.14 + hpUrgency * 0.3)
+    : 0.12;
+
+  const breathActive = safeHp < 42;
+  const breathNorm = breathActive ? safeHp / 42 : 1;
+  const breathUrgency = breathActive ? 1 - breathNorm : 0;
+  const breathIntervalSec = breathActive
+    ? Math.max(1.25, 2.55 - breathUrgency * 1.3)
+    : 3.0;
+  const breathGain = breathActive
+    ? Math.min(0.115, 0.036 + breathUrgency * 0.079)
+    : 0;
+  const breathDurationSec = breathActive
+    ? Math.max(0.42, 0.78 - breathUrgency * 0.34)
+    : 0.6;
+
+  return {
+    heartbeatActive,
+    heartbeatIntervalSec,
+    heartbeatGain,
+    breathActive,
+    breathIntervalSec,
+    breathGain,
+    breathDurationSec,
+  };
+}
+
 export type SirenVariant = 'office_warble' | 'klaxon_pulse' | 'school_bell';
 export type RubbleMaterial = 'plaster' | 'gravel' | 'glass_dust';
 export type NpcPanicType = 'shout' | 'gasp' | 'call' | 'pant';
@@ -307,6 +515,12 @@ export class EarthquakeAudioEngine {
   private steamGain: GainNode | null = null;
   private steamFilter: BiquadFilterNode | null = null;
   private steamSource: AudioBufferSourceNode | null = null;
+  private windLowSource: AudioBufferSourceNode | null = null;
+  private windLowFilter: BiquadFilterNode | null = null;
+  private windLowGain: GainNode | null = null;
+  private windHighSource: AudioBufferSourceNode | null = null;
+  private windHighFilter: BiquadFilterNode | null = null;
+  private windHighGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
 
   private sirenOsc: OscillatorNode | null = null;
@@ -321,6 +535,11 @@ export class EarthquakeAudioEngine {
   private paused = false;
   private initialized = false;
   private heartbeatTimer = 0;
+  private breathTimer = 0;
+  private creakTimer = 0;
+  private nextCreakWait = 1.8;
+  private shudderTimer = 0;
+  private nextShudderWait = 2.6;
   private powerWasOn = true;
   private outcomeNodes: Array<{ osc: OscillatorNode; gain: GainNode }> = [];
 
@@ -458,6 +677,47 @@ export class EarthquakeAudioEngine {
 
       this.lfoOscA = lfoA;
       this.lfoOscB = lfoB;
+
+      // Continuous strong wind bed (dual sweeping bandpass drafts)
+      const windLowSrc = ctx.createBufferSource();
+      windLowSrc.buffer = this.noiseBuffer;
+      windLowSrc.loop = true;
+      const windLowFilter = ctx.createBiquadFilter();
+      windLowFilter.type = 'bandpass';
+      windLowFilter.frequency.value = 260;
+      windLowFilter.Q.value = 3.2;
+      const windLowGain = ctx.createGain();
+      windLowGain.gain.value = 0.0;
+      windLowSrc.connect(windLowFilter);
+      windLowFilter.connect(windLowGain);
+      windLowGain.connect(master);
+      const windReverbSend = ctx.createGain();
+      windReverbSend.gain.value = 0.24;
+      windLowGain.connect(windReverbSend);
+      windReverbSend.connect(reverb);
+      windLowSrc.start();
+
+      this.windLowSource = windLowSrc;
+      this.windLowFilter = windLowFilter;
+      this.windLowGain = windLowGain;
+
+      const windHighSrc = ctx.createBufferSource();
+      windHighSrc.buffer = this.noiseBuffer;
+      windHighSrc.loop = true;
+      const windHighFilter = ctx.createBiquadFilter();
+      windHighFilter.type = 'bandpass';
+      windHighFilter.frequency.value = 960;
+      windHighFilter.Q.value = 2.0;
+      const windHighGain = ctx.createGain();
+      windHighGain.gain.value = 0.0;
+      windHighSrc.connect(windHighFilter);
+      windHighFilter.connect(windHighGain);
+      windHighGain.connect(master);
+      windHighSrc.start();
+
+      this.windHighSource = windHighSrc;
+      this.windHighFilter = windHighFilter;
+      this.windHighGain = windHighGain;
 
       // High-frequency metallic / glass rattle layer
       const rattleSource = ctx.createBufferSource();
@@ -628,10 +888,15 @@ export class EarthquakeAudioEngine {
     silenceGain(this.rattleGain);
     silenceGain(this.humGain);
     silenceGain(this.steamGain);
+    silenceGain(this.windLowGain);
+    silenceGain(this.windHighGain);
     silenceGain(this.sirenGain);
     silenceGain(this.sirenSubGain);
     this.sirenBurstUntil = 0;
     this.heartbeatTimer = 0;
+    this.breathTimer = 0;
+    this.creakTimer = 0;
+    this.shudderTimer = 0;
   }
 
   public stopAll(suspendCtx = false): void {
@@ -661,6 +926,7 @@ export class EarthquakeAudioEngine {
     health: number,
     isPlaying: boolean,
     magnitude = 0,
+    structuralProfile: StructuralAudioProfile = 'office',
   ): void {
     if (!this.ctx || !this.initialized) return;
     const now = this.ctx.currentTime;
@@ -672,8 +938,12 @@ export class EarthquakeAudioEngine {
       this.rattleGain?.gain.setTargetAtTime(0, now, 0.12);
       this.humGain?.gain.setTargetAtTime(0, now, 0.12);
       this.steamGain?.gain.setTargetAtTime(0, now, 0.1);
+      this.windLowGain?.gain.setTargetAtTime(0, now, 0.14);
+      this.windHighGain?.gain.setTargetAtTime(0, now, 0.14);
       this.sirenGain?.gain.setTargetAtTime(0, now, 0.1);
       this.sirenSubGain?.gain.setTargetAtTime(0, now, 0.1);
+      this.creakTimer = 0;
+      this.shudderTimer = 0;
       return;
     }
 
@@ -724,6 +994,53 @@ export class EarthquakeAudioEngine {
       this.rattleGain.gain.setTargetAtTime(rattleTarget, now, 0.08);
     }
 
+    // Sweeping strong wind gusts & dynamic magnitude-scaled building shudder + material creaks
+    const envFx = computeWindCreakParams(magnitude, intensity, now);
+    const stressStruct = computeStructuralStressAudioParams(magnitude, intensity, structuralProfile);
+    if (this.windLowGain && this.windLowFilter) {
+      this.windLowFilter.frequency.setTargetAtTime(envFx.windLowHz, now, 0.16);
+      this.windLowFilter.Q.setTargetAtTime(envFx.windQ, now, 0.18);
+      this.windLowGain.gain.setTargetAtTime(envFx.windLowGain, now, 0.16);
+    }
+    if (this.windHighGain && this.windHighFilter) {
+      this.windHighFilter.frequency.setTargetAtTime(envFx.windHighHz, now, 0.14);
+      this.windHighGain.gain.setTargetAtTime(envFx.windHighGain, now, 0.16);
+    }
+    if (stressStruct.shudderActive) {
+      this.shudderTimer += dt;
+      if (this.shudderTimer >= this.nextShudderWait) {
+        this.shudderTimer = 0;
+        this.nextShudderWait = stressStruct.shudderIntervalSec * (0.76 + Math.random() * 0.5);
+        const pan = (Math.random() - 0.5) * 0.9;
+        this.playBuildingShudder(
+          stressStruct.shudderFreqHz * (0.9 + Math.random() * 0.2),
+          stressStruct.shudderGain * (0.86 + Math.random() * 0.28),
+          pan,
+        );
+      }
+    } else {
+      this.shudderTimer = 0;
+      this.nextShudderWait = Math.min(this.nextShudderWait, 1.8);
+    }
+    if (stressStruct.active) {
+      this.creakTimer += dt;
+      if (this.creakTimer >= this.nextCreakWait) {
+        this.creakTimer = 0;
+        this.nextCreakWait = stressStruct.creakIntervalSec * (0.72 + Math.random() * 0.58);
+        const pan = (Math.random() - 0.5) * 1.55;
+        const material = pickMaterialStress(structuralProfile, stressStruct.magNorm, Math.random());
+        this.playSpatialCreak(
+          pan,
+          stressStruct.creakIntensity * (0.84 + Math.random() * 0.32),
+          material,
+          stressStruct.pitchMul,
+        );
+      }
+    } else {
+      this.creakTimer = 0;
+      this.nextCreakWait = Math.min(this.nextCreakWait, 1.4);
+    }
+
     const powerOn = powerState !== 'emergency';
     if (this.powerWasOn && !powerOn) {
       this.playPowerRelayClick();
@@ -740,18 +1057,26 @@ export class EarthquakeAudioEngine {
       this.humGain.gain.setTargetAtTime(humTarget, now, 0.025);
     }
 
-    // Dynamic heartbeat when HP < 30% (intense & accelerating) or during peak shaking
-    if (health < 30 || intensity > 0.8) {
-      const hpRatio = health < 30 ? Math.max(0, health / 30) : 1;
-      const rate = health < 30 ? 0.44 + hpRatio * 0.34 : 0.72;
+    // Dynamic heartbeat & tense breathing when HP is critical (< 45 / < 42) or peak shaking
+    const stressFx = computeCriticalStressAudioParams(health, intensity);
+    if (stressFx.heartbeatActive) {
       this.heartbeatTimer += dt;
-      if (this.heartbeatTimer >= rate) {
+      if (this.heartbeatTimer >= stressFx.heartbeatIntervalSec) {
         this.heartbeatTimer = 0;
-        const vol = health < 30 ? 0.38 - hpRatio * 0.14 : 0.12;
-        this.playHeartbeat(Math.min(0.42, vol));
+        this.playHeartbeat(stressFx.heartbeatGain);
       }
     } else {
       this.heartbeatTimer = 0;
+    }
+
+    if (stressFx.breathActive) {
+      this.breathTimer += dt;
+      if (this.breathTimer >= stressFx.breathIntervalSec) {
+        this.breathTimer = 0;
+        this.playTenseBreath(stressFx.breathGain, stressFx.breathDurationSec);
+      }
+    } else {
+      this.breathTimer = 0;
     }
   }
 
@@ -813,50 +1138,204 @@ export class EarthquakeAudioEngine {
     }
   }
 
-  public playSpatialCreak(pan = 0, intensity = 0.65): void {
+  public playBuildingShudder(freqHz = 48, gain = 0.22, pan = 0): void {
     if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted || this.paused) return;
     const now = this.ctx.currentTime;
-    const inten = Math.max(0.25, Math.min(1.2, intensity));
-    const baseFreq = 76 + Math.random() * 58;
+    const safeFreq = Math.max(24, Math.min(95, freqHz));
+    const safeGain = Math.max(0.02, Math.min(0.45, gain));
 
-    // Low straining beam / timber groan
+    // Deep structural slab/frame jolt
+    const sub = this.ctx.createOscillator();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(safeFreq * 1.25, now);
+    sub.frequency.exponentialRampToValueAtTime(safeFreq * 0.52, now + 0.55);
+
+    const subGain = this.ctx.createGain();
+    subGain.gain.setValueAtTime(0.001, now);
+    subGain.gain.linearRampToValueAtTime(safeGain, now + 0.06);
+    subGain.gain.exponentialRampToValueAtTime(0.001, now + 0.62);
+
+    sub.connect(subGain);
+    this.connectSpatialOutput(subGain, pan * 0.6, true);
+    sub.start(now);
+    sub.stop(now + 0.65);
+
+    // Low-passed building rumble groan
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(160 + safeFreq * 1.4, now);
+    lp.frequency.exponentialRampToValueAtTime(58, now + 0.78);
+    lp.Q.value = 1.8;
+
+    const nGain = this.ctx.createGain();
+    nGain.gain.setValueAtTime(0.001, now);
+    nGain.gain.linearRampToValueAtTime(safeGain * 0.65, now + 0.08);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.82);
+
+    noise.connect(lp);
+    lp.connect(nGain);
+    this.connectSpatialOutput(nGain, pan, true);
+    noise.start(now, Math.random() * 1.1, 0.85);
+  }
+
+  public playSpatialCreak(
+    pan = 0,
+    intensity = 0.65,
+    material: MaterialStressKind = 'concrete_groan',
+    pitchMul = 1.0,
+  ): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted || this.paused) return;
+    const now = this.ctx.currentTime;
+    const inten = Math.max(0.25, Math.min(1.25, intensity));
+    const pm = Math.max(0.6, Math.min(1.4, pitchMul));
+
+    if (material === 'glass_rattle') {
+      // Rapid high-frequency windowpane vibration bursts
+      const bursts = inten > 0.75 ? 3 : 2;
+      for (let i = 0; i < bursts; i++) {
+        const start = now + i * (0.07 + Math.random() * 0.05);
+        const src = this.ctx.createBufferSource();
+        src.buffer = this.noiseBuffer;
+        const bp = this.ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.value = (2600 + Math.random() * 1400) * pm;
+        bp.Q.value = 8.5;
+        const g = this.ctx.createGain();
+        g.gain.setValueAtTime(0.001, start);
+        g.gain.linearRampToValueAtTime(0.048 * inten, start + 0.012);
+        g.gain.exponentialRampToValueAtTime(0.001, start + 0.095);
+        src.connect(bp);
+        bp.connect(g);
+        this.connectSpatialOutput(g, pan, true);
+        src.start(start, Math.random() * 1.2, 0.11);
+      }
+      return;
+    }
+
+    if (material === 'wood_creak') {
+      // Organic stick-slip timber creak with higher formant snap
+      const baseFreq = (118 + Math.random() * 72) * pm;
+      const groan = this.ctx.createOscillator();
+      groan.type = 'sawtooth';
+      groan.frequency.setValueAtTime(baseFreq, now);
+      groan.frequency.linearRampToValueAtTime(baseFreq * (1.14 + Math.random() * 0.24), now + 0.18);
+      groan.frequency.linearRampToValueAtTime(baseFreq * 0.76, now + 0.44);
+
+      const gFilter = this.ctx.createBiquadFilter();
+      gFilter.type = 'bandpass';
+      gFilter.frequency.setValueAtTime((480 + Math.random() * 260) * pm, now);
+      gFilter.Q.value = 7.2;
+
+      const gGain = this.ctx.createGain();
+      gGain.gain.setValueAtTime(0.001, now);
+      gGain.gain.linearRampToValueAtTime(0.095 * inten, now + 0.05);
+      gGain.gain.exponentialRampToValueAtTime(0.001, now + 0.48);
+
+      groan.connect(gFilter);
+      gFilter.connect(gGain);
+      this.connectSpatialOutput(gGain, pan, true);
+      groan.start(now);
+      groan.stop(now + 0.5);
+
+      const snap = this.ctx.createBufferSource();
+      snap.buffer = this.noiseBuffer;
+      const sFilter = this.ctx.createBiquadFilter();
+      sFilter.type = 'bandpass';
+      sFilter.frequency.value = (1450 + Math.random() * 750) * pm;
+      sFilter.Q.value = 4.6;
+      const sGain = this.ctx.createGain();
+      sGain.gain.setValueAtTime(0.001, now + 0.11);
+      sGain.gain.linearRampToValueAtTime(0.068 * inten, now + 0.125);
+      sGain.gain.exponentialRampToValueAtTime(0.001, now + 0.23);
+      snap.connect(sFilter);
+      sFilter.connect(sGain);
+      this.connectSpatialOutput(sGain, pan, true);
+      snap.start(now + 0.11, Math.random() * 1.2, 0.15);
+      return;
+    }
+
+    if (material === 'steel_stress') {
+      // Bowed metallic rebar / structural I-beam groan
+      const baseFreq = (132 + Math.random() * 68) * pm;
+      const metal = this.ctx.createOscillator();
+      metal.type = 'triangle';
+      metal.frequency.setValueAtTime(baseFreq, now);
+      metal.frequency.exponentialRampToValueAtTime(baseFreq * (0.66 + Math.random() * 0.18), now + 0.72);
+      const mFilter = this.ctx.createBiquadFilter();
+      mFilter.type = 'bandpass';
+      mFilter.frequency.setValueAtTime(baseFreq * 2.8, now);
+      mFilter.frequency.linearRampToValueAtTime(baseFreq * 1.9, now + 0.68);
+      mFilter.Q.value = 9.5;
+      const mGain = this.ctx.createGain();
+      mGain.gain.setValueAtTime(0.001, now);
+      mGain.gain.linearRampToValueAtTime(0.062 * inten, now + 0.14);
+      mGain.gain.exponentialRampToValueAtTime(0.001, now + 0.76);
+      metal.connect(mFilter);
+      mFilter.connect(mGain);
+      this.connectSpatialOutput(mGain, pan, true);
+      metal.start(now);
+      metal.stop(now + 0.78);
+
+      const scrape = this.ctx.createOscillator();
+      scrape.type = 'sawtooth';
+      scrape.frequency.setValueAtTime(baseFreq * 0.5, now + 0.04);
+      scrape.frequency.linearRampToValueAtTime(baseFreq * 0.42, now + 0.62);
+      const scFilter = this.ctx.createBiquadFilter();
+      scFilter.type = 'bandpass';
+      scFilter.frequency.value = baseFreq * 2.2;
+      scFilter.Q.value = 5.2;
+      const scGain = this.ctx.createGain();
+      scGain.gain.setValueAtTime(0.001, now + 0.04);
+      scGain.gain.linearRampToValueAtTime(0.042 * inten, now + 0.16);
+      scGain.gain.exponentialRampToValueAtTime(0.001, now + 0.64);
+      scrape.connect(scFilter);
+      scFilter.connect(scGain);
+      this.connectSpatialOutput(scGain, pan, true);
+      scrape.start(now + 0.04);
+      scrape.stop(now + 0.66);
+      return;
+    }
+
+    // Default: concrete_groan — heavy low-frequency beam grinding + dry plaster stress
+    const baseFreq = (70 + Math.random() * 52) * pm;
     const groan = this.ctx.createOscillator();
     groan.type = 'sawtooth';
     groan.frequency.setValueAtTime(baseFreq, now);
-    groan.frequency.linearRampToValueAtTime(baseFreq * (0.82 + Math.random() * 0.28), now + 0.35);
-    groan.frequency.linearRampToValueAtTime(baseFreq * 0.68, now + 0.62);
+    groan.frequency.linearRampToValueAtTime(baseFreq * (0.8 + Math.random() * 0.24), now + 0.38);
+    groan.frequency.linearRampToValueAtTime(baseFreq * 0.64, now + 0.7);
 
     const gFilter = this.ctx.createBiquadFilter();
     gFilter.type = 'bandpass';
-    gFilter.frequency.setValueAtTime(240 + Math.random() * 210, now);
-    gFilter.Q.value = 5.4;
+    gFilter.frequency.setValueAtTime((210 + Math.random() * 190) * pm, now);
+    gFilter.Q.value = 5.2;
 
     const gGain = this.ctx.createGain();
     gGain.gain.setValueAtTime(0.001, now);
-    gGain.gain.linearRampToValueAtTime(0.11 * inten, now + 0.09);
-    gGain.gain.exponentialRampToValueAtTime(0.001, now + 0.66);
+    gGain.gain.linearRampToValueAtTime(0.115 * inten, now + 0.09);
+    gGain.gain.exponentialRampToValueAtTime(0.001, now + 0.74);
 
     groan.connect(gFilter);
     gFilter.connect(gGain);
     this.connectSpatialOutput(gGain, pan, true);
     groan.start(now);
-    groan.stop(now + 0.68);
+    groan.stop(now + 0.76);
 
-    // Subtle dry drywall/wood stress snap
-    const snap = this.ctx.createBufferSource();
-    snap.buffer = this.noiseBuffer;
+    const grit = this.ctx.createBufferSource();
+    grit.buffer = this.noiseBuffer;
     const sFilter = this.ctx.createBiquadFilter();
     sFilter.type = 'bandpass';
-    sFilter.frequency.value = 1150 + Math.random() * 650;
-    sFilter.Q.value = 3.8;
+    sFilter.frequency.value = (920 + Math.random() * 580) * pm;
+    sFilter.Q.value = 3.4;
     const sGain = this.ctx.createGain();
     sGain.gain.setValueAtTime(0.001, now + 0.14);
-    sGain.gain.linearRampToValueAtTime(0.075 * inten, now + 0.16);
-    sGain.gain.exponentialRampToValueAtTime(0.001, now + 0.29);
-    snap.connect(sFilter);
+    sGain.gain.linearRampToValueAtTime(0.078 * inten, now + 0.17);
+    sGain.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
+    grit.connect(sFilter);
     sFilter.connect(sGain);
     this.connectSpatialOutput(sGain, pan, true);
-    snap.start(now + 0.14, Math.random() * 1.2, 0.18);
+    grit.start(now + 0.14, Math.random() * 1.2, 0.22);
   }
 
   public playConcreteCrack(severity = 1, pan = 0): void {
@@ -903,18 +1382,39 @@ export class EarthquakeAudioEngine {
     if (!this.ctx || !this.masterGain || this.muted || this.paused) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
-    osc.type = 'square';
-    osc.frequency.setValueAtTime(240, now);
-    osc.frequency.exponentialRampToValueAtTime(55, now + 0.04);
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(210, now);
+    osc.frequency.exponentialRampToValueAtTime(52, now + 0.045);
+
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(720, now);
 
     const gain = this.ctx.createGain();
-    gain.gain.setValueAtTime(0.16, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.05);
+    gain.gain.setValueAtTime(0.15, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
 
-    osc.connect(gain);
+    osc.connect(lp);
+    lp.connect(gain);
     gain.connect(this.masterGain);
     osc.start(now);
-    osc.stop(now + 0.06);
+    osc.stop(now + 0.065);
+
+    if (this.noiseBuffer) {
+      const snap = this.ctx.createBufferSource();
+      snap.buffer = this.noiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(1650, now);
+      bp.Q.value = 1.6;
+      const nGain = this.ctx.createGain();
+      nGain.gain.setValueAtTime(0.09, now);
+      nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.032);
+      snap.connect(bp);
+      bp.connect(nGain);
+      nGain.connect(this.masterGain);
+      snap.start(now, Math.random() * 1.2, 0.04);
+    }
   }
 
   public playFootstep(isCrouching: boolean): void {
@@ -1166,16 +1666,39 @@ export class EarthquakeAudioEngine {
     if (!this.ctx || !this.masterGain || this.muted || this.paused) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
-    osc.type = 'square';
-    osc.frequency.setValueAtTime(160, now);
-    osc.frequency.exponentialRampToValueAtTime(42, now + 0.09);
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(155, now);
+    osc.frequency.exponentialRampToValueAtTime(40, now + 0.095);
+
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(560, now);
+
     const gain = this.ctx.createGain();
     gain.gain.setValueAtTime(0.24, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
-    osc.connect(gain);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.115);
+
+    osc.connect(lp);
+    lp.connect(gain);
     gain.connect(this.masterGain);
     osc.start(now);
-    osc.stop(now + 0.12);
+    osc.stop(now + 0.125);
+
+    if (this.noiseBuffer) {
+      const latch = this.ctx.createBufferSource();
+      latch.buffer = this.noiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(1320, now);
+      bp.Q.value = 1.8;
+      const nGain = this.ctx.createGain();
+      nGain.gain.setValueAtTime(0.14, now);
+      nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.045);
+      latch.connect(bp);
+      bp.connect(nGain);
+      nGain.connect(this.masterGain);
+      latch.start(now, Math.random() * 1.2, 0.055);
+    }
   }
 
   public playNpcRescueChime(): void {
@@ -1226,7 +1749,7 @@ export class EarthquakeAudioEngine {
       variant,
     );
     const freqTau = variant === 'klaxon_pulse' || variant === 'school_bell' ? 0.018 : 0.05;
-    this.sirenOsc.type = variant === 'school_bell' ? 'square' : 'sawtooth';
+    this.sirenOsc.type = variant === 'school_bell' ? 'triangle' : 'sawtooth';
     this.sirenOsc.frequency.setTargetAtTime(params.frequency, now, freqTau);
     this.sirenSubOsc?.frequency.setTargetAtTime(params.subFrequency, now, freqTau);
     this.sirenFilter.frequency.setTargetAtTime(params.filterCutoff, now, 0.08);
@@ -1254,24 +1777,25 @@ export class EarthquakeAudioEngine {
       for (let i = 0; i < rings; i++) {
         const ringStart = now + i * 0.85;
         const ringLen = 0.62;
-        [1180, 1795, 2580].forEach((freq, idx) => {
+        // Metallic acoustic bell partials (inharmonic bell ratios, zero raw square buzz)
+        [1046, 1795, 2610, 3420].forEach((freq, idx) => {
           if (!this.ctx) return;
           const osc = this.ctx.createOscillator();
-          osc.type = idx === 0 ? 'square' : 'sine';
+          osc.type = idx === 0 ? 'triangle' : 'sine';
           osc.frequency.setValueAtTime(freq, ringStart);
           const lfo = this.ctx.createOscillator();
           lfo.type = 'sine';
-          lfo.frequency.value = 18.5;
+          lfo.frequency.value = 16.5;
           const lfoGain = this.ctx.createGain();
-          lfoGain.gain.value = idx === 0 ? 38 : 65;
+          lfoGain.gain.value = idx === 0 ? 18 : 34;
           lfo.connect(lfoGain);
           lfoGain.connect(osc.frequency);
 
           const gain = this.ctx.createGain();
-          const peak = idx === 0 ? 0.095 : idx === 1 ? 0.065 : 0.032;
+          const peak = idx === 0 ? 0.085 : idx === 1 ? 0.058 : idx === 2 ? 0.032 : 0.018;
           gain.gain.setValueAtTime(0.001, ringStart);
-          gain.gain.linearRampToValueAtTime(peak, ringStart + 0.015);
-          gain.gain.setValueAtTime(peak, ringStart + ringLen - 0.06);
+          gain.gain.linearRampToValueAtTime(peak, ringStart + 0.012);
+          gain.gain.setValueAtTime(peak * 0.85, ringStart + ringLen - 0.08);
           gain.gain.exponentialRampToValueAtTime(0.001, ringStart + ringLen);
 
           osc.connect(gain);
@@ -1407,7 +1931,8 @@ export class EarthquakeAudioEngine {
   }
 
   /**
-   * Procedural vocal formant synthesis modeling terrified NPC shouts, gasps, distress calls, and nervous panting.
+   * Organic non-robotic NPC reaction cues: shaped breath/gasp aspiration and soft human-presence exhale
+   * (zero harsh sawtooth vocoder buzz).
    */
   public playNpcPanicReaction(
     gender: 'male' | 'female' | 'child' = 'female',
@@ -1418,67 +1943,68 @@ export class EarthquakeAudioEngine {
     if (!this.ctx || !this.noiseBuffer || !this.masterGain || this.muted || this.paused) return;
     const now = this.ctx.currentTime;
     const params = computeNpcPanicVocalParams(gender, type, voiceSeed);
+    const dur = Math.max(0.18, Math.min(0.42, params.durationSec * 0.68));
 
-    if (type !== 'pant') {
-      const vocalOsc = this.ctx.createOscillator();
-      vocalOsc.type = 'sawtooth';
-      vocalOsc.frequency.setValueAtTime(params.basePitchHz, now);
-      vocalOsc.frequency.linearRampToValueAtTime(params.peakPitchHz, now + params.durationSec * 0.35);
-      vocalOsc.frequency.exponentialRampToValueAtTime(
-        Math.max(60, params.basePitchHz * 0.85),
-        now + params.durationSec,
+    // Layer 1: Natural breath/gasp aspiration burst (soft filtered noise, never metallic/robotic)
+    const breathRepeats = type === 'pant' ? 2 : 1;
+    const breathAmp = Math.max(0.035, Math.min(0.11, params.aspirationNoiseGain * 1.15));
+    for (let b = 0; b < breathRepeats; b++) {
+      const bStart = now + b * 0.24;
+      const breathSrc = this.ctx.createBufferSource();
+      breathSrc.buffer = this.noiseBuffer;
+
+      const breathBp = this.ctx.createBiquadFilter();
+      breathBp.type = 'bandpass';
+      const startFreq =
+        type === 'gasp'
+          ? gender === 'male'
+            ? 980
+            : 1380
+          : type === 'pant'
+            ? b === 0
+              ? 1480
+              : 1020
+            : gender === 'male'
+              ? 860
+              : 1180;
+      breathBp.frequency.setValueAtTime(startFreq, bStart);
+      breathBp.frequency.exponentialRampToValueAtTime(
+        Math.max(420, startFreq * (type === 'gasp' ? 1.32 : 0.72)),
+        bStart + dur * 0.85,
       );
+      breathBp.Q.value = type === 'pant' ? 1.9 : 1.4;
 
-      const f1 = this.ctx.createBiquadFilter();
-      f1.type = 'bandpass';
-      f1.frequency.setValueAtTime(params.formantF1Hz, now);
-      f1.Q.value = 4.2;
+      const warmLp = this.ctx.createBiquadFilter();
+      warmLp.type = 'lowpass';
+      warmLp.frequency.setValueAtTime(2200, bStart);
 
-      const f2 = this.ctx.createBiquadFilter();
-      f2.type = 'bandpass';
-      f2.frequency.setValueAtTime(params.formantF2Hz, now);
-      f2.Q.value = 5.0;
+      const breathGain = this.ctx.createGain();
+      breathGain.gain.setValueAtTime(0.0008, bStart);
+      breathGain.gain.linearRampToValueAtTime(breathAmp, bStart + 0.045);
+      breathGain.gain.exponentialRampToValueAtTime(0.0008, bStart + dur);
 
-      const vocalGain = this.ctx.createGain();
-      vocalGain.gain.setValueAtTime(0.001, now);
-      vocalGain.gain.linearRampToValueAtTime(params.vocalGain, now + 0.04);
-      vocalGain.gain.exponentialRampToValueAtTime(0.001, now + params.durationSec);
-
-      vocalOsc.connect(f1);
-      vocalOsc.connect(f2);
-      f1.connect(vocalGain);
-      f2.connect(vocalGain);
-
-      this.connectSpatialOutput(vocalGain, pan, true);
-      vocalOsc.start(now);
-      vocalOsc.stop(now + params.durationSec + 0.02);
+      breathSrc.connect(breathBp);
+      breathBp.connect(warmLp);
+      warmLp.connect(breathGain);
+      this.connectSpatialOutput(breathGain, pan, true);
+      breathSrc.start(bStart, Math.random() * 1.5, dur + 0.04);
     }
 
-    if (params.aspirationNoiseGain > 0.01) {
-      const breathRepeats = type === 'pant' ? 2 : 1;
-      for (let b = 0; b < breathRepeats; b++) {
-        const bStart = now + b * 0.28;
-        const breathSrc = this.ctx.createBufferSource();
-        breathSrc.buffer = this.noiseBuffer;
-
-        const breathFilter = this.ctx.createBiquadFilter();
-        breathFilter.type = 'bandpass';
-        breathFilter.frequency.setValueAtTime(
-          type === 'pant' ? (b === 0 ? 1850 : 1250) : 1600,
-          bStart,
-        );
-        breathFilter.Q.value = type === 'pant' ? 2.4 : 1.8;
-
-        const breathGain = this.ctx.createGain();
-        breathGain.gain.setValueAtTime(0.001, bStart);
-        breathGain.gain.linearRampToValueAtTime(params.aspirationNoiseGain, bStart + 0.045);
-        breathGain.gain.exponentialRampToValueAtTime(0.001, bStart + params.durationSec * 0.85);
-
-        breathSrc.connect(breathFilter);
-        breathFilter.connect(breathGain);
-        this.connectSpatialOutput(breathGain, pan, true);
-        breathSrc.start(bStart, Math.random() * 1.5, params.durationSec);
-      }
+    // Layer 2: Subtle muffled rustle / foot-scuff presence cue for urgent reactions (pure soft sine/noise)
+    if (type === 'shout' || type === 'call') {
+      const scuffSrc = this.ctx.createBufferSource();
+      scuffSrc.buffer = this.noiseBuffer;
+      const scuffLp = this.ctx.createBiquadFilter();
+      scuffLp.type = 'lowpass';
+      scuffLp.frequency.setValueAtTime(520, now);
+      const scuffGain = this.ctx.createGain();
+      scuffGain.gain.setValueAtTime(0.0008, now);
+      scuffGain.gain.linearRampToValueAtTime(0.045, now + 0.025);
+      scuffGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.16);
+      scuffSrc.connect(scuffLp);
+      scuffLp.connect(scuffGain);
+      this.connectSpatialOutput(scuffGain, pan, true);
+      scuffSrc.start(now, Math.random() * 1.5, 0.18);
     }
   }
 
@@ -1555,6 +2081,37 @@ export class EarthquakeAudioEngine {
     thump(0.2, volume * 0.72, 54);
   }
 
+  private playTenseBreath(volume: number, durationSec: number): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted || this.paused) return;
+    const now = this.ctx.currentTime;
+    const half = durationSec * 0.48;
+    const phase = (offset: number, dur: number, freqStart: number, freqEnd: number, amp: number) => {
+      if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(freqStart, now + offset);
+      filter.frequency.linearRampToValueAtTime(freqEnd, now + offset + dur);
+      filter.Q.value = 1.9;
+
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.0008, now + offset);
+      gain.gain.linearRampToValueAtTime(amp, now + offset + dur * 0.32);
+      gain.gain.exponentialRampToValueAtTime(0.0008, now + offset + dur);
+
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.masterGain);
+      src.start(now + offset, Math.random() * 1.4, dur + 0.04);
+    };
+
+    // Short sharp inhale followed by softer shaky exhale
+    phase(0, half, 920, 1520, volume * 0.85);
+    phase(half + 0.08, half * 1.15, 1180, 620, volume);
+  }
+
   private createWhiteNoiseBuffer(ctx: AudioContext, seconds: number): AudioBuffer {
     const length = Math.floor(ctx.sampleRate * seconds);
     const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
@@ -1607,6 +2164,8 @@ export class EarthquakeAudioEngine {
       this.brownDeepSource?.stop();
       this.rattleSource?.stop();
       this.steamSource?.stop();
+      this.windLowSource?.stop();
+      this.windHighSource?.stop();
       this.sirenOsc?.stop();
       this.sirenSubOsc?.stop();
       void this.ctx?.close();

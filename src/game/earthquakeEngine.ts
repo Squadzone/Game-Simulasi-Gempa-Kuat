@@ -1,3 +1,5 @@
+import type { HazardMapPoint } from './cascadingHazards';
+
 export type QuakePhase =
   | 'seated_work'
   | 'calm'
@@ -146,6 +148,8 @@ export interface NpcCompanion {
   isProtecting: boolean;
   followSlotIndex: number;
   trailCursor?: number;
+  stuckTimer?: number;
+  steerBias?: 1 | -1;
   role?: NpcRole;
   roleLabel?: string;
   roleSpeedMult?: number;
@@ -174,15 +178,15 @@ export const CHALLENGE_MODES: readonly ChallengeModeConfig[] = [
   {
     id: 'normal',
     label: 'Normal',
-    shortDesc: 'Latihan standar',
+    shortDesc: 'Latihan 5 lantai · 11 rekan',
     badge: 'Standar',
   },
   {
     id: 'time_attack',
     label: 'Time Attack',
-    shortDesc: 'Batas 4 menit',
-    badge: '04:00',
-    timeLimitSec: 240,
+    shortDesc: 'Batas 7 menit',
+    badge: '07:00',
+    timeLimitSec: 420,
   },
   {
     id: 'blackout',
@@ -199,13 +203,13 @@ export const CHALLENGE_MODES: readonly ChallengeModeConfig[] = [
   {
     id: 'random_start',
     label: 'Gempa Acak',
-    shortDesc: 'Lantai acak',
+    shortDesc: 'Lantai acak & sayap',
     badge: 'Acak',
   },
   {
     id: 'student',
     label: 'Mode Sekolah',
-    shortDesc: 'SD · SMP · SMA (Sekolah 1 Lt.)',
+    shortDesc: 'SD · SMP · SMA (8 Kelas · 6 Teman)',
     badge: 'Sekolah',
   },
   {
@@ -235,6 +239,7 @@ export interface StudentGradeConfig {
   badge: string;
   characterScale: number;
   defaultMagnitude: number;
+  speedTargetSec: number;
   description: string;
 }
 
@@ -246,8 +251,9 @@ export const STUDENT_GRADES: readonly StudentGradeConfig[] = [
     badge: 'SD',
     characterScale: 0.78,
     defaultMagnitude: 6.0,
+    speedTargetSec: 210,
     description:
-      'Latihan santai tanpa batas waktu & penalti HP. Belajar berlindung di kolong meja kelas.',
+      'Latihan santai tanpa batas waktu & penalti HP. Panduan suara jelas, kamera halus, ajak teman kelas.',
   },
   {
     id: 'smp',
@@ -256,8 +262,9 @@ export const STUDENT_GRADES: readonly StudentGradeConfig[] = [
     badge: 'SMP',
     characterScale: 0.88,
     defaultMagnitude: 6.0,
+    speedTargetSec: 180,
     description:
-      'Latihan di sekolah 8 kelas: lewati koridor yang terhalang, matikan listrik, dan bawa P3K UKS.',
+      'Sekolah 8 kelas: lewati koridor terhalang, matikan listrik, bawa P3K UKS, dan bantu teman.',
   },
   {
     id: 'sma',
@@ -266,8 +273,9 @@ export const STUDENT_GRADES: readonly StudentGradeConfig[] = [
     badge: 'SMA',
     characterScale: 0.96,
     defaultMagnitude: 6.0,
+    speedTargetSec: 150,
     description:
-      'Evakuasi lengkap sekolah: ajak seluruh teman kelas menuju Titik Kumpul lapangan.',
+      'Evakuasi lengkap 8 kelas: amankan bahaya dan ajak 6 teman kelas menuju Titik Kumpul lapangan.',
   },
 ];
 
@@ -307,63 +315,63 @@ export interface FloorQuizQuestion {
 export const FLOOR_QUIZ_BANK: Record<FloorId, FloorQuizQuestion> = {
   floor5: {
     floor: 'floor5',
-    title: 'Kuis Evakuasi · Lt. 5',
-    question: 'Apa tindakan paling aman saat guncangan kuat masih berlangsung di kantor?',
+    title: 'Kuis · Lt. 5',
+    question: 'Tindakan paling aman saat guncangan kuat berlangsung di kantor?',
     options: [
-      'Berlari secepat mungkin ke arah lift',
+      'Berlari ke arah lift',
       'Merunduk di bawah meja kokoh & lindungi kepala',
-      'Berdiri dekat kaca jendela agar mudah terlihat',
+      'Berdiri dekat jendela kaca',
     ],
     correctIndex: 1,
-    explanation: 'Prinsip Drop, Cover, Hold On melindungi kepala dan leher dari benda jatuh serta pecahan kaca.',
+    explanation: 'Berlindung di bawah meja melindungi kepala dari benda jatuh dan kaca.',
   },
   floor4: {
     floor: 'floor4',
-    title: 'Kuis Evakuasi · Lt. 4',
-    question: 'Mengapa lift dilarang keras digunakan selama atau sesudah gempa?',
+    title: 'Kuis · Lt. 4',
+    question: 'Mengapa lift dilarang dipakai saat atau sesudah gempa?',
     options: [
       'Listrik bisa padam dan rel lift berisiko terjepit',
-      'Lift hanya diperuntukkan bagi tamu lantai satu',
-      'Lift bergerak terlalu cepat saat guncangan reda',
+      'Lift hanya untuk tamu lantai satu',
+      'Lift bergerak terlalu cepat',
     ],
     correctIndex: 0,
-    explanation: 'Kerusakan listrik dan pergeseran rel membuat lift sangat rawan macet. Selalu gunakan tangga darurat.',
+    explanation: 'Listrik padam dan rel bergeser membuat lift rawan macet. Pakai tangga darurat.',
   },
   floor3: {
     floor: 'floor3',
-    title: 'Kuis Evakuasi · Lt. 3',
-    question: 'Langkah pertama saat melewati area dapur/kafetaria pascagempa adalah?',
+    title: 'Kuis · Lt. 3',
+    question: 'Langkah pertama saat melewati dapur pascagempa?',
     options: [
-      'Menyalakan lampu utama agar terlihat jelas',
+      'Menyalakan lampu utama',
       'Mematikan kompor dan menutup katup gas/uap',
-      'Menggunakan air untuk menyiram panel listrik',
+      'Menyiram panel listrik dengan air',
     ],
     correctIndex: 1,
-    explanation: 'Memutus sumber panas dan uap/gas mencegah kebakaran sekunder serta luka bakar pada rombongan.',
+    explanation: 'Memutus sumber panas dan gas mencegah kebakaran sekunder.',
   },
   floor2: {
     floor: 'floor2',
-    title: 'Kuis Evakuasi · Lt. 2',
-    question: 'Jika menemukan genangan air dekat kabel listrik putus di koridor, apa yang dilakukan?',
+    title: 'Kuis · Lt. 2',
+    question: 'Ada genangan air dekat kabel listrik putus. Apa yang dilakukan?',
     options: [
-      'Melangkah cepat melewati bagian tengah genangan',
-      'Memegang dinding logam sambil melompatinya',
-      'Matikan panel MCB terlebih dahulu & hindari genangan',
+      'Melangkah cepat melewati genangan',
+      'Memegang dinding logam sambil melompat',
+      'Matikan MCB terlebih dahulu & hindari genangan',
     ],
     correctIndex: 2,
-    explanation: 'Air menghantarkan listrik. Putus sumber daya dari MCB agar tidak terjadi sengatan listrik fatal.',
+    explanation: 'Air menghantarkan listrik. Putus daya dari MCB untuk cegah sengatan.',
   },
   floor1: {
     floor: 'floor1',
-    title: 'Kuis Evakuasi · Lt. 1',
-    question: 'Setelah keluar dari gedung menuju halaman, di mana posisi berkumpul yang benar?',
+    title: 'Kuis · Lt. 1',
+    question: 'Di mana posisi berkumpul yang benar setelah keluar gedung?',
     options: [
-      'Tepat di depan pintu keluar bawah kanopi gedung',
+      'Di depan pintu bawah kanopi gedung',
       'Di Titik Kumpul terbuka, jauh dari bangunan & kabel',
       'Di samping tiang listrik dan pohon besar',
     ],
     correctIndex: 1,
-    explanation: 'Area terbuka menjauhkan penghuni dari potensi reruntuhan fasad, kaca, pohon tumbang, dan kabel putus.',
+    explanation: 'Area terbuka aman dari reruntuhan kaca, pohon tumbang, dan kabel putus.',
   },
 };
 
@@ -376,115 +384,115 @@ export const STUDENT_QUIZ_BANK: Record<
   sd: {
     floor5: {
       floor: 'floor5',
-      title: 'Kuis Kelas 1 · Saat Gempa (SD)',
-      question: 'Kalau kelas tiba-tiba bergoyang saat belajar, apa yang paling aman kamu lakukan?',
+      title: 'Kuis Kelas 1 (SD)',
+      question: 'Kalau kelas tiba-tiba bergoyang, apa yang kamu lakukan?',
       options: [
         'Berlari keluar kelas sambil berteriak',
-        'Masuk ke bawah meja kelas, lindungi kepala & pegang kaki meja',
-        'Berdiri melihat keluar jendela kaca kelas',
+        'Masuk bawah meja, lindungi kepala & pegang kaki meja',
+        'Berdiri melihat keluar jendela kaca',
       ],
       correctIndex: 1,
-      explanation: 'Merunduk di bawah meja melindungi kepala dari barang jatuh sampai guncangan berhenti.',
+      explanation: 'Merunduk di bawah meja melindungi kepala sampai guncangan berhenti.',
     },
     floor3: {
       floor: 'floor3',
-      title: 'Kuis Koridor · Jalur Aman (SD)',
-      question: 'Jika koridor terhalang rak buku jatuh dan ada kaca pecah, kita lewat mana?',
+      title: 'Kuis Koridor (SD)',
+      question: 'Koridor ada rak jatuh dan pecahan kaca. Kita lewat mana?',
       options: [
-        'Melompati rak buku dan berlari di atas pecahan kaca',
-        'Pilih sisi koridor yang bersih dan hindari pecahan kaca',
-        'Diam saja di dalam ruangan yang gelap',
+        'Lari di atas pecahan kaca',
+        'Pilih sisi koridor yang bersih dari kaca',
+        'Diam di ruangan gelap',
       ],
       correctIndex: 1,
-      explanation: 'Memilih jalur sisi koridor yang bersih mencegah kaki terluka pecahan kaca.',
+      explanation: 'Lewat sisi yang bersih agar kaki tidak terluka pecahan kaca.',
     },
     floor1: {
       floor: 'floor1',
-      title: 'Kuis Lapangan · Titik Kumpul (SD)',
-      question: 'Sesampainya di halaman luar kelas, di mana tempat paling aman berkumpul?',
+      title: 'Kuis Lapangan (SD)',
+      question: 'Di halaman luar, tempat paling aman berkumpul adalah?',
       options: [
-        'Di tanda hijau Titik Kumpul tengah lapangan sekolah',
-        'Tepat di bawah atap kaca atau di samping tiang listrik',
-        'Masuk lagi ke kelas untuk mengambil mainan',
+        'Titik Kumpul hijau di tengah lapangan',
+        'Di bawah atap kaca atau samping tiang listrik',
+        'Masuk lagi ke kelas ambil mainan',
       ],
       correctIndex: 0,
-      explanation: 'Tunggu di Titik Kumpul lapangan sekolah bersama guru dan teman-teman.',
+      explanation: 'Tunggu di Titik Kumpul lapangan bersama guru dan teman.',
     },
   },
   smp: {
     floor5: {
       floor: 'floor5',
-      title: 'Kuis Kelas 1 · Respons Awal (SMP)',
-      question: 'Mengapa kita harus menjauhi jendela kaca dan rak lemari tinggi saat gempa utama terjadi?',
+      title: 'Kuis Kelas 1 (SMP)',
+      question: 'Mengapa harus menjauhi jendela kaca dan lemari tinggi saat gempa?',
       options: [
-        'Karena jendela kaca bisa pecah beterbangan dan rak berisiko roboh menimpa siswa',
-        'Karena jendela memantulkan suara sirene lebih keras',
-        'Agar papan tulis terlihat lebih terang',
+        'Kaca bisa pecah dan lemari berisiko roboh menimpa',
+        'Jendela memantulkan suara sirene lebih keras',
+        'Agar papan tulis lebih terang',
       ],
       correctIndex: 0,
-      explanation: 'Pecahan kaca dan perabot tinggi tidak terikat adalah penyebab cedera paling sering di ruang kelas.',
+      explanation: 'Pecahan kaca dan lemari roboh adalah penyebab utama cedera di kelas.',
     },
     floor3: {
       floor: 'floor3',
-      title: 'Kuis Koridor · Mitigasi Sekolah (SMP)',
-      question: 'Sebelum rombongan menuju pintu keluar sekolah, mengapa sakelar listrik koridor perlu dimatikan?',
+      title: 'Kuis Koridor (SMP)',
+      question: 'Mengapa sakelar listrik koridor dimatikan sebelum keluar?',
       options: [
-        'Untuk menghemat biaya listrik harian sekolah',
-        'Agar tidak terjadi korsleting dan percikan api akibat kabel terkelupas pascagempa',
-        'Supaya bel sekolah berbunyi otomatis',
+        'Menghemat biaya listrik',
+        'Mencegah korsleting dan percikan api',
+        'Supaya bel berbunyi otomatis',
       ],
       correctIndex: 1,
-      explanation: 'Memutus sakelar daya mencegah bahaya sengatan listrik dan kebakaran sekunder di koridor.',
+      explanation: 'Memutus listrik mencegah sengatan dan kebakaran pascagempa.',
     },
     floor1: {
       floor: 'floor1',
-      title: 'Kuis Lapangan · P3K & Absensi (SMP)',
-      question: 'Apa langkah penting saat tiba di Titik Kumpul lapangan sekolah bersama teman sekelas?',
+      title: 'Kuis Lapangan (SMP)',
+      question: 'Langkah penting saat tiba di Titik Kumpul lapangan?',
       options: [
-        'Melapor ke guru/pembina, mengecek kelengkapan teman, dan menyiapkan kotak P3K UKS',
-        'Berpencar pulang sendiri tanpa memberi tahu guru',
-        'Berkerumun tepat di depan dinding tembok ruang kelas',
+        'Lapor ke guru, cek kelengkapan teman, siapkan P3K UKS',
+        'Langsung pulang sendiri tanpa melapor',
+        'Berkerumun di depan tembok kelas',
       ],
       correctIndex: 0,
-      explanation: 'Pendataan siswa di Titik Kumpul memastikan tidak ada teman yang masih tertinggal di ruang kelas.',
+      explanation: 'Pendataan di Titik Kumpul memastikan tidak ada teman yang tertinggal.',
     },
   },
   sma: {
     floor5: {
       floor: 'floor5',
-      title: 'Kuis Kelas 1 · Prinsip DCHO (SMA)',
-      question: 'Urutan protokol keselamatan paling tepat ketika gelombang S mengguncang ruang kelas adalah?',
+      title: 'Kuis Kelas 1 (SMA)',
+      question: 'Protokol tepat saat gelombang S mengguncang ruang kelas?',
       options: [
-        'Segera membuka pintu kelas dan berlari menembus koridor',
-        'Drop, Cover, Hold On di kolong meja hingga guncangan reda baru evakuasi teratur',
-        'Mengamankan laptop di meja guru terlebih dahulu sebelum merunduk',
+        'Segera lari menembus koridor',
+        'Drop, Cover, Hold On di kolong meja hingga reda lalu evakuasi',
+        'Amankan laptop dulu sebelum merunduk',
       ],
       correctIndex: 1,
-      explanation: 'Sebagian besar cedera gempa terjadi saat orang mencoba berlari ketika struktur bangunan masih berayun.',
+      explanation: 'Sebagian besar cedera terjadi saat berlari ketika bangunan masih bergoyang.',
     },
     floor3: {
       floor: 'floor3',
-      title: 'Kuis Koridor · Plafon & Rute Alternatif (SMA)',
-      question: 'Saat melewati balok plafon rendah dan barikade di koridor sekolah 1 lantai, sikap tim yang tepat adalah?',
+      title: 'Kuis Koridor (SMA)',
+      question: 'Sikap tim saat melewati balok plafon rendah di koridor?',
       options: [
-        'Berjalan tegak cepat agar rombongan tidak terpisah',
-        'Menjaga posisi merunduk, lindungi kepala, pilih jalur aman & beri aba-aba pada teman',
-        'Mendekati jendela luar untuk mencari jalan pintas menembus kaca',
+        'Berjalan tegak cepat',
+        'Merunduk, lindungi kepala, pilih jalur aman & beri aba-aba',
+        'Cari jalan pintas menembus jendela kaca',
       ],
       correctIndex: 1,
-      explanation: 'Menjaga postur rendah saat melewati plafon turun serta memberi aba-aba menjaga keselamatan seluruh rombongan.',
+      explanation: 'Jaga postur rendah dan beri aba-aba agar rombongan aman melintas.',
     },
     floor1: {
       floor: 'floor1',
-      title: 'Kuis Lapangan · Manajemen Evakuasi (SMA)',
-      question: 'Mengapa area Titik Kumpul sekolah ditempatkan di lapangan terbuka jauh dari fasad bangunan?',
+      title: 'Kuis Lapangan (SMA)',
+      question: 'Mengapa Titik Kumpul berada di lapangan terbuka jauh dari gedung?',
       options: [
-        'Menghindari puing atap/kaca jatuh saat gempa susulan serta memudahkan tim medis/UKS menjangkau siswa',
-        'Agar siswa lebih cepat keluar gerbang jalan raya',
-        'Supaya suara alarm sekolah terdengar dari luar pagar',
+        'Aman dari puing susulan & mudah dijangkau tim medis/UKS',
+        'Lebih cepat keluar ke jalan raya',
+        'Agar suara alarm terdengar dari luar pagar',
       ],
       correctIndex: 0,
-      explanation: 'Lapangan terbuka melindungi dari runtuhan susulan dan menjadi pusat koordinasi guru, UKS, serta tim SAR.',
+      explanation: 'Lapangan terbuka aman dari runtuhan susulan dan memudahkan koordinasi.',
     },
   },
 };
@@ -664,49 +672,49 @@ export const SCENARIO_CONFIGS: readonly ScenarioConfig[] = [
     id: 'campaign',
     title: 'Simulasi Penuh 5 Lt.',
     shortLabel: 'Lt. 5 → Titik Kumpul',
-    durationHint: '5–8 mnt',
+    durationHint: '6–10 mnt',
     description:
-      'Eksplorasi gedung 5 lantai penuh rintangan: turun lewat tangga darurat tanpa putus hingga ke Titik Kumpul.',
+      'Eksplorasi gedung 5 lantai beserta ruangan sayap: evakuasi 11 rekan lewat tangga darurat hingga Titik Kumpul.',
     startFloor: 'floor5',
     targetGoal: 'assembly_point',
     chapterIndex: 0,
-    npcTotal: 6,
+    npcTotal: 11,
   },
   {
     id: 'chapter1',
     title: 'Zona Atas · Lt. 5–4',
-    shortLabel: 'Kantor & Ruang Server',
-    durationHint: '2–3 mnt',
+    shortLabel: 'Kantor, Rapat & NOC',
+    durationHint: '3–4 mnt',
     description:
-      'Berlindung bawah meja di Lt. 5, dobrak pintu, tutup gas, lalu turun ke Lt. 4 Server hingga tangga Lt. 3.',
+      'Lt. 5 & sayap rapat timur, tutup gas, lalu turun ke Lt. 4 Server & ruang NOC hingga tangga Lt. 3.',
     startFloor: 'floor5',
     targetGoal: 'stairs_to_floor3',
     chapterIndex: 1,
-    npcTotal: 2,
+    npcTotal: 4,
   },
   {
     id: 'chapter2',
     title: 'Zona Tengah · Lt. 3–2',
-    shortLabel: 'Klinik, Arsip & MCB',
-    durationHint: '2–3 mnt',
+    shortLabel: 'Klinik, Rawat & Arsip',
+    durationHint: '3–4 mnt',
     description:
-      'Atasi uap kafetaria Lt. 3, ambil APAR di Arsip Lt. 2, matikan MCB lobby, dan hadapi gempa susulan.',
+      'Lt. 3 klinik & ruang rawat, APAR di Arsip & dokumentasi Lt. 2, matikan MCB lobby, dan hadapi gempa susulan.',
     startFloor: 'floor3',
     targetGoal: 'stairs_to_floor1',
     chapterIndex: 2,
-    npcTotal: 2,
+    npcTotal: 5,
   },
   {
     id: 'chapter3',
     title: 'Zona Bawah · Lt. 1',
-    shortLabel: 'Tuas Rilis & Halaman',
-    durationHint: '1,5–2 mnt',
+    shortLabel: 'Lobby, Kafe & Halaman',
+    durationHint: '2–3 mnt',
     description:
-      'Tarik tuas fail-safe di Pos Keamanan, buka pintu utama, dan jauhi kabel listrik menuju Titik Kumpul.',
+      'Tarik tuas fail-safe, evakuasi tamu lobby & ruang tunggu timur, buka pintu utama, dan jauhi kabel listrik.',
     startFloor: 'floor1',
     targetGoal: 'assembly_point',
     chapterIndex: 3,
-    npcTotal: 1,
+    npcTotal: 2,
   },
 ];
 
@@ -884,6 +892,44 @@ export function getMagnitudePreset(targetMagnitude = DEFAULT_MAGNITUDE): Magnitu
     }
   }
   return best;
+}
+
+export interface MagnitudeTaskDifficulty {
+  damageTier: 1 | 2 | 3 | 4;
+  /** Multiplier applied to interactive hold durations (0.72x at M 6.0 -> 1.18x at M 9.1). */
+  holdDurationScale: number;
+  /** Whether the school classroom door jams and needs breaching. */
+  schoolDoorJammed: boolean;
+  /** Whether the school corridor electrical panel needs shutting off. */
+  schoolPowerTaskActive: boolean;
+  /** Secondary building mitigation tasks gated by magnitude tier. */
+  buildingLiftLockActive: boolean;
+  buildingUpsTaskActive: boolean;
+  buildingSpillMarkActive: boolean;
+  buildingDoorLatchActive: boolean;
+  buildingWireBarrierActive: boolean;
+  /** Whether heavy collapsed rubble/barricade obstacles appear in corridors. */
+  corridorRubbleActive: boolean;
+}
+
+/**
+ * Scales task complexity, door jams, secondary utility shutoffs, and corridor obstacles
+ * across M 6.0 (Ringan) -> M 7.4 (Kuat) -> M 8.2 (Sangat Kuat) -> M 9.1 (Ekstrem).
+ */
+export function getMagnitudeTaskDifficulty(targetMagnitude = DEFAULT_MAGNITUDE): MagnitudeTaskDifficulty {
+  const tier = getMagnitudePreset(targetMagnitude).damageTier;
+  return {
+    damageTier: tier,
+    holdDurationScale: tier === 1 ? 0.72 : tier === 2 ? 0.88 : tier === 3 ? 1.0 : 1.18,
+    schoolDoorJammed: tier >= 2,
+    schoolPowerTaskActive: tier >= 2,
+    buildingLiftLockActive: tier >= 3,
+    buildingUpsTaskActive: tier >= 3,
+    buildingSpillMarkActive: tier >= 2,
+    buildingDoorLatchActive: tier >= 2,
+    buildingWireBarrierActive: tier >= 2,
+    corridorRubbleActive: tier >= 2,
+  };
 }
 
 export interface EarthquakeDamageProfile {
@@ -1249,6 +1295,7 @@ export interface RunStats {
   timeline?: TimelineEventEntry[];
   splitTimes?: SplitTimePoint[];
   distanceTraveled?: number;
+  hazardMap?: HazardMapPoint[];
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -1815,110 +1862,184 @@ export function resolveWalkablePosition3D(
     return { x: lx, y: ly, z: lz };
   };
 
-  // 1. Direct diagonal step first
-  const direct = stepAxis(prevX, prevY, prevZ, nextX, nextZ);
-  let px = direct.x;
-  let py = direct.y;
-  let pz = direct.z;
+  // Helper that resolves one small sub-step cleanly (direct + axis slide + 4-pass circle-vs-AABB)
+  const resolveSingleStep = (
+    sPrevX: number,
+    sPrevY: number,
+    sPrevZ: number,
+    sNextX: number,
+    sNextZ: number,
+  ): { x: number; y: number; z: number } => {
+    const direct = stepAxis(sPrevX, sPrevY, sPrevZ, sNextX, sNextZ);
+    let px = direct.x;
+    let py = direct.y;
+    let pz = direct.z;
 
-  // 2. If direct movement hit an obstacle/boundary, evaluate axis sliding (X-then-Z vs Z-then-X)
-  if (Math.hypot(nextX - px, nextZ - pz) > 1e-4) {
-    const aX = stepAxis(prevX, prevY, prevZ, nextX, prevZ);
-    const aXZ = stepAxis(aX.x, aX.y, aX.z, aX.x, nextZ);
-    const distA = Math.hypot(aXZ.x - prevX, aXZ.z - prevZ);
+    // If direct movement hit a walkable boundary, evaluate axis sliding (X-then-Z vs Z-then-X)
+    if (Math.hypot(sNextX - px, sNextZ - pz) > 1e-4) {
+      const aX = stepAxis(sPrevX, sPrevY, sPrevZ, sNextX, sPrevZ);
+      const aXZ = stepAxis(aX.x, aX.y, aX.z, aX.x, sNextZ);
+      const distA = Math.hypot(aXZ.x - sPrevX, aXZ.z - sPrevZ);
 
-    const bZ = stepAxis(prevX, prevY, prevZ, prevX, nextZ);
-    const bZX = stepAxis(bZ.x, bZ.y, bZ.z, nextX, bZ.z);
-    const distB = Math.hypot(bZX.x - prevX, bZX.z - prevZ);
+      const bZ = stepAxis(sPrevX, sPrevY, sPrevZ, sPrevX, sNextZ);
+      const bZX = stepAxis(bZ.x, bZ.y, bZ.z, sNextX, bZ.z);
+      const distB = Math.hypot(bZX.x - sPrevX, bZX.z - sPrevZ);
 
-    const distDirect = Math.hypot(direct.x - prevX, direct.z - prevZ);
-    const bestDist = Math.max(distDirect, distA, distB);
+      const distDirect = Math.hypot(direct.x - sPrevX, direct.z - sPrevZ);
+      const bestDist = Math.max(distDirect, distA, distB);
 
-    if (bestDist === distA && distA > distDirect) {
-      px = aXZ.x;
-      py = aXZ.y;
-      pz = aXZ.z;
-    } else if (bestDist === distB && distB > distDirect) {
-      px = bZX.x;
-      py = bZX.y;
-      pz = bZX.z;
+      if (bestDist === distA && distA > distDirect) {
+        px = aXZ.x;
+        py = aXZ.y;
+        pz = aXZ.z;
+      } else if (bestDist === distB && distB > distDirect) {
+        px = bZX.x;
+        py = bZX.y;
+        pz = bZX.z;
+      }
     }
-  }
 
-  const playerFloor = getFloorFromY(py);
-  for (const box of solidBoxes) {
-    if (box.floor && box.floor !== playerFloor) continue;
-    if (box.minY !== undefined && py < box.minY - 0.35) continue;
-    if (box.maxY !== undefined && py >= box.maxY - 0.05) continue;
+    const overlapsAnySolid = (cx: number, cz: number, cy: number): boolean => {
+      const f = getFloorFromY(cy);
+      const rSq = radius * radius;
+      for (const b of solidBoxes) {
+        if (b.floor && b.floor !== f) continue;
+        if (b.minY !== undefined && cy < b.minY - 0.35) continue;
+        if (b.maxY !== undefined && cy >= b.maxY - 0.05) continue;
+        const bx = clamp(cx, b.minX, b.maxX);
+        const bz = clamp(cz, b.minZ, b.maxZ);
+        const dxB = cx - bx;
+        const dzB = cz - bz;
+        if (dxB * dxB + dzB * dzB < rSq - 1e-6) return true;
+      }
+      return false;
+    };
 
-    const closestX = clamp(px, box.minX, box.maxX);
-    const closestZ = clamp(pz, box.minZ, box.maxZ);
-    const dx = px - closestX;
-    const dz = pz - closestZ;
-    const distSq = dx * dx + dz * dz;
+    // 6-pass constraint solver converges cleanly at tight perpendicular walls, doorways & stair landings
+    for (let pass = 0; pass < 6; pass++) {
+      const playerFloor = getFloorFromY(py);
+      let anyCorrected = false;
+      for (const box of solidBoxes) {
+        if (box.floor && box.floor !== playerFloor) continue;
+        if (box.minY !== undefined && py < box.minY - 0.35) continue;
+        if (box.maxY !== undefined && py >= box.maxY - 0.05) continue;
 
-    if (distSq < radius * radius) {
-      if (distSq > 1e-6) {
-        const dist = Math.sqrt(distSq);
-        const push = radius - dist;
-        const candX = px + (dx / dist) * push;
-        const candZ = pz + (dz / dist) * push;
-        const sy = findSurfaceY(candX, candZ, py);
-        if (sy !== null) {
-          px = candX;
-          pz = candZ;
-          py = sy;
-        } else {
-          // Slide along single axis if diagonal push reaches outside
-          const syX = findSurfaceY(candX, pz, py);
-          if (syX !== null) {
-            px = candX;
-            py = syX;
-          } else {
-            const syZ = findSurfaceY(px, candZ, py);
-            if (syZ !== null) {
+        const closestX = clamp(px, box.minX, box.maxX);
+        const closestZ = clamp(pz, box.minZ, box.maxZ);
+        const dx = px - closestX;
+        const dz = pz - closestZ;
+        const distSq = dx * dx + dz * dz;
+
+        if (distSq < radius * radius) {
+          anyCorrected = true;
+          const saveX = px;
+          const saveY = py;
+          const saveZ = pz;
+          if (distSq > 1e-6) {
+            const dist = Math.sqrt(distSq);
+            const push = radius - dist + 0.002;
+            const candX = px + (dx / dist) * push;
+            const candZ = pz + (dz / dist) * push;
+            const sy = findSurfaceY(candX, candZ, py);
+            if (sy !== null) {
+              px = candX;
               pz = candZ;
-              py = syZ;
+              py = sy;
             } else {
-              px = prevX;
-              py = prevY;
-              pz = prevZ;
+              // Slide along single axis if diagonal push reaches outside
+              const syX = findSurfaceY(candX, pz, py);
+              if (syX !== null) {
+                px = candX;
+                py = syX;
+              } else {
+                const syZ = findSurfaceY(px, candZ, py);
+                if (syZ !== null) {
+                  pz = candZ;
+                  py = syZ;
+                } else {
+                  px = saveX;
+                  py = saveY;
+                  pz = saveZ;
+                }
+              }
+            }
+          } else {
+            const candidates: Array<{ x: number; z: number; dist: number }> = [
+              { x: box.minX - radius - 0.002, z: pz, dist: Math.abs(px - (box.minX - radius)) },
+              { x: box.maxX + radius + 0.002, z: pz, dist: Math.abs((box.maxX + radius) - px) },
+              { x: px, z: box.minZ - radius - 0.002, dist: Math.abs(pz - (box.minZ - radius)) },
+              { x: px, z: box.maxZ + radius + 0.002, dist: Math.abs((box.maxZ + radius) - pz) },
+              { x: box.minX - radius - 0.002, z: box.maxZ + radius + 0.002, dist: Math.hypot(px - (box.minX - radius), pz - (box.maxZ + radius)) },
+              { x: box.minX - radius - 0.002, z: box.minZ - radius - 0.002, dist: Math.hypot(px - (box.minX - radius), pz - (box.minZ - radius)) },
+              { x: box.maxX + radius + 0.002, z: box.maxZ + radius + 0.002, dist: Math.hypot(px - (box.maxX + radius), pz - (box.maxZ + radius)) },
+              { x: box.maxX + radius + 0.002, z: box.minZ - radius - 0.002, dist: Math.hypot(px - (box.maxX + radius), pz - (box.minZ - radius)) },
+            ].sort((a, b) => a.dist - b.dist);
+
+            let escaped = false;
+            let firstWalkable: { x: number; y: number; z: number } | null = null;
+            for (const c of candidates) {
+              const sy = findSurfaceY(c.x, c.z, py);
+              if (sy === null) continue;
+              if (!firstWalkable) {
+                firstWalkable = { x: c.x, y: sy, z: c.z };
+              }
+              if (!overlapsAnySolid(c.x, c.z, sy)) {
+                px = c.x;
+                pz = c.z;
+                py = sy;
+                escaped = true;
+                break;
+              }
+            }
+            if (!escaped) {
+              if (firstWalkable && !overlapsAnySolid(sPrevX, sPrevY, sPrevZ)) {
+                px = sPrevX;
+                py = sPrevY;
+                pz = sPrevZ;
+              } else if (firstWalkable) {
+                px = firstWalkable.x;
+                py = firstWalkable.y;
+                pz = firstWalkable.z;
+              } else {
+                // Fall back to pre-step safe position if truly wedged inside solid box
+                px = sPrevX;
+                py = sPrevY;
+                pz = sPrevZ;
+              }
             }
           }
         }
-      } else {
-        const candidates: Array<{ x: number; z: number; dist: number }> = [
-          { x: box.minX - radius, z: pz, dist: Math.abs(px - (box.minX - radius)) },
-          { x: box.maxX + radius, z: pz, dist: Math.abs((box.maxX + radius) - px) },
-          { x: px, z: box.minZ - radius, dist: Math.abs(pz - (box.minZ - radius)) },
-          { x: px, z: box.maxZ + radius, dist: Math.abs((box.maxZ + radius) - pz) },
-          { x: box.minX - radius, z: box.maxZ + radius, dist: Math.hypot(px - (box.minX - radius), pz - (box.maxZ + radius)) },
-          { x: box.minX - radius, z: box.minZ - radius, dist: Math.hypot(px - (box.minX - radius), pz - (box.minZ - radius)) },
-          { x: box.maxX + radius, z: box.maxZ + radius, dist: Math.hypot(px - (box.maxX + radius), pz - (box.maxZ + radius)) },
-          { x: box.maxX + radius, z: box.minZ - radius, dist: Math.hypot(px - (box.maxX + radius), pz - (box.minZ - radius)) },
-        ].sort((a, b) => a.dist - b.dist);
-
-        let escaped = false;
-        for (const c of candidates) {
-          const sy = findSurfaceY(c.x, c.z, py);
-          if (sy !== null) {
-            px = c.x;
-            pz = c.z;
-            py = sy;
-            escaped = true;
-            break;
-          }
-        }
-        if (!escaped) {
-          px = prevX;
-          py = prevY;
-          pz = prevZ;
-        }
       }
+      if (!anyCorrected) break;
     }
+
+    return { x: px, y: py, z: pz };
+  };
+
+  // Swept sub-stepping prevents tunneling through thin interior walls on sprint/lag frames
+  const totalMove = Math.hypot(nextX - prevX, nextZ - prevZ);
+  const maxSubStep = Math.max(0.08, radius * 0.45);
+  if (totalMove <= maxSubStep || totalMove <= 1e-6) {
+    const r = resolveSingleStep(prevX, prevY, prevZ, nextX, nextZ);
+    return { x: r.x, y: r.y, z: r.z, floor: getFloorFromY(r.y) };
   }
 
-  return { x: px, y: py, z: pz, floor: getFloorFromY(py) };
+  const subSteps = Math.min(24, Math.ceil(totalMove / maxSubStep));
+  const stepDX = (nextX - prevX) / subSteps;
+  const stepDZ = (nextZ - prevZ) / subSteps;
+  let cx = prevX;
+  let cy = prevY;
+  let cz = prevZ;
+  for (let s = 0; s < subSteps; s++) {
+    const r = resolveSingleStep(cx, cy, cz, cx + stepDX, cz + stepDZ);
+    const movedSub = Math.hypot(r.x - cx, r.z - cz);
+    cx = r.x;
+    cy = r.y;
+    cz = r.z;
+    if (movedSub < 1e-4) break;
+  }
+
+  return { x: cx, y: cy, z: cz, floor: getFloorFromY(cy) };
 }
 
 export function resolveWalkablePosition(
@@ -2212,10 +2333,20 @@ export function stepNpcCompanion3D(
     if ((distToPlayer > 14.5 || Math.abs(playerY - npc.y) > 4.2) && trail.length >= 3) {
       const safeIdx = Math.max(0, trail.length - 3);
       const pt = trail[safeIdx];
-      npc.x = pt.x;
-      npc.y = pt.y;
-      npc.z = pt.z;
-      npc.floor = getFloorFromY(pt.y);
+      const safePt = resolveWalkablePosition3D(
+        pt.x,
+        pt.y,
+        pt.z,
+        pt.x,
+        pt.z,
+        0.24,
+        walkableZones,
+        solidBoxes,
+      );
+      npc.x = safePt.x;
+      npc.y = safePt.y;
+      npc.z = safePt.z;
+      npc.floor = safePt.floor;
       npc.trailCursor = safeIdx;
       return { moved: true, tookAftershockDamage };
     }
@@ -2235,9 +2366,10 @@ export function stepNpcCompanion3D(
     }
   }
 
-  // Keep natural personal spacing so NPC never walks straight into player's heels/shoulders
+  // Keep natural personal spacing once the NPC has caught up to the player's latest waypoint
+  const hasPendingCornerTrail = trail.length > 0 && (npc.trailCursor ?? 0) < trail.length - 1;
   const playerDistXZ = Math.hypot(playerX - npc.x, playerZ - npc.z);
-  if (playerDistXZ < 0.88 && Math.abs(playerY - npc.y) < 0.95) {
+  if (!hasPendingCornerTrail && playerDistXZ < 0.88 && Math.abs(playerY - npc.y) < 0.95) {
     return { moved: false, tookAftershockDamage };
   }
 
@@ -2260,26 +2392,134 @@ export function stepNpcCompanion3D(
           : (inOpenCourtyard ? 3.45 : 3.25) + catchupBonus;
     const speed = baseSpeed * (npc.roleSpeedMult ?? 1);
     const step = Math.min(dist, speed * dt);
-    const nextX = npc.x + (dx / dist) * step;
-    const nextZ = npc.z + (dz / dist) * step;
-    const resolved = resolveWalkablePosition3D(
+    const dirX = dx / dist;
+    const dirZ = dz / dist;
+    const npcRadius = npcOnStairs ? 0.21 : 0.24;
+
+    let resolved = resolveWalkablePosition3D(
       npc.x,
       npc.y,
       npc.z,
-      nextX,
-      nextZ,
-      0.24,
+      npc.x + dirX * step,
+      npc.z + dirZ * step,
+      npcRadius,
       walkableZones,
       solidBoxes,
     );
-    const movedDist = Math.hypot(resolved.x - npc.x, resolved.z - npc.z);
+    let movedDist = Math.hypot(resolved.x - npc.x, resolved.z - npc.z);
+    let steerX = dirX;
+    let steerZ = dirZ;
+
+    // Smart side-biased tangent wall-sliding prevents corner ping-ponging on doorways, stairs & fallen debris
+    const startX = npc.x;
+    const startZ = npc.z;
+    if (movedDist < step * 0.35 && step > 0.008) {
+      const bias: 1 | -1 = npc.steerBias ?? (npc.followSlotIndex % 2 === 0 ? 1 : -1);
+      const magAngles = [0.52, 1.05, 1.57, 2.09, 2.62]; // 30°, 60°, 90°, 120°, 150° (U-pocket back-out)
+      let bestResolved = resolved;
+      let bestScore = movedDist;
+      let bestBias: 1 | -1 = bias;
+      for (const mag of magAngles) {
+        const obtusePenalty = mag > 1.7 ? -0.15 * step : 0;
+        for (const side of [bias, -bias] as Array<1 | -1>) {
+          const ang = mag * side;
+          const ca = Math.cos(ang);
+          const sa = Math.sin(ang);
+          const tx = dirX * ca - dirZ * sa;
+          const tz = dirX * sa + dirZ * ca;
+          const cand = resolveWalkablePosition3D(
+            npc.x,
+            npc.y,
+            npc.z,
+            npc.x + tx * step,
+            npc.z + tz * step,
+            npcRadius,
+            walkableZones,
+            solidBoxes,
+          );
+          const candDist = Math.hypot(cand.x - npc.x, cand.z - npc.z);
+          const gainToward = (cand.x - npc.x) * dirX + (cand.z - npc.z) * dirZ;
+          const biasBonus = side === bias ? 0.04 * step : 0;
+          const score = candDist + Math.max(0, gainToward) * 0.65 + biasBonus + obtusePenalty;
+          if (candDist > step * 0.2 && score > bestScore) {
+            bestScore = score;
+            bestResolved = cand;
+            movedDist = candDist;
+            steerX = tx;
+            steerZ = tz;
+            bestBias = side;
+          }
+        }
+      }
+      if (bestScore > Math.hypot(resolved.x - npc.x, resolved.z - npc.z)) {
+        npc.steerBias = bestBias;
+        resolved = bestResolved;
+      }
+    } else if (movedDist >= step * 0.85) {
+      // Clear preferred steer side once open path resumes
+      npc.steerBias = undefined;
+    }
+
     npc.x = resolved.x;
     npc.y = resolved.y;
     npc.z = resolved.z;
     npc.floor = resolved.floor;
-    if (movedDist > 0.002) {
-      npc.yaw = Math.atan2(-dx, -dz);
+
+    const netGainToward = (npc.x - startX) * dirX + (npc.z - startZ) * dirZ;
+    const isRealProgress = movedDist > step * 0.35 && netGainToward > step * 0.45;
+    if (movedDist > 0.002 && isRealProgress) {
+      npc.stuckTimer = Math.max(0, (npc.stuckTimer ?? 0) - dt * 1.5);
+      npc.yaw = Math.atan2(-steerX, -steerZ);
       return { moved: true, tookAftershockDamage };
+    }
+    if (movedDist > 0.002) {
+      // Moving sideways/backward inside a pocket: allow slow stuckTimer accumulation so dead-ends still recover
+      npc.stuckTimer = (npc.stuckTimer ?? 0) + dt * 0.55;
+      npc.yaw = Math.atan2(-steerX, -steerZ);
+      if (npc.stuckTimer <= 1.25) {
+        return { moved: true, tookAftershockDamage };
+      }
+    }
+
+    // Flip preferred slide side if pinned against a corner
+    npc.steerBias = (npc.steerBias ?? 1) === 1 ? -1 : 1;
+
+    // Track persistent corner stall across multi-floor stairwells and advance/recover breadcrumb safely
+    npc.stuckTimer = (npc.stuckTimer ?? 0) + (movedDist > 0.002 ? 0 : dt);
+    if (npc.stuckTimer > 0.45 && trail.length > 0) {
+      let cur = npc.trailCursor ?? 0;
+      if (cur < trail.length - 1) {
+        let bestIdx = Math.min(trail.length - 1, cur + 1);
+        let bestD = Infinity;
+        for (let k = cur + 1; k < Math.min(trail.length, cur + 8); k++) {
+          const d = Math.hypot(trail[k].x - npc.x, trail[k].z - npc.z) + Math.abs(trail[k].y - npc.y) * 1.6;
+          if (d < bestD) {
+            bestD = d;
+            bestIdx = k;
+          }
+        }
+        npc.trailCursor = bestIdx;
+      }
+      if (npc.stuckTimer > 1.25) {
+        const recoverIdx = Math.min(trail.length - 1, npc.trailCursor ?? trail.length - 1);
+        const rp = trail[recoverIdx];
+        const safeRecover = resolveWalkablePosition3D(
+          rp.x,
+          rp.y,
+          rp.z,
+          rp.x,
+          rp.z,
+          npcRadius,
+          walkableZones,
+          solidBoxes,
+        );
+        npc.x = safeRecover.x;
+        npc.y = safeRecover.y;
+        npc.z = safeRecover.z;
+        npc.floor = safeRecover.floor;
+        npc.stuckTimer = 0;
+        return { moved: true, tookAftershockDamage };
+      }
     }
   }
 
@@ -2388,73 +2628,73 @@ export function buildDecisionLog(input: DecisionLogInput): DecisionLogEntry[] {
     {
       id: 'prolog_work',
       floor: 'floor5',
-      title: 'Prolog · Kesiapan Meja Kerja',
+      title: 'Kesiapan Awal',
       choiceLabel:
         input.workTasksDoneCount >= 3
-          ? 'Menyelesaikan cek keselamatan kantor (3/3)'
+          ? 'SOP meja kerja selesai (3/3)'
           : input.workTasksDoneCount > 0
-            ? `Cek sebagian tugas kerja (${input.workTasksDoneCount}/3)`
-            : 'Melewati sesi kerja tanpa inspeksi awal',
+            ? `SOP selesai sebagian (${input.workTasksDoneCount}/3)`
+            : 'Melewati cek SOP awal',
       isSafe: input.workTasksDoneCount >= 2,
       impactText:
         input.workTasksDoneCount >= 3
-          ? '+Focus awal & rute lantai terpetakan'
-          : 'Reaksi awal bergantung pada orientasi mendadak',
+          ? '+Focus awal'
+          : 'Tanpa bonus Focus awal',
       lesson:
-        'Mengenali meja kokoh dan posisi tangga darurat saat bekerja memangkas waktu reaksi pada detik pertama gempa.',
+        'Mengenali meja kokoh dan tangga darurat mempercepat reaksi awal.',
     },
     {
       id: 'peak_response',
       floor: 'floor5',
-      title: 'Babak 1 · Respons Puncak Gempa',
+      title: 'Puncak Gempa',
       choiceLabel:
         input.dropCoverHold && input.stayedInsideDuringPeak
-          ? 'Berlindung di kolong meja kokoh (Drop, Cover, Hold On)'
+          ? 'Berlindung di kolong meja'
           : !input.stayedInsideDuringPeak
-            ? 'Keluar ke koridor saat guncangan masih memuncak'
-            : 'Terpapar guncangan tanpa bertahan penuh di bawah meja',
+            ? 'Keluar saat guncangan masih memuncak'
+            : 'Tidak bertahan penuh di bawah meja',
       isSafe: input.dropCoverHold && input.stayedInsideDuringPeak,
       impactText:
         input.dropCoverHold && input.stayedInsideDuringPeak
-          ? 'Kepala & leher terlindungi; HP dan Focus terjaga'
-          : 'Terkena risiko runtuhan plafon serta kehilangan kendali',
+          ? 'HP & Focus terjaga'
+          : 'Terpapar risiko puing plafon',
       lesson:
-        'Jangan berlari keluar saat guncangan memuncak. Berlindung di kolong meja kokoh hingga getaran mereda adalah prosedur teraman.',
+        'Berlindung di kolong meja sampai guncangan reda.',
     },
     {
       id: 'vertical_route',
       floor: 'floor5',
-      title: 'Babak 2 · Jalur Turun & Rekan Kerja',
+      title: 'Tangga & Rekan',
       choiceLabel:
         input.avoidedElevator && input.npc1Saved
-          ? 'Memilih Tangga Darurat Barat & mengarahkan Rekan Kerja'
+          ? 'Tangga darurat & ajak Rekan Lt. 5'
           : !input.avoidedElevator
-            ? 'Mendekati / mencoba jalur Lift saat darurat'
-            : 'Turun lewat tangga tanpa mengajak Rekan Kerja Lt. 5',
+            ? 'Mencoba jalur Lift saat darurat'
+            : 'Turun tanpa mengajak Rekan Lt. 5',
       isSafe: input.avoidedElevator && input.npc1Saved,
       impactText: !input.avoidedElevator
-        ? 'Korsleting listrik (-14 HP, -14 Focus, penalti Rank)'
+        ? 'Korsleting (-14 HP, -14 Focus)'
         : input.npc1Saved
-          ? 'Rekan Kerja aman bergabung keluar dari zona lift'
-          : 'Rekan lantai atas tertinggal dari rombongan',
+          ? 'Rekan bergabung aman'
+          : 'Rekan Lt. 5 tertinggal',
       lesson:
-        'Jangan pernah memakai lift saat atau sesudah gempa karena listrik dapat padam dan rel berisiko terjepit.',
+        'Jangan gunakan lift saat atau sesudah gempa.',
     },
     {
       id: 'hazard_control',
       floor: 'floor4',
-      title: 'Babak 3–4 · Mitigasi Gas, Listrik & Api',
+      title: 'Gas, Listrik & Api',
       choiceLabel:
         input.hazardsCleared >= Math.max(1, input.hazardsTotal - 2)
-          ? `Menetralkan sumber bahaya (${input.hazardsCleared}/${input.hazardsTotal})`
-          : `Menerobos sebagian bahaya aktif (${input.hazardsCleared}/${input.hazardsTotal})`,
+          ? `Bahaya diatasi (${input.hazardsCleared}/${input.hazardsTotal})`
+          : `Sebagian bahaya dilewati (${input.hazardsCleared}/${input.hazardsTotal})`,
       isSafe: input.hazardsCleared >= Math.max(1, input.hazardsTotal - 2),
       impactText:
         input.hazardsCleared >= Math.max(1, input.hazardsTotal - 2)
-          ? 'Kebocoran uap, arus pendek, dan api berhasil diputus'
-          : 'Jalur lantai bawah tetap berisiko uap panas dan sengatan',
+          ? 'Gas, listrik & api diputus'
+          : 'Jalur masih berisiko',
       lesson:
-        'Mematikan kompor, katup gas/uap, panel listrik/MCB, dan api ringan dengan APAR mencegah bencana kebakaran pascagempa.',
+        'Matikan kompor, gas, listrik, dan api kecil untuk cegah kebakaran.',
     },
   ];
 
@@ -2462,38 +2702,38 @@ export function buildDecisionLog(input: DecisionLogInput): DecisionLogEntry[] {
     entries.push({
       id: 'aftershock_protocol',
       floor: 'floor3',
-      title: 'Babak 3–4 · Gempa Susulan',
+      title: 'Gempa Susulan',
       choiceLabel: input.protectedDuringAftershock
-        ? 'Berhenti, merunduk & lindungi kepala bersama rombongan'
-        : 'Tetap bergerak berdiri saat gempa susulan mengguncang',
+        ? 'Berhenti, merunduk & lindungi kepala'
+        : 'Tetap berdiri saat gempa susulan',
       isSafe: input.protectedDuringAftershock,
       impactText: input.protectedDuringAftershock
-        ? 'Rombongan selamat tanpa cedera tambahan'
-        : 'Keseimbangan goyah & rekan rentan terluka',
+        ? 'Rombongan aman'
+        : 'Keseimbangan goyah',
       lesson:
-        'Saat gempa susulan tiba di koridor atau tangga, berhenti sejenak, rendahkan tubuh, dan lindungi kepala.',
+        'Saat gempa susulan, berhenti, merunduk, dan lindungi kepala.',
     });
   }
 
   entries.push({
     id: 'gobag_rescue',
     floor: 'floor1',
-    title: 'Babak 5 · Tas Siaga & Titik Kumpul',
+    title: 'Tas Siaga & Titik Kumpul',
     choiceLabel: input.completed
       ? input.hasGoBag && input.npcsSaved >= input.npcsTotal
-        ? `Membawa Tas Siaga & evakuasi penuh (${input.npcsSaved}/${input.npcsTotal} penyintas)`
+        ? `Tas Siaga & ${input.npcsSaved}/${input.npcsTotal} penyintas`
         : input.hasGoBag
-          ? `Membawa Tas Siaga menuju Titik Kumpul (${input.npcsSaved}/${input.npcsTotal} penyintas)`
-          : `Keluar ke Titik Kumpul tanpa Tas Siaga (${input.npcsSaved}/${input.npcsTotal} penyintas)`
-      : 'Belum berhasil mencapai Titik Kumpul dengan selamat',
+          ? `Tas Siaga (${input.npcsSaved}/${input.npcsTotal} penyintas)`
+          : `Tanpa Tas Siaga (${input.npcsSaved}/${input.npcsTotal} penyintas)`
+      : 'Belum mencapai Titik Kumpul',
     isSafe: input.completed && input.hasGoBag && input.npcsSaved >= Math.max(1, input.npcsTotal - 1),
     impactText: input.completed
       ? input.hasGoBag
-        ? 'Logistik P3K, air, senter & peluit siap di area terbuka'
-        : 'Selamat keluar gedung, namun tanpa perbekalan darurat'
-      : 'Evakuasi terhenti sebelum mencapai zona aman luar gedung',
+        ? 'Perbekalan darurat lengkap'
+        : 'Keluar tanpa Tas Siaga'
+      : 'Evakuasi belum selesai',
     lesson:
-      'Saat aman melewati lobby, Tas Siaga Bencana membantu bertahan di Titik Kumpul sambil menjauhi dinding dan kabel listrik.',
+      'Bawa Tas Siaga bila aman dan kumpul di area terbuka.',
   });
 
   return entries;
@@ -2546,6 +2786,7 @@ export function getFloorObjectiveSteps(
   completed = false,
   prolog?: PrologChecklist,
   phase?: QuakePhase,
+  taskDifficulty?: MagnitudeTaskDifficulty,
 ): ObjectiveStep[] {
   if (activeFloor === 'floor5') {
     if (phase === 'seated_work') {
@@ -2620,17 +2861,29 @@ export function getFloorObjectiveSteps(
         label: 'Matikan panel listrik koridor',
         done: flags.powerF5Off,
       },
-      {
-        id: 'f5-lift-lock',
-        label: 'Aktifkan alarm darurat Lt. 5',
-        done: flags.liftLockF5,
-      },
+      ...(!taskDifficulty || taskDifficulty.buildingLiftLockActive
+        ? [
+            {
+              id: 'f5-lift-lock',
+              label: 'Aktifkan alarm darurat Lt. 5',
+              done: flags.liftLockF5,
+            },
+          ]
+        : []),
     ];
     if (npc1) {
       items.push({
         id: 'f5-npc1',
         label: 'Ajak Rekan Kerja (Lt. 5)',
         done: npc1.status !== 'trapped',
+      });
+    }
+    const npc7 = npcs.find((n) => n.id === 'npc-7');
+    if (npc7) {
+      items.push({
+        id: 'f5-npc7',
+        label: 'Ajak Manajer Ruang Rapat Timur',
+        done: npc7.status !== 'trapped',
       });
     }
     items.push({
@@ -2649,11 +2902,15 @@ export function getFloorObjectiveSteps(
         label: 'Matikan sakelar rak Server IT',
         done: flags.breakerF4Off,
       },
-      {
-        id: 'f4-ups',
-        label: 'Matikan baterai cadangan UPS',
-        done: flags.upsF4Off,
-      },
+      ...(!taskDifficulty || taskDifficulty.buildingUpsTaskActive
+        ? [
+            {
+              id: 'f4-ups',
+              label: 'Matikan baterai cadangan UPS',
+              done: flags.upsF4Off,
+            },
+          ]
+        : []),
       {
         id: 'f4-alarm',
         label: 'Tarik alarm darurat gedung',
@@ -2665,6 +2922,14 @@ export function getFloorObjectiveSteps(
         id: 'f4-npc2',
         label: 'Ajak teknisi Ruang Server',
         done: npc2.status !== 'trapped',
+      });
+    }
+    const npc8 = npcs.find((n) => n.id === 'npc-8');
+    if (npc8) {
+      items.push({
+        id: 'f4-npc8',
+        label: 'Ajak Analis Ruang NOC Barat',
+        done: npc8.status !== 'trapped',
       });
     }
     items.push({
@@ -2691,17 +2956,29 @@ export function getFloorObjectiveSteps(
         label: 'Tutup katup uap Kafetaria',
         done: flags.valveF3Closed,
       },
-      {
-        id: 'f3-spill-mark',
-        label: 'Pasang rambu lantai licin',
-        done: flags.spillMarkF3,
-      },
+      ...(!taskDifficulty || taskDifficulty.buildingSpillMarkActive
+        ? [
+            {
+              id: 'f3-spill-mark',
+              label: 'Pasang rambu lantai licin',
+              done: flags.spillMarkF3,
+            },
+          ]
+        : []),
     ];
     if (npc3) {
       items.push({
         id: 'f3-npc3',
         label: 'Ajak staf Klinik Darurat',
         done: npc3.status !== 'trapped',
+      });
+    }
+    const npc9 = npcs.find((n) => n.id === 'npc-9');
+    if (npc9) {
+      items.push({
+        id: 'f3-npc9',
+        label: 'Ajak Pasien Ruang Rawat Timur',
+        done: npc9.status !== 'trapped',
       });
     }
     items.push({
@@ -2730,11 +3007,15 @@ export function getFloorObjectiveSteps(
         label: 'Matikan MCB Ruang Utilitas',
         done: flags.mcbShutOff,
       },
-      {
-        id: 'f2-latch',
-        label: 'Buka grendel pintu darurat',
-        done: flags.doorLatchF2Opened,
-      },
+      ...(!taskDifficulty || taskDifficulty.buildingDoorLatchActive
+        ? [
+            {
+              id: 'f2-latch',
+              label: 'Buka grendel pintu darurat',
+              done: flags.doorLatchF2Opened,
+            },
+          ]
+        : []),
     ];
     if (npc4) {
       items.push({
@@ -2749,6 +3030,14 @@ export function getFloorObjectiveSteps(
         id: 'f2-npc6',
         label: 'Beri P3K Teknisi Fasilitas',
         done: npc6.status !== 'trapped',
+      });
+    }
+    const npc10 = npcs.find((n) => n.id === 'npc-10');
+    if (npc10) {
+      items.push({
+        id: 'f2-npc10',
+        label: 'Ajak Staf Ruang Dokumentasi',
+        done: npc10.status !== 'trapped',
       });
     }
     items.push({
@@ -2782,17 +3071,29 @@ export function getFloorObjectiveSteps(
       done: npc5.status !== 'trapped',
     });
   }
+  const npc11 = npcs.find((n) => n.id === 'npc-11');
+  if (npc11) {
+    items.push({
+      id: 'f1-npc11',
+      label: 'Ajak Tamu Ruang Tunggu Timur',
+      done: npc11.status !== 'trapped',
+    });
+  }
   items.push(
     {
       id: 'f1-exit',
       label: 'Buka pintu keluar utama',
       done: flags.mainDoorOpened,
     },
-    {
-      id: 'f1-wire-barrier',
-      label: 'Pasang barikade kabel listrik luar',
-      done: flags.wireBarrierF1,
-    },
+    ...(!taskDifficulty || taskDifficulty.buildingWireBarrierActive
+      ? [
+          {
+            id: 'f1-wire-barrier',
+            label: 'Pasang barikade kabel listrik luar',
+            done: flags.wireBarrierF1,
+          },
+        ]
+      : []),
     {
       id: 'f1-assembly',
       label: 'Capai area Titik Kumpul',
@@ -2950,6 +3251,17 @@ export function getActiveObjectiveTarget(
         kind: 'npc',
       };
     }
+    const npc7 = npcs.find((n) => n.id === 'npc-7' && n.status === 'trapped');
+    if (npc7) {
+      return {
+        label: 'Ajak Manajer R. Rapat',
+        floor: 'floor5',
+        x: npc7.x,
+        y: elev + 1.45,
+        z: npc7.z,
+        kind: 'npc',
+      };
+    }
     return {
       label: 'Tangga Barat → Lt. 4',
       floor: 'floor5',
@@ -3002,6 +3314,17 @@ export function getActiveObjectiveTarget(
         kind: 'npc',
       };
     }
+    const npc8 = npcs.find((n) => n.id === 'npc-8' && n.status === 'trapped');
+    if (npc8) {
+      return {
+        label: 'Ajak Analis NOC',
+        floor: 'floor4',
+        x: npc8.x,
+        y: elev + 1.45,
+        z: npc8.z,
+        kind: 'npc',
+      };
+    }
     return {
       label: 'Tangga Timur → Lt. 3',
       floor: 'floor4',
@@ -3051,6 +3374,17 @@ export function getActiveObjectiveTarget(
         x: npc3.x,
         y: elev + 1.45,
         z: npc3.z,
+        kind: 'npc',
+      };
+    }
+    const npc9 = npcs.find((n) => n.id === 'npc-9' && n.status === 'trapped');
+    if (npc9) {
+      return {
+        label: 'Bantu Pasien R. Rawat',
+        floor: 'floor3',
+        x: npc9.x,
+        y: elev + 1.45,
+        z: npc9.z,
         kind: 'npc',
       };
     }
@@ -3116,6 +3450,28 @@ export function getActiveObjectiveTarget(
         kind: 'npc',
       };
     }
+    const npc6 = npcs.find((n) => n.id === 'npc-6' && n.status === 'trapped');
+    if (npc6) {
+      return {
+        label: 'Rawat Teknisi Fasilitas',
+        floor: 'floor2',
+        x: npc6.x,
+        y: elev + 1.45,
+        z: npc6.z,
+        kind: 'npc',
+      };
+    }
+    const npc10 = npcs.find((n) => n.id === 'npc-10' && n.status === 'trapped');
+    if (npc10) {
+      return {
+        label: 'Ajak Staf Dokumentasi',
+        floor: 'floor2',
+        x: npc10.x,
+        y: elev + 1.45,
+        z: npc10.z,
+        kind: 'npc',
+      };
+    }
     return {
       label: 'Tangga Timur → Lt. 1',
       floor: 'floor2',
@@ -3154,6 +3510,17 @@ export function getActiveObjectiveTarget(
       x: npc5.x,
       y: elev + 1.45,
       z: npc5.z,
+      kind: 'npc',
+    };
+  }
+  const npc11 = npcs.find((n) => n.id === 'npc-11' && n.status === 'trapped');
+  if (npc11) {
+    return {
+      label: 'Ajak Tamu R. Tunggu',
+      floor: 'floor1',
+      x: npc11.x,
+      y: elev + 1.45,
+      z: npc11.z,
       kind: 'npc',
     };
   }
@@ -3236,39 +3603,117 @@ export function computeFloorPathWaypoints(
   }
 
   const points: FloorPathPoint[] = [];
+  let sx = playerX;
+  let sz = playerZ;
 
+  // Route cleanly through annex room doorways when entering or exiting side wings
   if (activeFloor === 'floor5') {
-    if (playerZ < 3.45 && target.z > 3.95) {
-      points.push({ x: 2.05, z: 3.55 });
-    } else if (playerZ > 4.05 && target.z < 3.35) {
+    const pIn = playerX > 4.55;
+    const tIn = target.x > 4.55;
+    if (!pIn && tIn) {
+      if (playerZ > 4.05) {
+        points.push({ x: 2.05, z: 3.55 });
+      }
+      points.push({ x: 4.5, z: -3.3 });
+    } else if (pIn && !tIn) {
+      points.push({ x: 4.5, z: -3.3 });
+      sx = 4.5;
+      sz = -3.3;
+      if (sz < 3.45 && target.z > 3.95) {
+        points.push({ x: 2.05, z: 3.55 });
+      }
+    } else if (!pIn && !tIn && ((sz < 3.45 && target.z > 3.95) || (sz > 4.05 && target.z < 3.35))) {
       points.push({ x: 2.05, z: 3.55 });
     }
   } else if (activeFloor === 'floor4') {
-    const crossingSouth = playerZ < 3.65 && target.z > 4.05;
-    const crossingNorth = playerZ > 4.15 && target.z < 3.55;
-    if (crossingSouth || crossingNorth) {
-      const westDist = Math.hypot(playerX - -2.6, playerZ - 3.8) + Math.hypot(target.x - -2.6, target.z - 3.8);
-      const eastDist = Math.hypot(playerX - 3.4, playerZ - 3.8) + Math.hypot(target.x - 3.4, target.z - 3.8);
-      points.push(westDist < eastDist ? { x: -2.6, z: 3.8 } : { x: 3.4, z: 3.8 });
+    const pIn = playerX < -4.65;
+    const tIn = target.x < -4.65;
+    if (!pIn && tIn) {
+      if (playerZ > 4.05) {
+        const westDist = Math.hypot(playerX - -2.6, playerZ - 3.8) + Math.hypot(-4.62 - -2.6, 0.2 - 3.8);
+        const eastDist = Math.hypot(playerX - 3.4, playerZ - 3.8) + Math.hypot(-4.62 - 3.4, 0.2 - 3.8);
+        points.push(westDist < eastDist ? { x: -2.6, z: 3.8 } : { x: 3.4, z: 3.8 });
+      }
+      points.push({ x: -4.62, z: 0.2 });
+    } else if (pIn && !tIn) {
+      points.push({ x: -4.62, z: 0.2 });
+      sx = -4.62;
+      sz = 0.2;
+      if (target.z > 4.05) {
+        const westDist = Math.hypot(sx - -2.6, sz - 3.8) + Math.hypot(target.x - -2.6, target.z - 3.8);
+        const eastDist = Math.hypot(sx - 3.4, sz - 3.8) + Math.hypot(target.x - 3.4, target.z - 3.8);
+        points.push(westDist < eastDist ? { x: -2.6, z: 3.8 } : { x: 3.4, z: 3.8 });
+      }
+    } else if (!pIn && !tIn) {
+      const crossingSouth = sz < 3.65 && target.z > 4.05;
+      const crossingNorth = sz > 4.15 && target.z < 3.55;
+      if (crossingSouth || crossingNorth) {
+        const westDist = Math.hypot(sx - -2.6, sz - 3.8) + Math.hypot(target.x - -2.6, target.z - 3.8);
+        const eastDist = Math.hypot(sx - 3.4, sz - 3.8) + Math.hypot(target.x - 3.4, target.z - 3.8);
+        points.push(westDist < eastDist ? { x: -2.6, z: 3.8 } : { x: 3.4, z: 3.8 });
+      }
     }
   } else if (activeFloor === 'floor3') {
-    const crossingSouth = playerZ < 3.65 && target.z > 4.05;
-    const crossingNorth = playerZ > 4.15 && target.z < 3.55;
-    if (crossingSouth || crossingNorth) {
-      const westDist = Math.hypot(playerX - -2.4, playerZ - 3.8) + Math.hypot(target.x - -2.4, target.z - 3.8);
-      const eastDist = Math.hypot(playerX - 3.2, playerZ - 3.8) + Math.hypot(target.x - 3.2, target.z - 3.8);
-      points.push(westDist < eastDist ? { x: -2.4, z: 3.8 } : { x: 3.2, z: 3.8 });
+    const pIn = playerX > 4.95;
+    const tIn = target.x > 4.95;
+    if (!pIn && tIn) {
+      if (playerZ > 4.05) {
+        const westDist = Math.hypot(playerX - -2.4, playerZ - 3.8) + Math.hypot(4.92 - -2.4, -2.3 - 3.8);
+        const eastDist = Math.hypot(playerX - 3.2, playerZ - 3.8) + Math.hypot(4.92 - 3.2, -2.3 - 3.8);
+        points.push(westDist < eastDist ? { x: -2.4, z: 3.8 } : { x: 3.2, z: 3.8 });
+      }
+      points.push({ x: 4.92, z: -2.3 });
+    } else if (pIn && !tIn) {
+      points.push({ x: 4.92, z: -2.3 });
+      sx = 4.92;
+      sz = -2.3;
+      if (target.z > 4.05) {
+        const westDist = Math.hypot(sx - -2.4, sz - 3.8) + Math.hypot(target.x - -2.4, target.z - 3.8);
+        const eastDist = Math.hypot(sx - 3.2, sz - 3.8) + Math.hypot(target.x - 3.2, target.z - 3.8);
+        points.push(westDist < eastDist ? { x: -2.4, z: 3.8 } : { x: 3.2, z: 3.8 });
+      }
+    } else if (!pIn && !tIn) {
+      const crossingSouth = sz < 3.65 && target.z > 4.05;
+      const crossingNorth = sz > 4.15 && target.z < 3.55;
+      if (crossingSouth || crossingNorth) {
+        const westDist = Math.hypot(sx - -2.4, sz - 3.8) + Math.hypot(target.x - -2.4, target.z - 3.8);
+        const eastDist = Math.hypot(sx - 3.2, sz - 3.8) + Math.hypot(target.x - 3.2, target.z - 3.8);
+        points.push(westDist < eastDist ? { x: -2.4, z: 3.8 } : { x: 3.2, z: 3.8 });
+      }
     }
   } else if (activeFloor === 'floor2') {
-    if (
-      playerZ < 3.35 &&
+    const pIn = playerX < -5.15;
+    const tIn = target.x < -5.15;
+    if (!pIn && tIn) {
+      if (playerZ < 3.35 && playerX > -1.45) {
+        points.push({ x: -1.6, z: 0.0 });
+      }
+      points.push({ x: -5.12, z: -0.1 });
+    } else if (pIn && !tIn) {
+      points.push({ x: -5.12, z: -0.1 });
+      sx = -5.12;
+      sz = -0.1;
+      if (target.z < 3.35 && target.x > -1.45) {
+        points.push({ x: -1.6, z: 0.0 });
+      }
+    } else if (
+      !pIn &&
+      !tIn &&
+      sz < 3.35 &&
       target.z < 3.35 &&
-      ((playerX < -1.7 && target.x > -1.45) || (playerX > -1.45 && target.x < -1.7))
+      ((sx < -1.7 && target.x > -1.45) || (sx > -1.45 && target.x < -1.7))
     ) {
       points.push({ x: -1.6, z: 0.0 });
     }
   } else if (activeFloor === 'floor1') {
-    if (playerX > -4.35 && target.x < -5.2) {
+    const pIn = playerX > 5.35;
+    const tIn = target.x > 5.35;
+    if (pIn !== tIn) {
+      points.push({ x: 5.32, z: 2.3 });
+      sx = 5.32;
+      sz = 2.3;
+    }
+    if (sx > -4.35 && target.x < -5.2) {
       points.push({ x: -4.5, z: 1.6 });
     }
   }
@@ -3334,8 +3779,9 @@ export function getSchoolObjectiveSteps(
   prolog?: PrologChecklist,
   phase?: QuakePhase,
   uksRoomLabel?: string,
+  taskDifficulty?: MagnitudeTaskDifficulty,
 ): ObjectiveStep[] {
-  if (prolog && phase === 'calm' && !flags.evacuationOpen && !doorBreached) {
+  if (prolog && phase === 'calm' && !flags.evacuationOpen) {
     return finalizeObjectiveSteps([
       {
         id: 'sch-prolog-desk',
@@ -3374,13 +3820,17 @@ export function getSchoolObjectiveSteps(
     {
       id: 'sch-shelter',
       label: 'Berlindung bawah meja (Kelas 1)',
-      done: flags.evacuationOpen || doorBreached,
+      done: flags.evacuationOpen,
     },
-    {
-      id: 'sch-door',
-      label: 'Buka pintu Kelas 1 ke koridor',
-      done: doorBreached,
-    },
+    ...(!taskDifficulty || taskDifficulty.schoolDoorJammed
+      ? [
+          {
+            id: 'sch-door',
+            label: 'Buka pintu Kelas 1 ke koridor',
+            done: doorBreached,
+          },
+        ]
+      : []),
   ];
   if (npc1) {
     items.push({
@@ -3430,11 +3880,15 @@ export function getSchoolObjectiveSteps(
     });
   }
   items.push(
-    {
-      id: 'sch-power',
-      label: 'Matikan sakelar listrik koridor',
-      done: flags.powerF5Off,
-    },
+    ...(!taskDifficulty || taskDifficulty.schoolPowerTaskActive
+      ? [
+          {
+            id: 'sch-power',
+            label: 'Matikan sakelar listrik koridor',
+            done: flags.powerF5Off,
+          },
+        ]
+      : []),
     {
       id: 'sch-alarm',
       label: 'Tekan bel alarm sekolah',
@@ -3465,7 +3919,7 @@ export function getSchoolActiveObjectiveTarget(
   prolog?: PrologChecklist,
   phase?: QuakePhase,
 ): ActiveWaypoint {
-  if (prolog && phase === 'calm' && !flags.evacuationOpen && !doorBreached) {
+  if (prolog && phase === 'calm' && !flags.evacuationOpen) {
     if (!prolog.inspectedDesk) {
       const s = pos.shelters[0] ?? { x: 19.0, z: -4.2 };
       return {
@@ -3909,6 +4363,51 @@ export function computeFloorChevronAngle(dx: number, dz: number): number {
   return Math.atan2(dx, dz);
 }
 
+export type NavTargetKind = 'shelter' | 'action' | 'npc' | 'exit';
+
+export interface NavTargetColorPalette {
+  chevronHex: number;
+  beaconHex: number;
+}
+
+/**
+ * Resolves unified 3D floor chevron & target beacon hex colors matching target kind and colorblind mode
+ * across Gempa Kuat, Mode Pelajar, Mode Rumah, and Mode Tsunami.
+ */
+export function resolveNavTargetColors(
+  kind: NavTargetKind,
+  colorblindMode = false,
+): NavTargetColorPalette {
+  if (kind === 'shelter' || kind === 'exit') {
+    return colorblindMode
+      ? { chevronHex: 0xf0e442, beaconHex: 0xf0e442 }
+      : { chevronHex: 0x00ff88, beaconHex: 0x00a859 };
+  }
+  if (kind === 'npc') {
+    return colorblindMode
+      ? { chevronHex: 0x56b4e9, beaconHex: 0x56b4e9 }
+      : { chevronHex: 0x38bdf8, beaconHex: 0x38bdf8 };
+  }
+  return colorblindMode
+    ? { chevronHex: 0xe69f00, beaconHex: 0xe69f00 }
+    : { chevronHex: 0xf5a623, beaconHex: 0xf5a623 };
+}
+
+/**
+ * Computes local X-axis pitch (for rotation.order = 'YXZ') so a floor chevron or ribbon pointing
+ * along local +Z aligns flush with sloped terrain without clipping uphill or floating downhill.
+ */
+export function computeTerrainSlopePitch(
+  heightBehind: number,
+  heightAhead: number,
+  spanDist: number,
+): number {
+  const safeSpan = Math.max(0.05, spanDist);
+  const rawPitch = -Math.atan2(heightAhead - heightBehind, safeSpan);
+  const clamped = clamp(rawPitch, -0.68, 0.68);
+  return clamped === 0 ? 0 : clamped;
+}
+
 export function evaluateSplashProgress(
   elapsedMs: number,
   minDurationMs: number,
@@ -3985,6 +4484,7 @@ export interface MinimapState {
   shorelineZ?: number;
   waveFrontZ?: number;
   houseRooms?: Array<{ x: number; z: number; w: number; d: number; label: string }>;
+  annexRect?: { minX: number; maxX: number; minZ: number; maxZ: number };
   floorLabel: string;
   bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
   playerX: number;

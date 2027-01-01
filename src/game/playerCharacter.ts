@@ -11,6 +11,7 @@ import {
 
 import {
   computeActionPose,
+  computeJumpArcPose,
   type ActionPose,
 } from './actionPoses';
 export type { ActionPose } from './actionPoses';
@@ -36,8 +37,12 @@ export interface CharacterUpdateInput {
   speed: number;
   isMoving: boolean;
   isAirborne?: boolean;
+  /** Optional normalized jump arc progress [0..1] (0=takeoff, 0.5=apex hurdle tuck, 1=landing brace). */
+  jumpPhase?: number;
   stumbling: boolean;
   isInjured?: boolean;
+  /** True when the character is actively escorting/evacuating rescued survivors. */
+  isEscorting?: boolean;
   isCrouching: boolean;
   inShelter: boolean;
   isHoldingOn: boolean;
@@ -145,70 +150,78 @@ function buildLocomotionClips(): Record<LocomotionState, THREE.AnimationClip> {
     ),
     new THREE.QuaternionKeyframeTrack(
       'leftShoulder.quaternion',
-      [0, 0.46, 0.92],
-      [...q(-0.36, 0, -0.09), ...q(0.42, 0, -0.09), ...q(-0.36, 0, -0.09)],
+      [0, 0.23, 0.46, 0.69, 0.92],
+      [...q(-0.34, 0, -0.09), ...q(0.04, 0, -0.08), ...q(0.38, 0, -0.09), ...q(0.04, 0, -0.08), ...q(-0.34, 0, -0.09)],
     ),
     new THREE.QuaternionKeyframeTrack(
       'rightShoulder.quaternion',
-      [0, 0.46, 0.92],
-      [...q(0.42, 0, 0.09), ...q(-0.36, 0, 0.09), ...q(0.42, 0, 0.09)],
+      [0, 0.23, 0.46, 0.69, 0.92],
+      [...q(0.38, 0, 0.09), ...q(0.04, 0, 0.08), ...q(-0.34, 0, 0.09), ...q(0.04, 0, 0.08), ...q(0.38, 0, 0.09)],
     ),
     new THREE.QuaternionKeyframeTrack(
       'leftElbow.quaternion',
-      [0, 0.46, 0.92],
-      [...q(0.26, 0, 0), ...q(0.54, 0, 0), ...q(0.26, 0, 0)],
+      [0, 0.23, 0.46, 0.69, 0.92],
+      [...q(0.28, 0, 0), ...q(0.36, 0, 0), ...q(0.52, 0, 0), ...q(0.38, 0, 0), ...q(0.28, 0, 0)],
     ),
     new THREE.QuaternionKeyframeTrack(
       'rightElbow.quaternion',
-      [0, 0.46, 0.92],
-      [...q(0.54, 0, 0), ...q(0.26, 0, 0), ...q(0.54, 0, 0)],
+      [0, 0.23, 0.46, 0.69, 0.92],
+      [...q(0.52, 0, 0), ...q(0.38, 0, 0), ...q(0.28, 0, 0), ...q(0.36, 0, 0), ...q(0.52, 0, 0)],
     ),
   ]);
 
-  // RUN: faster stride, stronger forward lean & arm pump
-  const run = new THREE.AnimationClip('run', 0.62, [
+  // RUN: smooth athletic stride, natural mid-stance drive & fluid arm pump
+  const run = new THREE.AnimationClip('run', 0.64, [
     new THREE.VectorKeyframeTrack(
       'hips.position',
-      [0, 0.155, 0.31, 0.465, 0.62],
-      [0, 0.88, 0, 0, 0.96, 0, 0, 0.88, 0, 0, 0.96, 0, 0, 0.88, 0],
+      [0, 0.16, 0.32, 0.48, 0.64],
+      [0, 0.89, 0, 0, 0.96, 0, 0, 0.89, 0, 0, 0.96, 0, 0, 0.89, 0],
     ),
     new THREE.QuaternionKeyframeTrack(
       'spine.quaternion',
-      [0, 0.31, 0.62],
-      [...q(-0.22, -0.12, 0), ...q(-0.22, 0.12, 0), ...q(-0.22, -0.12, 0)],
+      [0, 0.16, 0.32, 0.48, 0.64],
+      [...q(-0.21, -0.11, 0.02), ...q(-0.18, 0, -0.01), ...q(-0.21, 0.11, -0.02), ...q(-0.18, 0, 0.01), ...q(-0.21, -0.11, 0.02)],
     ),
     new THREE.QuaternionKeyframeTrack(
       'leftHip.quaternion',
-      [0, 0.31, 0.62],
-      [...q(0.72, 0, -0.02), ...q(-0.58, 0, -0.02), ...q(0.72, 0, -0.02)],
+      [0, 0.16, 0.32, 0.48, 0.64],
+      [...q(0.68, 0, -0.02), ...q(0.08, 0, -0.02), ...q(-0.56, 0, -0.02), ...q(0.14, 0, -0.02), ...q(0.68, 0, -0.02)],
     ),
     new THREE.QuaternionKeyframeTrack(
       'rightHip.quaternion',
-      [0, 0.31, 0.62],
-      [...q(-0.58, 0, 0.02), ...q(0.72, 0, 0.02), ...q(-0.58, 0, 0.02)],
+      [0, 0.16, 0.32, 0.48, 0.64],
+      [...q(-0.56, 0, 0.02), ...q(0.14, 0, 0.02), ...q(0.68, 0, 0.02), ...q(0.08, 0, 0.02), ...q(-0.56, 0, 0.02)],
     ),
     new THREE.QuaternionKeyframeTrack(
       'leftKnee.quaternion',
-      [0, 0.155, 0.31, 0.465, 0.62],
-      [...q(-0.24, 0, 0), ...q(-0.92, 0, 0), ...q(-0.32, 0, 0), ...q(-0.42, 0, 0), ...q(-0.24, 0, 0)],
+      [0, 0.16, 0.32, 0.48, 0.64],
+      [...q(-0.24, 0, 0), ...q(-0.88, 0, 0), ...q(-0.30, 0, 0), ...q(-0.44, 0, 0), ...q(-0.24, 0, 0)],
     ),
     new THREE.QuaternionKeyframeTrack(
       'rightKnee.quaternion',
-      [0, 0.155, 0.31, 0.465, 0.62],
-      [...q(-0.32, 0, 0), ...q(-0.42, 0, 0), ...q(-0.24, 0, 0), ...q(-0.92, 0, 0), ...q(-0.32, 0, 0)],
+      [0, 0.16, 0.32, 0.48, 0.64],
+      [...q(-0.30, 0, 0), ...q(-0.44, 0, 0), ...q(-0.24, 0, 0), ...q(-0.88, 0, 0), ...q(-0.30, 0, 0)],
     ),
     new THREE.QuaternionKeyframeTrack(
       'leftShoulder.quaternion',
-      [0, 0.31, 0.62],
-      [...q(-0.6, 0, -0.11), ...q(0.68, 0, -0.11), ...q(-0.6, 0, -0.11)],
+      [0, 0.16, 0.32, 0.48, 0.64],
+      [...q(-0.56, 0, -0.10), ...q(0.06, 0, -0.09), ...q(0.64, 0, -0.10), ...q(0.06, 0, -0.09), ...q(-0.56, 0, -0.10)],
     ),
     new THREE.QuaternionKeyframeTrack(
       'rightShoulder.quaternion',
-      [0, 0.31, 0.62],
-      [...q(0.68, 0, 0.11), ...q(-0.6, 0, 0.11), ...q(0.68, 0, 0.11)],
+      [0, 0.16, 0.32, 0.48, 0.64],
+      [...q(0.64, 0, 0.10), ...q(0.06, 0, 0.09), ...q(-0.56, 0, 0.10), ...q(0.06, 0, 0.09), ...q(0.64, 0, 0.10)],
     ),
-    new THREE.QuaternionKeyframeTrack('leftElbow.quaternion', [0, 0.31, 0.62], [...q(1.16, 0, 0), ...q(1.32, 0, 0), ...q(1.16, 0, 0)]),
-    new THREE.QuaternionKeyframeTrack('rightElbow.quaternion', [0, 0.31, 0.62], [...q(1.32, 0, 0), ...q(1.16, 0, 0), ...q(1.32, 0, 0)]),
+    new THREE.QuaternionKeyframeTrack(
+      'leftElbow.quaternion',
+      [0, 0.16, 0.32, 0.48, 0.64],
+      [...q(1.12, 0, 0), ...q(1.20, 0, 0), ...q(1.28, 0, 0), ...q(1.20, 0, 0), ...q(1.12, 0, 0)],
+    ),
+    new THREE.QuaternionKeyframeTrack(
+      'rightElbow.quaternion',
+      [0, 0.16, 0.32, 0.48, 0.64],
+      [...q(1.28, 0, 0), ...q(1.20, 0, 0), ...q(1.12, 0, 0), ...q(1.20, 0, 0), ...q(1.28, 0, 0)],
+    ),
   ]);
 
   // LIMP / STUMBLE: uneven swaying balance stride with arms spread OUTWARD for stability
@@ -261,6 +274,11 @@ export type CharacterRole =
   | 'npc_archive'
   | 'npc_lobby'
   | 'npc_tech'
+  | 'npc_exec'
+  | 'npc_noc'
+  | 'npc_patient'
+  | 'npc_admin'
+  | 'npc_guest'
   | 'npc_boy'
   | 'npc_girl';
 
@@ -283,6 +301,14 @@ function getRocketboxUrlForRole(role: CharacterRole): string {
       return ROCKETBOX_NPC_URLS.floor1;
     case 'npc_tech':
       return ROCKETBOX_NPC_URLS.male07;
+    case 'npc_exec':
+    case 'npc_admin':
+      return ROCKETBOX_NPC_URLS.female01;
+    case 'npc_noc':
+    case 'npc_guest':
+      return ROCKETBOX_NPC_URLS.female02;
+    case 'npc_patient':
+      return ROCKETBOX_NPC_URLS.male03;
     case 'npc_worker':
     default:
       return ROCKETBOX_NPC_URLS.male08;
@@ -758,14 +784,21 @@ export function buildPlayerCharacter(
     if (next === currentLocomotion) return;
     const prevAction = actions[currentLocomotion];
     const nextAction = actions[next];
-    nextAction.reset().setEffectiveWeight(1).fadeIn(0.3).play();
-    prevAction.fadeOut(0.3);
+    const fadeSec = next === 'idle' || currentLocomotion === 'idle' ? 0.22 : 0.28;
+    nextAction.reset().setEffectiveWeight(1).fadeIn(fadeSec).play();
+    prevAction.fadeOut(fadeSec);
     currentLocomotion = next;
   };
 
   // Persistent procedural blend weights so pose transitions slerp smoothly
   let hipTargetY = 0.94;
   let currentHipY = 0.94;
+  let smoothedSpeed = 0;
+  let wasAirborne = false;
+  let airTimeSec = 0;
+  let landingRecovery = 0;
+  let injuredBlend = 0;
+  let escortBlend = 0;
   let crawlPhase = 0;
   let limpPhase = 0;
   let poseCrouchWeight = 0; // 0 = standing, 0.5 = half-kneeling, 1 = quadruped hands-and-knees
@@ -793,9 +826,19 @@ export function buildPlayerCharacter(
               ? 4.95
               : role === 'npc_tech'
                 ? 1.75
-                : role === 'npc_worker'
-                  ? 0.55
-                  : 0;
+                : role === 'npc_exec'
+                  ? 2.95
+                  : role === 'npc_noc'
+                    ? 4.15
+                    : role === 'npc_patient'
+                      ? 5.35
+                      : role === 'npc_admin'
+                        ? 0.9
+                        : role === 'npc_guest'
+                          ? 3.3
+                          : role === 'npc_worker'
+                            ? 0.55
+                            : 0;
 
   // Piecewise biomechanical keyframes for Standing (0) <-> Ascent (0.28) <-> Half-Kneel Upright (0.55)
   // <-> Half-Kneel Weight Shift (0.78) <-> Quadruped Hands-and-Knees (1.0)
@@ -948,21 +991,52 @@ export function buildPlayerCharacter(
     const wantJump = !wantTrapped && Boolean(input.isAirborne) && !wantCrouch && !wantCoverHold && !wantPush;
     const isRisingFromFloor = !wantTrapped && wasGroundedTrapped && npcRiseProgress < 1;
 
+    const rawSpeed = input.isMoving ? Math.max(0, input.speed) : 0;
+    smoothedSpeed = THREE.MathUtils.damp(smoothedSpeed, rawSpeed, 10, dt);
+    const airborneNow = Boolean(input.isAirborne);
+    if (airborneNow) {
+      airTimeSec += dt;
+    } else if (wasAirborne) {
+      if (!wantTrapped && !wantCrouch) {
+        landingRecovery = 1;
+      }
+      airTimeSec = 0;
+    } else {
+      airTimeSec = 0;
+    }
+    wasAirborne = airborneNow;
+    if (landingRecovery > 0) {
+      landingRecovery = Math.max(0, landingRecovery - dt * 3.4);
+    }
+
     let nextLoco: LocomotionState = 'idle';
-    if (!wantTrapped && !isRisingFromFloor && input.isMoving && !input.isHoldingOn && !input.isPushingDoor) {
+    if (!wantTrapped && !isRisingFromFloor && smoothedSpeed > 0.14 && !input.isHoldingOn && !input.isPushingDoor) {
       if (input.stumbling || input.isInjured) {
         nextLoco = 'limp';
-      } else if (input.speed >= 3.85 && !input.isCrouching && !input.isProtectingHead) {
+      } else if (
+        !input.isCrouching &&
+        !input.isProtectingHead &&
+        (currentLocomotion === 'run' ? smoothedSpeed >= 3.3 : smoothedSpeed >= 3.95)
+      ) {
         nextLoco = 'run';
       } else {
         nextLoco = 'walk';
       }
     }
     crossfadeTo(nextLoco);
+    if (currentLocomotion === 'walk') {
+      actions.walk.timeScale = THREE.MathUtils.clamp(smoothedSpeed / 2.65, 0.72, 1.38);
+    } else if (currentLocomotion === 'run') {
+      actions.run.timeScale = THREE.MathUtils.clamp(smoothedSpeed / 5.15, 0.82, 1.42);
+    } else if (currentLocomotion === 'limp') {
+      actions.limp.timeScale = THREE.MathUtils.clamp(smoothedSpeed / 1.9, 0.75, 1.35);
+    } else {
+      actions.idle.timeScale = 1.0;
+    }
     mixer.update(dt);
 
     if (wantCrouch && input.isMoving && !wantCoverHold) {
-      crawlPhase += dt * (3.0 + input.speed * 2.2);
+      crawlPhase += dt * (3.0 + smoothedSpeed * 2.2);
     }
     if (input.isInjured && input.isMoving && !wantCrouch && !wantTrapped) {
       limpPhase += dt * (3.8 + Math.min(2.2, input.speed * 0.65));
@@ -980,7 +1054,39 @@ export function buildPlayerCharacter(
       wantPush ? 1 : 0,
       wantPush ? Math.min(1, 12 * dt) : blendAlpha,
     );
-    poseJumpWeight = THREE.MathUtils.lerp(poseJumpWeight, wantJump ? 1 : 0, Math.min(1, 14 * dt));
+    poseJumpWeight = THREE.MathUtils.damp(poseJumpWeight, wantJump ? 1 : 0, wantJump ? 16 : 12, dt);
+    const effectiveJumpPhase =
+      typeof input.jumpPhase === 'number' && Number.isFinite(input.jumpPhase)
+        ? THREE.MathUtils.clamp(input.jumpPhase, 0, 1)
+        : THREE.MathUtils.clamp(airTimeSec / 0.56, 0, 1);
+    const jumpArc = computeJumpArcPose({
+      jumpPhase: effectiveJumpPhase,
+      landingRecovery,
+    });
+    const wantInjuredOverlay =
+      Boolean(input.isInjured) &&
+      !wantTrapped &&
+      !isRisingFromFloor &&
+      !wantCrouch &&
+      !wantProtect &&
+      !wantPush;
+    injuredBlend = THREE.MathUtils.damp(
+      injuredBlend,
+      wantInjuredOverlay ? (input.isMoving ? 0.85 : 0.62) : 0,
+      9,
+      dt,
+    );
+    const wantEscortOverlay =
+      Boolean(input.isEscorting) &&
+      !wantTrapped &&
+      !isRisingFromFloor &&
+      !wantCrouch &&
+      !wantCoverHold &&
+      !wantPush &&
+      !wantProtect &&
+      !wantJump &&
+      !input.isInjured;
+    escortBlend = THREE.MathUtils.damp(escortBlend, wantEscortOverlay ? 1 : 0, 6.5, dt);
     poseTrappedWeight = THREE.MathUtils.lerp(
       poseTrappedWeight,
       wantTrapped ? 1 : 0,
@@ -1044,6 +1150,7 @@ export function buildPlayerCharacter(
           ? Math.min(1, 11 * dt)
           : blendAlpha,
     );
+    const landDip = landingRecovery > 0.01 ? jumpArc.landingHipDrop : 0;
     if (
       wantTrapped ||
       isRisingFromFloor ||
@@ -1055,9 +1162,10 @@ export function buildPlayerCharacter(
       wantPush ||
       posePushWeight > 0.01 ||
       poseCrouchWeight > 0.005 ||
+      landDip > 0.002 ||
       Math.abs(currentHipY - 0.94) > 0.005
     ) {
-      hips.position.y = currentHipY;
+      hips.position.y = currentHipY - landDip;
     }
 
     let leftAnkleOverride: number | undefined;
@@ -1401,30 +1509,44 @@ export function buildPlayerCharacter(
     }
 
     if (poseJumpWeight > 0.01) {
-      // Dynamic athletic jump: forward lean, staggered knee tuck, upward driving arms, pointed feet
+      // Phased athletic obstacle-vault arc: takeoff drive -> hurdle tuck apex -> landing brace
       const w = poseJumpWeight;
-      spine.quaternion.slerp(makeQuat(-0.26, 0, 0), w);
-      chest.quaternion.slerp(makeQuat(-0.10, 0, 0), w);
-      neck.quaternion.slerp(makeQuat(0.18, 0, 0), w);
-      head.quaternion.slerp(makeQuat(0.04, 0, 0), w);
-      leftLeg.hip.quaternion.slerp(makeQuat(1.05, 0, -0.08), w);
-      rightLeg.hip.quaternion.slerp(makeQuat(0.28, 0, 0.08), w);
-      leftLeg.knee.quaternion.slerp(makeQuat(-1.62, 0, 0), w);
-      rightLeg.knee.quaternion.slerp(makeQuat(-0.92, 0, 0), w);
+      spine.quaternion.slerp(makeQuat(jumpArc.spinePitch, 0, 0), w);
+      chest.quaternion.slerp(makeQuat(jumpArc.chestPitch, 0, 0), w);
+      neck.quaternion.slerp(makeQuat(jumpArc.neckPitch, 0, 0), w);
+      head.quaternion.slerp(makeQuat(jumpArc.headPitch, 0, 0), w);
+      leftLeg.hip.quaternion.slerp(makeQuat(jumpArc.leftHipX, 0, -0.08), w);
+      rightLeg.hip.quaternion.slerp(makeQuat(jumpArc.rightHipX, 0, 0.08), w);
+      leftLeg.knee.quaternion.slerp(makeQuat(jumpArc.leftKneeX, 0, 0), w);
+      rightLeg.knee.quaternion.slerp(makeQuat(jumpArc.rightKneeX, 0, 0), w);
       if (!wantProtect) {
-        leftArm.shoulder.quaternion.slerp(makeQuat(1.65, -0.18, -0.46), w);
-        rightArm.shoulder.quaternion.slerp(makeQuat(1.18, 0.16, 0.52), w);
-        leftArm.elbow.quaternion.slerp(makeQuat(0.85, 0, 0), w);
-        rightArm.elbow.quaternion.slerp(makeQuat(0.96, 0, 0), w);
+        leftArm.shoulder.quaternion.slerp(
+          makeQuat(jumpArc.leftShoulder.x, jumpArc.leftShoulder.y, jumpArc.leftShoulder.z),
+          w,
+        );
+        rightArm.shoulder.quaternion.slerp(
+          makeQuat(jumpArc.rightShoulder.x, jumpArc.rightShoulder.y, jumpArc.rightShoulder.z),
+          w,
+        );
+        leftArm.elbow.quaternion.slerp(makeQuat(jumpArc.leftElbow, 0, 0), w);
+        rightArm.elbow.quaternion.slerp(makeQuat(jumpArc.rightElbow, 0, 0), w);
       }
-      leftAnkleOverride = -0.35;
-      rightAnkleOverride = -0.52;
+      leftAnkleOverride = jumpArc.leftAnkle;
+      rightAnkleOverride = jumpArc.rightAnkle;
       ankleOverrideBlend = Math.max(ankleOverrideBlend, w);
+    } else if (landingRecovery > 0.02 && !wantTrapped && !wantCrouch && !wantCoverHold && !wantPush) {
+      // Soft knee/hip squat cushion absorbing landing momentum
+      const lw = jumpArc.landingWeight;
+      spine.quaternion.slerp(makeQuat(jumpArc.landingSpinePitch, 0, 0), lw);
+      leftLeg.hip.quaternion.slerp(makeQuat(jumpArc.landingHipX, 0, -0.05), lw);
+      rightLeg.hip.quaternion.slerp(makeQuat(jumpArc.landingHipX, 0, 0.05), lw);
+      leftLeg.knee.quaternion.slerp(makeQuat(jumpArc.landingKneeX, 0, 0), lw);
+      rightLeg.knee.quaternion.slerp(makeQuat(jumpArc.landingKneeX, 0, 0), lw);
     }
 
-    // Antalgic limp overlay for rescued injured NPCs (step-pause-step, rib-guarding right arm, lean)
-    if (input.isInjured && !wantTrapped && !isRisingFromFloor && !wantCrouch && !wantProtect && !wantPush) {
-      const w = input.isMoving ? 0.85 : 0.65;
+    // Smoothly blended antalgic limp overlay for rescued injured NPCs
+    if (injuredBlend > 0.01 && !wantTrapped && !isRisingFromFloor && !wantCrouch && !wantProtect && !wantPush) {
+      const w = injuredBlend;
       const stepDip = input.isMoving ? Math.max(0, Math.sin(limpPhase)) : 0;
       const breath = Math.sin(now * 3.0) * 0.02;
       pelvisRoll = THREE.MathUtils.lerp(pelvisRoll, -0.06 - stepDip * 0.08, w);
@@ -1435,8 +1557,22 @@ export function buildPlayerCharacter(
       rightArm.shoulder.quaternion.slerp(makeQuat(0.68 + stepDip * 0.06, 0.54, -0.28), w);
       rightArm.elbow.quaternion.slerp(makeQuat(1.52 + stepDip * 0.08, 0, 0), w);
       if (input.isMoving) {
-        leftArm.shoulder.quaternion.slerp(makeQuat(0.24 - Math.sin(limpPhase) * 0.20, 0, -0.22), 0.5);
-        leftArm.elbow.quaternion.slerp(makeQuat(0.55, 0, 0), 0.5);
+        leftArm.shoulder.quaternion.slerp(makeQuat(0.24 - Math.sin(limpPhase) * 0.20, 0, -0.22), w * 0.58);
+        leftArm.elbow.quaternion.slerp(makeQuat(0.55, 0, 0), w * 0.58);
+      }
+    }
+
+    // Subtle protective escort poise & periodic rearward check-in glance when guiding survivors
+    if (escortBlend > 0.01) {
+      const ew = escortBlend * 0.42;
+      const checkPhase = Math.max(0, Math.sin(now * 0.85));
+      const checkYaw = checkPhase * checkPhase * 0.28;
+      spine.quaternion.slerp(makeQuat(-0.06, checkYaw * 0.2, 0), ew);
+      neck.quaternion.slerp(makeQuat(0.03, checkYaw * 0.45, 0), ew);
+      head.quaternion.slerp(makeQuat(0, checkYaw * 0.55, 0), ew);
+      if (input.isMoving) {
+        leftArm.shoulder.quaternion.slerp(makeQuat(0.52, -0.08, -0.22), ew * 0.6);
+        leftArm.elbow.quaternion.slerp(makeQuat(0.88, 0, 0), ew * 0.6);
       }
     }
 
@@ -1455,7 +1591,8 @@ export function buildPlayerCharacter(
       !wantCoverHold &&
       !wantPush &&
       !wantProtect &&
-      !input.isInjured
+      !input.isInjured &&
+      escortBlend <= 0.25
     ) {
       const breath = Math.sin(now * 2.3) * 0.016;
       const isNpcRole = role !== 'player' && role !== 'player_child';
@@ -1509,6 +1646,12 @@ export function buildPlayerCharacter(
     Object.values(actions).forEach((a) => a.stop());
     currentLocomotion = 'idle';
     actions.idle.reset().setEffectiveWeight(1).play();
+    smoothedSpeed = 0;
+    wasAirborne = false;
+    airTimeSec = 0;
+    landingRecovery = 0;
+    injuredBlend = 0;
+    escortBlend = 0;
     crawlPhase = 0;
     limpPhase = 0;
     poseCrouchWeight = 0;
