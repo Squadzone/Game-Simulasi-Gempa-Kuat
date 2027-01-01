@@ -242,7 +242,7 @@ export class TsunamiAudioEngine {
     const pm = Math.max(0.65, Math.min(1.3, pitchMul));
 
     const groan = this.ctx.createOscillator();
-    groan.type = 'sawtooth';
+    groan.type = 'triangle';
     const base = (108 + Math.random() * 64) * pm;
     groan.frequency.setValueAtTime(base, now);
     groan.frequency.linearRampToValueAtTime(base * 0.72, now + 0.44);
@@ -353,7 +353,7 @@ export class TsunamiAudioEngine {
     const osc = this.ctx.createOscillator();
     const bp = this.ctx.createBiquadFilter();
     const g = this.ctx.createGain();
-    osc.type = 'sawtooth';
+    osc.type = 'triangle';
     osc.frequency.setValueAtTime(140, now);
     osc.frequency.linearRampToValueAtTime(62, now + 0.16);
     bp.type = 'bandpass';

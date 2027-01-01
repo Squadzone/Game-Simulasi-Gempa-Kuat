@@ -59,6 +59,7 @@ import { buildPlayerCharacter, type CharacterRig } from '../game/playerCharacter
 import type { OfficeMaterials } from '../game/sceneBuilders';
 import {
   computeFloorChevronAngle,
+  computeSpatialAudioPan,
   computeTerrainSlopePitch,
   dampAngleRad,
   resolveNavTargetColors,
@@ -70,6 +71,12 @@ import {
   type SplitTimePoint,
   type ZoneLessonToast,
 } from '../game/earthquakeEngine';
+import {
+  applyPinchZoomScale,
+  applyWheelZoomDelta,
+  getPlayfieldPinchTouches,
+  isPlayfieldZoomTarget,
+} from '../game/cameraZoom';
 import { recordSplitPoint, shuffleQuizOptions } from '../game/progression';
 import {
   pickTsunamiCitizenDialogue,
@@ -78,6 +85,7 @@ import {
   type TsunamiCitizenDialogueTrigger,
 } from '../game/npcDialogues';
 import { ROCKETBOX_PLAYER_URL } from '../game/rocketboxLoader';
+import { playNpcDialogCueMp3, preloadNpcDialogCueMp3s } from '../utils/npcCueAudio';
 import { createProceduralPBR, loadPolyHavenHDRI } from '../utils/polyHavenLoader';
 import { RadioAlertSystem, type RadioSubtitle } from '../utils/radioAlert';
 import { isMobileTouchLayout } from '../utils/deviceMode';
@@ -816,54 +824,44 @@ export default function TsunamiScene({
     let isPinchingZoom = false;
     let pinchLastDist = 0;
 
-    const isZoomSurface = (target: EventTarget | null) => {
-      if (!target || !(target instanceof HTMLElement)) return false;
-      if (target.closest('button, [data-joy-zone], [data-scrollable], input, select, textarea')) return false;
-      return target === renderer.domElement || Boolean(target.closest('[data-look-zone]'));
-    };
-
     const onWheelZoom = (e: WheelEvent) => {
       if (modeRef.current !== 'playing' || !isPlayingRef.current || quizOpenRef.current) return;
-      const target = e.target as HTMLElement | null;
-      if (target?.closest?.('[data-scrollable], button, input, select, textarea')) return;
+      if (!isPlayfieldZoomTarget(e.target)) return;
       e.preventDefault();
-      const delta = THREE.MathUtils.clamp(e.deltaY, -240, 240);
-      targetCamZoom = THREE.MathUtils.clamp(targetCamZoom + delta * 0.0014, 0.65, 2.1);
+      targetCamZoom = applyWheelZoomDelta(targetCamZoom, e.deltaY, e.deltaMode);
     };
 
     const onTouchStartPinch = (e: TouchEvent) => {
       if (modeRef.current !== 'playing' || !isPlayingRef.current || quizOpenRef.current) return;
-      if (e.touches.length === 2) {
-        const t0 = e.touches[0];
-        const t1 = e.touches[1];
-        if (isZoomSurface(t0.target) && isZoomSurface(t1.target)) {
-          dragPointerId = null;
-          isPinchingZoom = true;
-          pinchLastDist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
-        }
+      const pair = getPlayfieldPinchTouches(e.touches);
+      if (pair) {
+        const [t0, t1] = pair;
+        dragPointerId = null;
+        isPinchingZoom = true;
+        pinchLastDist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
       }
     };
 
     const onTouchMovePinch = (e: TouchEvent) => {
-      if (!isPinchingZoom || e.touches.length !== 2) return;
+      if (!isPinchingZoom) return;
       if (modeRef.current !== 'playing' || !isPlayingRef.current || quizOpenRef.current) {
         isPinchingZoom = false;
         pinchLastDist = 0;
         return;
       }
-      const t0 = e.touches[0];
-      const t1 = e.touches[1];
+      const pair = getPlayfieldPinchTouches(e.touches);
+      if (!pair) return;
+      const [t0, t1] = pair;
       const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
       if (pinchLastDist > 8 && dist > 8) {
-        const scale = pinchLastDist / dist;
-        targetCamZoom = THREE.MathUtils.clamp(targetCamZoom * scale, 0.65, 2.1);
+        targetCamZoom = applyPinchZoomScale(targetCamZoom, pinchLastDist, dist);
         e.preventDefault();
       }
       pinchLastDist = dist;
     };
 
     const onTouchEndPinch = (e: TouchEvent) => {
-      if (e.touches.length < 2) {
+      if (!getPlayfieldPinchTouches(e.touches)) {
         isPinchingZoom = false;
         pinchLastDist = 0;
       }
@@ -1092,7 +1090,12 @@ export default function TsunamiScene({
         text: line.text,
         ttl,
       };
+      playNpcDialogCueMp3(line.emotion, {
+        muted: mutedRef.current,
+        pan: computeSpatialAudioPan(px, pz, camYaw, citizen.x, citizen.z),
+      });
     };
+    preloadNpcDialogCueMp3s();
     let lastInWaterUi = false;
     let breakerWarningEmitted = false;
     let frameCount = 0;
@@ -2560,7 +2563,9 @@ export default function TsunamiScene({
         if (activeNpcBubble) {
           const speakerObj = npcs.find((n) => n.def.id === activeNpcBubble?.npcId);
           if (speakerObj) {
-            _projVec.set(speakerObj.x, speakerObj.y + 1.98, speakerObj.z).project(camera);
+            _projVec
+              .set(speakerObj.x, speakerObj.y + 1.98 * (speakerObj.def.scale || 1), speakerObj.z)
+              .project(camera);
             const bInFront = _projVec.z >= -1 && _projVec.z <= 1;
             const bx = _projVec.x * 0.5 + 0.5;
             const by = -_projVec.y * 0.5 + 0.5;
@@ -2862,7 +2867,7 @@ export default function TsunamiScene({
       )}
 
       {mode === 'playing' && quizUi.activeQuiz && (
-        <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#060f1d]/82 backdrop-blur-sm p-4 pointer-events-auto ui-overlay-enter">
+        <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#060f1d]/86 p-4 pointer-events-auto ui-overlay-enter">
           <div
             data-testid="tsunami-quiz-modal"
             data-scrollable="true"

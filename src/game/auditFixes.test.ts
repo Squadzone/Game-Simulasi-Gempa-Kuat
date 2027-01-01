@@ -1,5 +1,12 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import test from 'node:test';
+import {
+  applyPinchZoomScale,
+  applyWheelZoomDelta,
+  CAM_ZOOM_MAX,
+  CAM_ZOOM_MIN,
+} from './cameraZoom';
 import {
   createFreshDailyState,
   evaluateDailyChallengeRun,
@@ -20,6 +27,7 @@ import {
   TSUNAMI_QUIZ_VARIANTS,
   pickTsunamiQuiz,
 } from './tsunamiEngine';
+import { resolveNpcCueKey } from '../utils/npcCueAudio';
 
 function makePerfectStats(overrides: Partial<RunStats> = {}): RunStats {
   return {
@@ -221,3 +229,72 @@ test('time_attack challenge mode keeps canonical 420-second limit', () => {
   const cfg = getChallengeModeConfig('time_attack');
   assert.equal(cfg.timeLimitSec, 420);
 });
+
+test('all MP3 entries in audio manifest exist on disk including NPC dialog cue MP3s', () => {
+  const manifest = JSON.parse(fs.readFileSync('public/audio/manifest.json', 'utf8')) as Record<
+    string,
+    string
+  >;
+  const keys = Object.keys(manifest);
+  assert.ok(keys.length >= 100, `Expected >= 100 manifest MP3 entries, got ${keys.length}`);
+  assert.equal(manifest.npcCueUrgent, '/audio/npcCueUrgent.mp3');
+  assert.equal(manifest.npcCueCalm, '/audio/npcCueCalm.mp3');
+  assert.equal(manifest.npcCueSafe, '/audio/npcCueSafe.mp3');
+
+  for (const key of keys) {
+    const rel = manifest[key];
+    assert.ok(rel.endsWith('.mp3'), `Manifest entry ${key} must be an .mp3`);
+    const diskPath = `public${rel}`;
+    assert.ok(fs.existsSync(diskPath), `Missing MP3 asset on disk: ${diskPath}`);
+    assert.ok(fs.statSync(diskPath).size > 500, `MP3 asset too small/empty: ${diskPath}`);
+  }
+
+  assert.equal(resolveNpcCueKey('panicked'), 'npcCueUrgent');
+  assert.equal(resolveNpcCueKey('injured'), 'npcCueUrgent');
+  assert.equal(resolveNpcCueKey('relieved'), 'npcCueSafe');
+  assert.equal(resolveNpcCueKey('helpful'), 'npcCueCalm');
+});
+
+test('audio engines contain zero harsh sawtooth/square oscillators and zero speechSynthesis', () => {
+  const audioSrc = fs.readFileSync('src/utils/audioEngine.ts', 'utf8');
+  const tsunamiSrc = fs.readFileSync('src/utils/tsunamiAudio.ts', 'utf8');
+  const radioSrc = fs.readFileSync('src/utils/radioAlert.ts', 'utf8');
+
+  assert.equal(/\.type\s*=\s*['"](sawtooth|square)['"]/.test(audioSrc), false);
+  assert.equal(/\.type\s*=\s*['"](sawtooth|square)['"]/.test(tsunamiSrc), false);
+  assert.equal(/speechSynthesis/.test(radioSrc), false);
+});
+
+test('camera zoom helpers normalize wheel deltaMode and scale pinch cleanly within bounds', () => {
+  // Pixel mode scroll out (positive deltaY increases camera distance factor)
+  const zOut = applyWheelZoomDelta(1.0, 100, 0);
+  assert.ok(zOut > 1.0 && zOut <= CAM_ZOOM_MAX);
+  // Line mode (Firefox/mouse wheel sends small integers like 3)
+  const zLine = applyWheelZoomDelta(1.0, 3, 1);
+  assert.ok(Math.abs(zLine - (1.0 + 84 * 0.0014)) < 1e-6);
+  // Extreme clamping
+  assert.equal(applyWheelZoomDelta(CAM_ZOOM_MIN, -500, 0), CAM_ZOOM_MIN);
+  assert.equal(applyWheelZoomDelta(CAM_ZOOM_MAX, 500, 0), CAM_ZOOM_MAX);
+
+  // Pinch spread (fingers move apart: nextDist > prevDist) zooms IN (smaller factor)
+  const zPinchIn = applyPinchZoomScale(1.2, 100, 150);
+  assert.ok(zPinchIn < 1.2 && zPinchIn >= CAM_ZOOM_MIN);
+  // Pinch squeeze (nextDist < prevDist) zooms OUT (larger factor)
+  const zPinchOut = applyPinchZoomScale(1.2, 150, 100);
+  assert.ok(zPinchOut > 1.2 && zPinchOut <= CAM_ZOOM_MAX);
+  // Too-close fingers ignored
+  assert.equal(applyPinchZoomScale(1.2, 5, 100), 1.2);
+});
+
+test('UI overlays avoid GPU-costly backdrop-filter over the active WebGL canvas', () => {
+  const css = fs.readFileSync('src/index.css', 'utf8');
+  const hud = fs.readFileSync('src/components/HUD.tsx', 'utf8');
+  const guide = fs.readFileSync('src/components/EvacuationGuideModal.tsx', 'utf8');
+  const exitModal = fs.readFileSync('src/components/ReturnMenuConfirmModal.tsx', 'utf8');
+
+  assert.equal(/backdrop-filter\s*:/.test(css), false);
+  assert.equal(/backdrop-blur/.test(hud), false);
+  assert.equal(/backdrop-blur/.test(guide), false);
+  assert.equal(/backdrop-blur/.test(exitModal), false);
+});
+

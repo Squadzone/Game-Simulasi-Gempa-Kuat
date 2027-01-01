@@ -282,7 +282,7 @@ export default function EvacuationGuideModal({
   const isLast = stepIdx === guide.steps.length - 1;
 
   return (
-    <div className="fixed inset-0 z-30 bg-[#091220]/78 backdrop-blur-[4px] flex items-center justify-center p-2.5 sm:p-4 pointer-events-auto overflow-y-auto touch-pan-y overscroll-contain ui-overlay-enter">
+    <div className="fixed inset-0 z-30 bg-[#091220]/84 flex items-center justify-center p-2.5 sm:p-4 pointer-events-auto overflow-y-auto touch-pan-y overscroll-contain ui-overlay-enter">
       <div
         data-testid="mission-briefing"
         role="dialog"

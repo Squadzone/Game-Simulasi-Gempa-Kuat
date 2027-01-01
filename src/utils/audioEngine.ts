@@ -764,7 +764,7 @@ export class EarthquakeAudioEngine {
 
       // Subtle fluorescent lamp electrical hum (60Hz + 120Hz)
       const humOscA = ctx.createOscillator();
-      humOscA.type = 'sawtooth';
+      humOscA.type = 'triangle';
       humOscA.frequency.value = 60;
 
       const humOscB = ctx.createOscillator();
@@ -790,13 +790,13 @@ export class EarthquakeAudioEngine {
       this.humOscB = humOscB;
       this.humGain = humGain;
 
-      // Continuous building evacuation siren (oscillator + harmonic/bell sub layer)
+      // Continuous building evacuation siren (warm acoustic horn triangle + harmonic sub layer)
       const sirenOsc = ctx.createOscillator();
-      sirenOsc.type = 'sawtooth';
+      sirenOsc.type = 'triangle';
       sirenOsc.frequency.value = 660;
 
       const sirenSubOsc = ctx.createOscillator();
-      sirenSubOsc.type = 'triangle';
+      sirenSubOsc.type = 'sine';
       sirenSubOsc.frequency.value = 990;
 
       const sirenFilter = ctx.createBiquadFilter();
@@ -1218,7 +1218,7 @@ export class EarthquakeAudioEngine {
       // Organic stick-slip timber creak with higher formant snap
       const baseFreq = (118 + Math.random() * 72) * pm;
       const groan = this.ctx.createOscillator();
-      groan.type = 'sawtooth';
+      groan.type = 'triangle';
       groan.frequency.setValueAtTime(baseFreq, now);
       groan.frequency.linearRampToValueAtTime(baseFreq * (1.14 + Math.random() * 0.24), now + 0.18);
       groan.frequency.linearRampToValueAtTime(baseFreq * 0.76, now + 0.44);
@@ -1279,7 +1279,7 @@ export class EarthquakeAudioEngine {
       metal.stop(now + 0.78);
 
       const scrape = this.ctx.createOscillator();
-      scrape.type = 'sawtooth';
+      scrape.type = 'triangle';
       scrape.frequency.setValueAtTime(baseFreq * 0.5, now + 0.04);
       scrape.frequency.linearRampToValueAtTime(baseFreq * 0.42, now + 0.62);
       const scFilter = this.ctx.createBiquadFilter();
@@ -1301,7 +1301,7 @@ export class EarthquakeAudioEngine {
     // Default: concrete_groan — heavy low-frequency beam grinding + dry plaster stress
     const baseFreq = (70 + Math.random() * 52) * pm;
     const groan = this.ctx.createOscillator();
-    groan.type = 'sawtooth';
+    groan.type = 'triangle';
     groan.frequency.setValueAtTime(baseFreq, now);
     groan.frequency.linearRampToValueAtTime(baseFreq * (0.8 + Math.random() * 0.24), now + 0.38);
     groan.frequency.linearRampToValueAtTime(baseFreq * 0.64, now + 0.7);
@@ -1450,7 +1450,7 @@ export class EarthquakeAudioEngine {
     if (!this.ctx || !this.masterGain || this.muted || this.paused) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
-    osc.type = 'sawtooth';
+    osc.type = 'triangle';
     const base = 135 + Math.random() * 45;
     osc.frequency.setValueAtTime(base, now);
     osc.frequency.linearRampToValueAtTime(base * 0.72, now + 0.16);
@@ -1596,16 +1596,22 @@ export class EarthquakeAudioEngine {
     }
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
-    osc.type = 'sawtooth';
+    osc.type = 'triangle';
     osc.frequency.setValueAtTime(110, now);
-    osc.frequency.linearRampToValueAtTime(840, now + 0.06);
-    osc.frequency.linearRampToValueAtTime(180, now + 0.18);
+    osc.frequency.linearRampToValueAtTime(760, now + 0.06);
+    osc.frequency.linearRampToValueAtTime(165, now + 0.18);
+
+    const oscBp = this.ctx.createBiquadFilter();
+    oscBp.type = 'bandpass';
+    oscBp.frequency.value = 1100;
+    oscBp.Q.value = 1.6;
 
     const oGain = this.ctx.createGain();
-    oGain.gain.setValueAtTime(0.24, now);
+    oGain.gain.setValueAtTime(0.18, now);
     oGain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
 
-    osc.connect(oGain);
+    osc.connect(oscBp);
+    oscBp.connect(oGain);
     this.connectSpatialOutput(oGain, pan, false);
     osc.start(now);
     osc.stop(now + 0.24);
@@ -1749,7 +1755,7 @@ export class EarthquakeAudioEngine {
       variant,
     );
     const freqTau = variant === 'klaxon_pulse' || variant === 'school_bell' ? 0.018 : 0.05;
-    this.sirenOsc.type = variant === 'school_bell' ? 'triangle' : 'sawtooth';
+    this.sirenOsc.type = 'triangle';
     this.sirenOsc.frequency.setTargetAtTime(params.frequency, now, freqTau);
     this.sirenSubOsc?.frequency.setTargetAtTime(params.subFrequency, now, freqTau);
     this.sirenFilter.frequency.setTargetAtTime(params.filterCutoff, now, 0.08);
@@ -1810,7 +1816,7 @@ export class EarthquakeAudioEngine {
     }
 
     const osc = this.ctx.createOscillator();
-    osc.type = 'sawtooth';
+    osc.type = 'triangle';
     if (variant === 'klaxon_pulse') {
       const steps = Math.max(2, Math.floor(dur / 0.48));
       osc.frequency.setValueAtTime(820, now);
@@ -2035,7 +2041,7 @@ export class EarthquakeAudioEngine {
       });
     } else {
       const osc = this.ctx.createOscillator();
-      osc.type = 'sawtooth';
+      osc.type = 'triangle';
       osc.frequency.setValueAtTime(92, now);
       osc.frequency.exponentialRampToValueAtTime(36, now + 0.9);
       const filter = this.ctx.createBiquadFilter();

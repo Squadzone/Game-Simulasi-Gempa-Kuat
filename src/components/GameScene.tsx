@@ -16,6 +16,13 @@ import {
   computeOptimalAnisotropy,
 } from '../game/renderPerf';
 import {
+  applyPinchZoomScale,
+  applyWheelZoomDelta,
+  getPlayfieldPinchTouches,
+  isPlayfieldZoomTarget,
+} from '../game/cameraZoom';
+import { playNpcDialogCueMp3, preloadNpcDialogCueMp3s } from '../utils/npcCueAudio';
+import {
   DEFAULT_MAGNITUDE,
   FLOOR_ELEVATION,
   WORK_SESSION_DURATION,
@@ -2463,7 +2470,12 @@ export default function GameScene({
         text: line.text,
         ttl,
       };
+      playNpcDialogCueMp3(line.emotion, {
+        muted: mutedRef.current,
+        pan: computeSpatialAudioPan(playerX, playerZ, charYaw, speakerNpc.x, speakerNpc.z),
+      });
     };
+    preloadNpcDialogCueMp3s();
     const getNpcVoiceProfile = (
       npcId: string,
       studentMode: boolean,
@@ -4640,54 +4652,44 @@ export default function GameScene({
     let isPinchingZoom = false;
     let pinchLastDist = 0;
 
-    const isZoomSurface = (target: EventTarget | null) => {
-      if (!target || !(target instanceof HTMLElement)) return false;
-      if (target.closest('button, [data-joy-zone], [data-scrollable], input, select, textarea')) return false;
-      return target === renderer.domElement || Boolean(target.closest('[data-look-zone]'));
-    };
-
     const onWheelZoom = (e: WheelEvent) => {
       if (modeRef.current !== 'playing' || briefingPausedRef.current) return;
-      const target = e.target as HTMLElement | null;
-      if (target?.closest?.('[data-scrollable], button, input, select, textarea')) return;
+      if (!isPlayfieldZoomTarget(e.target)) return;
       e.preventDefault();
-      const delta = THREE.MathUtils.clamp(e.deltaY, -240, 240);
-      targetCamZoom = THREE.MathUtils.clamp(targetCamZoom + delta * 0.0014, 0.65, 2.1);
+      targetCamZoom = applyWheelZoomDelta(targetCamZoom, e.deltaY, e.deltaMode);
     };
 
     const onTouchStartPinch = (e: TouchEvent) => {
       if (modeRef.current !== 'playing' || briefingPausedRef.current) return;
-      if (e.touches.length === 2) {
-        const t0 = e.touches[0];
-        const t1 = e.touches[1];
-        if (isZoomSurface(t0.target) && isZoomSurface(t1.target)) {
-          isDraggingLook = false;
-          isPinchingZoom = true;
-          pinchLastDist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
-        }
+      const pair = getPlayfieldPinchTouches(e.touches);
+      if (pair) {
+        const [t0, t1] = pair;
+        isDraggingLook = false;
+        isPinchingZoom = true;
+        pinchLastDist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
       }
     };
 
     const onTouchMovePinch = (e: TouchEvent) => {
-      if (!isPinchingZoom || e.touches.length !== 2) return;
+      if (!isPinchingZoom) return;
       if (modeRef.current !== 'playing' || briefingPausedRef.current) {
         isPinchingZoom = false;
         pinchLastDist = 0;
         return;
       }
-      const t0 = e.touches[0];
-      const t1 = e.touches[1];
+      const pair = getPlayfieldPinchTouches(e.touches);
+      if (!pair) return;
+      const [t0, t1] = pair;
       const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
       if (pinchLastDist > 8 && dist > 8) {
-        const scale = pinchLastDist / dist;
-        targetCamZoom = THREE.MathUtils.clamp(targetCamZoom * scale, 0.65, 2.1);
+        targetCamZoom = applyPinchZoomScale(targetCamZoom, pinchLastDist, dist);
         e.preventDefault();
       }
       pinchLastDist = dist;
     };
 
     const onTouchEndPinch = (e: TouchEvent) => {
-      if (e.touches.length < 2) {
+      if (!getPlayfieldPinchTouches(e.touches)) {
         isPinchingZoom = false;
         pinchLastDist = 0;
       }
@@ -8231,7 +8233,7 @@ export default function GameScene({
         let npcBubble: NpcSpeechBubbleState | null = null;
         if (currentMode === 'playing' && !ended && activeNpcBubble) {
           const speakerObj = npcs.find((n) => n.id === activeNpcBubble?.npcId);
-          if (speakerObj && speakerObj.status !== 'safe') {
+          if (speakerObj) {
             _projVec.set(speakerObj.x, speakerObj.y + 1.98, speakerObj.z);
             _projVec.project(camera);
             const bInFront = _projVec.z >= -1 && _projVec.z <= 1;
@@ -8653,6 +8655,28 @@ export default function GameScene({
       debrisGeo.dispose();
       debrisMat.dispose();
       ringGeo.dispose();
+      // Dispose any remaining scene-owned geometries and materials (office & school builders)
+      const disposedGeos = new Set<THREE.BufferGeometry>();
+      const disposedMats = new Set<THREE.Material>();
+      scene.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (mesh.geometry && !disposedGeos.has(mesh.geometry)) {
+          disposedGeos.add(mesh.geometry);
+          mesh.geometry.dispose();
+        }
+        const mat = mesh.material;
+        if (Array.isArray(mat)) {
+          for (const m of mat) {
+            if (m && !disposedMats.has(m)) {
+              disposedMats.add(m);
+              m.dispose();
+            }
+          }
+        } else if (mat && !disposedMats.has(mat)) {
+          disposedMats.add(mat);
+          mat.dispose();
+        }
+      });
       renderer.dispose();
       renderer.forceContextLoss?.();
       if (renderer.domElement.parentNode === mount) {

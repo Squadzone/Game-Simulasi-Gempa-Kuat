@@ -51,7 +51,7 @@ export default function ReturnMenuConfirmModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-[#050b16]/82 backdrop-blur-[4px] flex items-center justify-center p-4 pointer-events-auto ui-overlay-enter"
+      className="fixed inset-0 z-50 bg-[#050b16]/86 flex items-center justify-center p-4 pointer-events-auto ui-overlay-enter"
       onClick={onCancel}
     >
       <div
@@ -128,11 +128,11 @@ export default function ReturnMenuConfirmModal({
             <p id="exit-confirm-desc">
               {isStepTwo
                 ? isPaused
-                  ? 'Tindakan ini tidak dapat dibatalkan. Skor sementara, waktu berjalan, dan progres misi saat ini akan hilang.'
-                  : 'Pastikan Anda sudah meninjau hasil skor dan evaluasi. Halaman ringkasan akan ditutup dan kembali ke menu utama.'
+                  ? 'Progres, waktu, dan skor sesi ini akan dihapus permanen.'
+                  : 'Layar hasil akan ditutup dan kembali ke menu utama.'
                 : isPaused
-                  ? `Simulasi${modeLabel ? ` (${modeLabel})` : ''} sedang dijeda. Progres pada sesi ini akan direset jika Anda keluar ke menu utama.`
-                  : 'Anda akan meninggalkan layar hasil simulasi dan kembali ke menu utama.'}
+                  ? `Simulasi${modeLabel ? ` (${modeLabel})` : ''} dijeda. Keluar akan mereset progres sesi ini.`
+                  : 'Tinggalkan layar hasil dan kembali ke menu utama?'}
             </p>
           </div>
 

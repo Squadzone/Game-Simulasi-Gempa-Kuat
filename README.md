@@ -1,0 +1,129 @@
+# Simulasi Gempa Kuat
+
+Game simulasi 3D edukasi mitigasi gempa bumi dan tsunami berbasis web (`React + TypeScript + Vite + Three.js`). Pemain mempraktikkan prosedur evakuasi standar (*Drop, Cover, Hold On*), pengamanan bahaya (gas, MCB listrik, api), penyelamatan penyintas, hingga mencapai Titik Kumpul aman.
+
+Dibuat oleh **Yanuar Harry © Tahun 2026**.
+
+## Mode Simulasi
+
+1. **Mode Gempa Kuat (Gedung 5 Lantai)**
+   - Pilihan magnitudo: `M 6.0`, `M 7.4`, `M 8.2`, dan `M 9.1`.
+   - Sub-mode tantangan: **Normal**, **Time Attack** (batas 7 menit / 420 detik), **Pemadaman** (senter darurat), **Susulan Malam**, dan **Gempa Acak**.
+   - Pengamanan bahaya tiap lantai (katup gas/uap, panel listrik, APAR, jalur tangga darurat hijau, larangan lift) dan evakuasi rekan kerja ke Titik Kumpul.
+2. **Mode Sekolah (8 Ruang Kelas · 1 Lantai)**
+   - Pilihan jenjang **SD**, **SMP**, dan **SMA**.
+   - Mode belajar tanpa penalti HP dengan fokus berlindung di kolong meja, menjauhi kaca, mengajak teman sekelas, dan berkumpul di lapangan.
+3. **Mode Rumah Keluarga**
+   - Fase persiapan **Tas Siaga** (2 menit) dengan pilihan pencahayaan **Siang / Malam**.
+   - Berlindung saat guncangan, menutup regulator gas LPG, memadamkan api kompor, mematikan MCB, dan menuntun keluarga ke halaman aman.
+4. **Mode Tsunami Pesisir**
+   - Pilihan magnitudo pesisir `M 7.4`, `M 8.2`, dan `M 9.1` (ETA gelombang 5 menit / 300 detik).
+   - Evakuasi dari pantai menuju **Bukit Aman (elevasi ≥ 20 m)** sambil memutus panel listrik pantai, melewati rintangan, dan mengajak warga naik.
+
+## Fitur Utama
+
+- **Panduan Evakuasi Interaktif**: 4 langkah visual sebelum simulasi dimulai di setiap mode.
+- **Kuis Mitigasi & Evaluasi Pasca-Sesi**: Kuis per lantai/pos dengan variasi soal serta kuis adaptif berdasarkan kesalahan selama simulasi.
+- **Target Harian & Riwayat Sesi**: 15 misi harian bergilir, lencana K3, dan rekor pribadi per mode yang tersimpan di `localStorage`.
+- **Audio Narasi MP3 & Efek Gempa Dinamis**: Narasi radio/interkom berbahasa Indonesia berbasis file `.mp3` (`public/audio/`) serta efek guncangan dan derit bangunan yang menyesuaikan magnitudo.
+- **Responsif Multi-Perangkat**: Mendukung Desktop, Tablet, HP Portrait, dan HP Landscape, termasuk kontrol sentuh, zoom tombol/scroll/pinch, dan konfirmasi ganda saat keluar ke menu utama.
+
+## Kontrol Bermain
+
+### Desktop (Keyboard & Mouse)
+- `W A S D` / Panah: Bergerak
+- `Shift`: Lari
+- `Space`: Lompat
+- `C`: Merunduk / Merangkak
+- `E` / `F`: Interaksi (tutup gas, matikan MCB, pakai APAR, ajak penyintas, ambil barang)
+- `V`: Ganti sudut kamera (1P / 3P)
+- `Scroll Mouse` atau `+` / `-` / `0`: Zoom kamera in/out/reset
+- `M`: Bisu / Aktifkan suara
+- `Esc` / `P`: Jeda simulasi
+
+### HP & Tablet (Sentuh)
+- **Joystick kiri**: Bergerak
+- **Geser layar kanan**: Putar kamera
+- **Pinch 2 jari** atau tombol `-` / `+` di HUD: Zoom kamera
+- **Tombol aksi kanan**: Merunduk, Lompat, dan Aksi/Interaksi kontekstual
+
+## Tech Stack
+
+- **UI**: React 19, TypeScript, Tailwind CSS v4, Lucide Icons
+- **3D & WebGL**: Three.js (`0.188`)
+- **Build & Tooling**: Vite 8, `tsx` (`node:test`)
+- **Hosting**: Static SPA siap deploy di Vercel (`vercel.json`)
+
+## Menjalankan Secara Lokal
+
+Prasyarat: **Node.js 22.x** (atau versi LTS terbaru) dan `npm`.
+
+```bash
+# 1. Clone repositori
+git clone <url-repositori-anda>
+cd <folder-proyek>
+
+# 2. Instal dependensi
+npm install
+
+# 3. Jalankan server pengembangan (http://localhost:3000)
+npm run dev
+```
+
+### Perintah Tersedia
+
+| Perintah | Fungsi |
+| --- | --- |
+| `npm run dev` | Menjalankan dev server Vite pada port `3000` |
+| `npm run lint` | Pemeriksaan tipe TypeScript (`tsc --noEmit`) |
+| `npm test` | Menjalankan seluruh unit test logika game (`src/game/*.test.ts`) |
+| `npm run build` | Membangun bundle produksi ke folder `dist/` |
+| `npm run preview` | Menjalankan preview hasil build produksi |
+
+## Deploy ke Vercel
+
+Proyek ini berjalan 100% *client-side* (Static SPA) dan sudah dilengkapi konfigurasi [`vercel.json`](./vercel.json). **Tidak ada Environment Variables yang wajib diisi.**
+
+### Opsi 1: Import dari GitHub (Disarankan)
+1. Push repositori ini ke GitHub.
+2. Buka [Vercel Dashboard](https://vercel.com/new) dan pilih **Add New Project**.
+3. Import repositori GitHub Anda.
+4. Vercel akan otomatis membaca pengaturan dari `vercel.json`:
+   - **Framework Preset**: `Vite`
+   - **Install Command**: `npm install --no-audit --no-fund`
+   - **Build Command**: `npm run build`
+   - **Output Directory**: `dist`
+5. Klik **Deploy**.
+
+### Opsi 2: Deploy via Vercel CLI
+```bash
+npm i -g vercel
+vercel --prod
+```
+
+### Catatan Konfigurasi Vercel (`vercel.json`)
+- **SPA Routing**: Semua rute non-aset diarahkan ke `/index.html`, sementara folder statis (`/assets/`, `/audio/`, `/src/assets/`, `/favicon.svg`) disajikan langsung agar file 3D (`.glb`, `.hdr`) dan audio (`.mp3`, `manifest.json`) tidak tertimpa HTML.
+- **Caching**: File hasil build JS/CSS memakai `immutable`, sedangkan `index.html` dan `/audio/manifest.json` memakai `must-revalidate` agar pembaruan langsung aktif setelah deploy.
+- **Node.js**: `package.json` menetapkan `"engines": { "node": "22.x" }` sesuai runtime resmi Vercel.
+
+## Struktur Proyek
+
+```text
+├── public/
+│   ├── assets/          # Aset 3D Rocketbox (.glb) dan lingkungan PolyHaven (.hdr)
+│   ├── audio/           # File audio narasi MP3 & manifest.json
+│   └── favicon.svg
+├── src/
+│   ├── assets/          # Tekstur dan gambar latar belakang menu
+│   ├── components/      # Scene 3D (GameScene, HouseScene, TsunamiScene), HUD, Modal
+│   ├── game/            # Engine fisika, kolisi, kuis, misi harian, builder 3D, & unit test
+│   └── utils/           # Audio engine, radio alert, efek lingkungan, loader aset
+├── index.html
+├── package.json
+├── vercel.json
+└── vite.config.ts
+```
+
+## Lisensi & Kredit
+
+Dibuat oleh **Yanuar Harry © Tahun 2026**.

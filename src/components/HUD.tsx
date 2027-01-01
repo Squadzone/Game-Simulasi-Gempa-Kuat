@@ -2119,21 +2119,21 @@ export default function HUD({
                 key={`${b.npcId}-${b.text}`}
                 data-testid="npc-speech-bubble"
                 className={`fixed z-20 pointer-events-none ui-panel-swap ${
-                  isTouchDevice ? 'max-w-[205px]' : 'max-w-[270px]'
+                  isTouchDevice ? (isCompactLandscape ? 'max-w-[220px]' : 'max-w-[205px]') : 'max-w-[270px]'
                 } ${b.onScreen ? '-translate-x-1/2 -translate-y-full' : ''}`}
                 style={
                   b.onScreen
                     ? {
-                        left: `clamp(${isTouchDevice ? 108 : 124}px, ${b.screenX * 100}%, calc(100vw - ${isTouchDevice ? 108 : 124}px))`,
-                        top: `clamp(${isTouchDevice ? 156 : 88}px, ${b.screenY * 100}%, calc(100vh - ${isTouchDevice ? 225 : 140}px))`,
+                        left: `clamp(${isTouchDevice ? 112 : 124}px, ${b.screenX * 100}%, calc(100vw - ${isTouchDevice ? 112 : 124}px))`,
+                        top: `clamp(${isCompactLandscape ? 76 : isTouchDevice ? 156 : 88}px, ${b.screenY * 100}%, calc(100vh - ${isCompactLandscape ? 112 : isTouchDevice ? 225 : 140}px))`,
                       }
                     : {
                         left: '12px',
-                        bottom: isTouchDevice ? '194px' : '96px',
+                        bottom: isCompactLandscape ? '84px' : isTouchDevice ? '194px' : '96px',
                       }
                 }
               >
-                <div className={`rounded-xl border px-2.5 py-1.5 sm:py-2 shadow-xl backdrop-blur-md ${emotionStyle}`}>
+                <div className={`rounded-xl border px-2.5 py-1.5 sm:py-2 shadow-xl ${emotionStyle}`}>
                   <div className="flex items-center justify-between gap-2 mb-0.5">
                     <span className="inline-flex items-center gap-1 text-[10px] font-bold text-white truncate">
                       <MessageCircle className="w-3 h-3 shrink-0 opacity-85" />
@@ -2160,9 +2160,11 @@ export default function HUD({
             <div
               data-testid="zone-lesson-toast"
               className={`fixed left-1/2 -translate-x-1/2 z-15 pointer-events-none ui-panel-swap ${
-                isTouchDevice
-                  ? 'top-[142px] w-[calc(100vw-20px)] max-w-[350px]'
-                  : 'top-20 max-w-md w-[90vw]'
+                isCompactLandscape
+                  ? 'top-[70px] max-w-[340px] w-[72vw]'
+                  : isTouchDevice
+                    ? 'top-[142px] w-[calc(100vw-20px)] max-w-[350px]'
+                    : 'top-20 max-w-md w-[90vw]'
               }`}
             >
               <div className="k3-panel rounded-xl border border-[#10b981]/50 px-3 py-2 flex items-start gap-2 shadow-lg">
@@ -3923,7 +3925,7 @@ export default function HUD({
 
       {/* PAUSED MODAL */}
       {mode === 'paused' && (
-        <div className="fixed inset-0 bg-[#091220]/72 backdrop-blur-[3px] flex items-center justify-center p-4 sm:p-6 pointer-events-auto ui-overlay-enter">
+        <div className="fixed inset-0 bg-[#091220]/82 flex items-center justify-center p-4 sm:p-6 pointer-events-auto ui-overlay-enter">
           <div
             data-scrollable="true"
             className="w-full max-w-sm max-h-[90dvh] overflow-y-auto k3-panel rounded-xl text-center ui-modal-enter"
@@ -3993,7 +3995,7 @@ export default function HUD({
         const answered = quizSelected !== null;
         const isCorrect = quizSelected === quiz.correctIndex;
         return (
-          <div className="fixed inset-0 z-30 bg-[#091220]/76 backdrop-blur-[3px] flex items-center justify-center p-4 pointer-events-auto ui-overlay-enter">
+          <div className="fixed inset-0 z-30 bg-[#091220]/84 flex items-center justify-center p-4 pointer-events-auto ui-overlay-enter">
             <div
               data-testid="floor-quiz-modal"
               data-scrollable="true"
@@ -4076,7 +4078,7 @@ export default function HUD({
 
       {/* VICTORY / GAME OVER MODAL */}
       {(mode === 'victory' || mode === 'gameover') && stats && (
-        <div className="fixed inset-0 z-30 bg-[#091220]/80 backdrop-blur-[3px] flex items-center justify-center p-3 sm:p-5 pointer-events-auto ui-overlay-enter">
+        <div className="fixed inset-0 z-30 bg-[#091220]/86 flex items-center justify-center p-3 sm:p-5 pointer-events-auto ui-overlay-enter">
           <div
             data-testid="results-modal"
             className="w-full max-w-2xl k3-panel rounded-xl overflow-hidden max-h-[88vh] sm:max-h-[90vh] flex flex-col ui-modal-enter"
