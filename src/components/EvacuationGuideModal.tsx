@@ -269,13 +269,18 @@ export default function EvacuationGuideModal({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inInteractive = Boolean(target?.closest?.('button, a, input, select, textarea'));
       if (e.code === 'ArrowRight') {
+        if (inInteractive && target?.closest?.('input, select, textarea')) return;
         e.preventDefault();
         setStepIdx((prev) => Math.min(guide.steps.length - 1, prev + 1));
       } else if (e.code === 'ArrowLeft') {
+        if (inInteractive && target?.closest?.('input, select, textarea')) return;
         e.preventDefault();
         setStepIdx((prev) => Math.max(0, prev - 1));
       } else if (e.code === 'Enter') {
+        if (inInteractive) return;
         e.preventDefault();
         if (stepIdx < guide.steps.length - 1) {
           setStepIdx((prev) => prev + 1);
@@ -319,7 +324,10 @@ export default function EvacuationGuideModal({
         </div>
 
         {/* Scrollable Body */}
-        <div className="p-3.5 sm:p-5 flex flex-col gap-3 overflow-y-auto">
+        <div
+          data-scrollable="true"
+          className="flex-1 min-h-0 p-3.5 sm:p-5 flex flex-col gap-3 overflow-y-auto touch-pan-y overscroll-contain"
+        >
           {/* Interactive Step Tabs */}
           <div
             className="grid grid-cols-4 gap-1.5"

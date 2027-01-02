@@ -4,6 +4,7 @@ import {
   TSUNAMI_HOUSES,
   TSUNAMI_MEDKITS,
   TSUNAMI_OBSTACLES,
+  TSUNAMI_PROTOCOL_STATIONS,
   TSUNAMI_WORLD,
   getEvacRoadCenterX,
   getTsunamiTerrainHeight,
@@ -41,6 +42,7 @@ export interface TsunamiWorldHandle {
     active: boolean;
     breakerCut: boolean;
     usedMedkitIds: ReadonlySet<string>;
+    completedProtocolIds?: ReadonlySet<string>;
     stormMood?: number;
     activeMagnitude?: number;
   }) => void;
@@ -1224,11 +1226,188 @@ export function buildTsunamiWorld(
     group.add(mg);
   }
 
+  // 10. 5 Authentic Coastal Tsunami SOP Stations (active across M 7.4 / M 8.2 / M 9.1)
+  interface ProtocolStationVisual {
+    id: string;
+    visualType: (typeof TSUNAMI_PROTOCOL_STATIONS)[number]['visualType'];
+    group: THREE.Group;
+    ringMat: THREE.MeshStandardMaterial;
+    ringMesh: THREE.Mesh;
+    ledMat: THREE.MeshStandardMaterial;
+    partPivot?: THREE.Object3D;
+    signPivot?: THREE.Group;
+  }
+  const protocolVisuals: ProtocolStationVisual[] = [];
+  const protoRingGeo = trackGeo(new THREE.RingGeometry(0.62, 0.86, 24));
+  const protoSignTex = createSignTexture('JALUR EVAKUASI', 'NAIK KE BUKIT', '#047857', '#ecfdf5', 'up');
+  const protoSignMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: protoSignTex,
+      roughness: 0.4,
+      emissive: 0x064e3b,
+      emissiveIntensity: 0.45,
+    }),
+  );
+  const protoBagMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0xea580c, roughness: 0.62, metalness: 0.08 }),
+  );
+  const protoBagTrimMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0xfef08a, roughness: 0.45, metalness: 0.1 }),
+  );
+  const protoGasMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0x16a34a, roughness: 0.36, metalness: 0.45 }),
+  );
+  const protoValveMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.35, metalness: 0.6 }),
+  );
+  const protoRadioMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.38, metalness: 0.55 }),
+  );
+  const protoCrateMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.82, metalness: 0.05 }),
+  );
+
+  for (const st of TSUNAMI_PROTOCOL_STATIONS) {
+    const sg = new THREE.Group();
+    sg.position.set(st.x, getTsunamiTerrainHeight(st.x, st.z), st.z);
+
+    const ringMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xf59e0b,
+        emissive: 0xf59e0b,
+        emissiveIntensity: 0.85,
+        transparent: true,
+        opacity: 0.8,
+        side: THREE.DoubleSide,
+      }),
+    );
+    const ringMesh = new THREE.Mesh(protoRingGeo, ringMat);
+    ringMesh.rotation.x = -Math.PI / 2;
+    ringMesh.position.y = 0.09;
+    sg.add(ringMesh);
+
+    const ledMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xf59e0b,
+        emissive: 0xf59e0b,
+        emissiveIntensity: 1.5,
+      }),
+    );
+
+    let partPivot: THREE.Object3D | undefined;
+    let signPivot: THREE.Group | undefined;
+
+    if (st.visualType === 'siren') {
+      const plinth = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.7, 0.3, 0.7)), obsConcreteMat);
+      plinth.position.y = 0.14;
+      const pole = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.08, 0.11, 3.2, 10)), obsPoleMat);
+      pole.position.y = 1.7;
+      const box = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.46, 0.56, 0.32)), obsPoleMat);
+      box.position.set(0, 1.38, -0.14);
+      const hornPivot = new THREE.Group();
+      hornPivot.position.y = 3.25;
+      for (let h = 0; h < 2; h++) {
+        const horn = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(0.24, 0.44, 12, 1, true)), protoBagTrimMat);
+        horn.rotation.z = h === 0 ? Math.PI / 2 : -Math.PI / 2;
+        horn.position.x = h === 0 ? 0.24 : -0.24;
+        hornPivot.add(horn);
+      }
+      const strobe = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.14, 12, 10)), ledMat);
+      strobe.position.y = 3.55;
+      sg.add(plinth, pole, box, hornPivot, strobe);
+      partPivot = hornPivot;
+    } else if (st.visualType === 'go_bag') {
+      const crate = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.95, 0.42, 0.72)), protoCrateMat);
+      crate.position.y = 0.21;
+      const bagGroup = new THREE.Group();
+      bagGroup.position.y = 0.42;
+      const body = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.56, 0.66, 0.36)), protoBagMat);
+      body.position.y = 0.34;
+      const pocket = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.4, 0.28, 0.12)), protoBagTrimMat);
+      pocket.position.set(0, 0.24, -0.22);
+      const strapL = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.08, 0.52, 0.08)), protoRadioMat);
+      strapL.position.set(-0.16, 0.36, 0.2);
+      const strapR = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.08, 0.52, 0.08)), protoRadioMat);
+      strapR.position.set(0.16, 0.36, 0.2);
+      const badge = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.09, 10, 10)), ledMat);
+      badge.position.set(0, 0.84, 0);
+      bagGroup.add(body, pocket, strapL, strapR, badge);
+      sg.add(crate, bagGroup);
+      partPivot = bagGroup;
+    } else if (st.visualType === 'gas_valve') {
+      const slab = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.0, 0.24, 0.8)), obsConcreteMat);
+      slab.position.y = 0.11;
+      const tank = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.28, 0.28, 0.92, 14)), protoGasMat);
+      tank.position.set(-0.12, 0.66, 0);
+      const collar = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.18, 0.22, 0.18, 12)), protoGasMat);
+      collar.position.set(-0.12, 1.18, 0);
+      const pipe = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.055, 0.055, 0.72, 10)), obsPoleMat);
+      pipe.rotation.z = Math.PI / 2;
+      pipe.position.set(0.16, 1.12, 0);
+      const wheel = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.16, 0.036, 8, 16)), protoValveMat);
+      wheel.position.set(0.32, 1.32, 0);
+      wheel.rotation.x = Math.PI / 2;
+      const led = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.085, 10, 10)), ledMat);
+      led.position.set(-0.12, 1.46, 0);
+      sg.add(slab, tank, collar, pipe, wheel, led);
+      partPivot = wheel;
+    } else if (st.visualType === 'evac_sign') {
+      const base = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.8, 0.24, 0.65)), obsConcreteMat);
+      base.position.y = 0.11;
+      const sp = new THREE.Group();
+      sp.position.y = 0.2;
+      const post = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.065, 0.075, 2.55, 8)), obsPoleMat);
+      post.position.y = 1.28;
+      const board = new THREE.Mesh(
+        trackGeo(new THREE.BoxGeometry(1.5, 0.68, 0.1)),
+        [obsPoleMat, obsPoleMat, obsPoleMat, obsPoleMat, protoSignMat, protoSignMat],
+      );
+      board.position.y = 2.42;
+      const lamp = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.1, 10, 10)), ledMat);
+      lamp.position.y = 2.88;
+      sp.add(post, board, lamp);
+      sp.rotation.z = -0.44;
+      sg.add(base, sp);
+      signPivot = sp;
+    } else {
+      const deskTop = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.45, 0.12, 0.72)), protoCrateMat);
+      deskTop.position.y = 0.92;
+      const legL = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.1, 0.92, 0.62)), obsPoleMat);
+      legL.position.set(-0.62, 0.46, 0);
+      const legR = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.1, 0.92, 0.62)), obsPoleMat);
+      legR.position.set(0.62, 0.46, 0);
+      const radioBox = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.48, 0.26, 0.28)), protoRadioMat);
+      radioBox.position.set(-0.22, 1.11, 0);
+      const antenna = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.02, 0.032, 1.5, 8)), obsPoleMat);
+      antenna.position.set(-0.38, 1.9, 0);
+      const clipboard = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.32, 0.04, 0.4)), protoBagTrimMat);
+      clipboard.position.set(0.34, 1.0, 0.05);
+      const beacon = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.12, 12, 10)), ledMat);
+      beacon.position.set(-0.38, 2.7, 0);
+      sg.add(deskTop, legL, legR, radioBox, antenna, clipboard, beacon);
+      partPivot = beacon;
+    }
+
+    group.add(sg);
+    protocolVisuals.push({
+      id: st.id,
+      visualType: st.visualType,
+      group: sg,
+      ringMat,
+      ringMesh,
+      ledMat,
+      partPivot,
+      signPivot,
+    });
+  }
+
   const updateObstacles: TsunamiWorldHandle['updateObstacles'] = ({
     timeSec,
     active,
     breakerCut,
     usedMedkitIds,
+    completedProtocolIds,
     stormMood = 0,
     activeMagnitude = 9.1,
   }) => {
@@ -1275,6 +1454,32 @@ export function buildTsunamiWorld(
     for (const mk of TSUNAMI_MEDKITS) {
       const mg = medkitGroups.get(mk.id);
       if (mg) mg.visible = !usedMedkitIds.has(mk.id);
+    }
+    for (let i = 0; i < protocolVisuals.length; i++) {
+      const pv = protocolVisuals[i];
+      const done = Boolean(completedProtocolIds?.has(pv.id));
+      const pulse = 0.5 + 0.5 * Math.sin(timeSec * 4.4 + i * 0.9);
+      const colorHex = done ? 0x10b981 : 0xf59e0b;
+      pv.ringMat.color.setHex(colorHex);
+      pv.ringMat.emissive.setHex(colorHex);
+      pv.ringMat.opacity = done ? 0.34 : 0.52 + pulse * 0.38;
+      pv.ringMesh.scale.setScalar(done ? 0.95 : 0.96 + pulse * 0.14);
+      pv.ledMat.color.setHex(colorHex);
+      pv.ledMat.emissive.setHex(colorHex);
+      pv.ledMat.emissiveIntensity = done ? 1.05 : 1.0 + pulse * 1.4;
+      if (pv.visualType === 'siren' && pv.partPivot) {
+        pv.partPivot.rotation.y = done ? timeSec * 2.8 : 0;
+      } else if (pv.visualType === 'go_bag' && pv.partPivot) {
+        pv.partPivot.visible = !done;
+        if (!done) {
+          pv.partPivot.position.y = 0.42 + Math.sin(timeSec * 2.6 + i) * 0.04;
+        }
+      } else if (pv.visualType === 'gas_valve' && pv.partPivot) {
+        pv.partPivot.rotation.y = done ? Math.PI * 1.5 : 0;
+      } else if (pv.visualType === 'evac_sign' && pv.signPivot) {
+        const targetZ = done ? 0 : -0.44;
+        pv.signPivot.rotation.z += (targetZ - pv.signPivot.rotation.z) * 0.16;
+      }
     }
     // Natural coastal breeze & storm-wind sway on cached coconut palm crowns (zero scene traversal per frame)
     const windAmp = 0.032 + stormMood * 0.055;
@@ -1549,6 +1754,7 @@ export function buildTsunamiWorld(
     dashGeo.dispose();
     dashMat.dispose();
     coastalMcbTex.dispose();
+    protoSignTex.dispose();
     for (const g of ownGeos) g.dispose();
     for (const m of ownMats) m.dispose();
     for (const inst of createdInstancedMeshes) {

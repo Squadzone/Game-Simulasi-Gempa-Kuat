@@ -5,8 +5,17 @@ import {
   computeHudEmitInterval,
   computeShadowRefreshInterval,
 } from '../game/renderPerf';
+import {
+  hasBlockingOverlayModal,
+  isInteractiveFormElement,
+} from '../game/uiGuards';
 import { resolveHouseFootstepSurface } from '../game/footstepSurface';
 import { computeLayeredCameraShake } from '../game/shakeAndDust';
+import {
+  computeArrivalDecelFactor,
+  stepNpcVisualMotion,
+  type NpcVisualMotionState,
+} from '../game/npcCrowdMotion';
 import {
   projectWorldToMapNorm,
   recordRouteMistakeWithTrail,
@@ -112,7 +121,12 @@ import { disposeSceneResources } from '../game/renderPerf';
 import { EarthquakeAudioEngine } from '../utils/audioEngine';
 import { playNpcDialogCueMp3, preloadNpcDialogCueMp3s } from '../utils/npcCueAudio';
 import { createProceduralPBR, disposePBRSet } from '../utils/polyHavenLoader';
-import { RadioAlertSystem, type RadioSubtitle } from '../utils/radioAlert';
+import {
+  RadioAlertSystem,
+  resolveMagnitudeRadioAlert,
+  snapAudioMagnitudeTier,
+  type RadioSubtitle,
+} from '../utils/radioAlert';
 import { isMobileTouchLayout } from '../utils/deviceMode';
 import type {
   AssetLoadProgress,
@@ -120,7 +134,7 @@ import type {
   HudSnapshot,
   TouchInputState,
   WaypointScreenIndicator,
-} from './GameScene';
+} from '../game/sceneTypes';
 
 export interface HouseRunResult {
   completed: boolean;
@@ -171,6 +185,7 @@ interface HouseSceneProps {
   onTogglePause: () => void;
   onToggleMute: () => void;
   onToggleCameraMode: () => void;
+  onRequestRestart?: () => void;
   onLoadProgress: (progress: AssetLoadProgress) => void;
   onFinishRun: (result: HouseRunResult) => void;
 }
@@ -187,6 +202,10 @@ interface FamilyNpcEntity {
   waypointStage: number; // 0 = room exit, 1 = central hall lane, 2 = front door, 3 = terrace, 4 = assembly
   steerBias?: 1 | -1;
   stuckTimer?: number;
+  visState?: NpcVisualMotionState;
+  movedDist?: number;
+  targetSpeed?: number;
+  assemblyFaceYaw: number;
 }
 
 const _projVec = new THREE.Vector3();
@@ -255,6 +274,7 @@ export default function HouseScene({
   onTogglePause,
   onToggleMute,
   onToggleCameraMode,
+  onRequestRestart,
   onLoadProgress,
   onFinishRun,
 }: HouseSceneProps) {
@@ -286,6 +306,8 @@ export default function HouseScene({
   onToggleMuteRef.current = onToggleMute;
   const onToggleCameraModeRef = useRef(onToggleCameraMode);
   onToggleCameraModeRef.current = onToggleCameraMode;
+  const onRequestRestartRef = useRef(onRequestRestart);
+  onRequestRestartRef.current = onRequestRestart;
   const onLoadProgressRef = useRef(onLoadProgress);
   onLoadProgressRef.current = onLoadProgress;
   const onFinishRunRef = useRef(onFinishRun);
@@ -294,9 +316,12 @@ export default function HouseScene({
   const radioRef = useRef<RadioAlertSystem | null>(null);
   const audioRef = useRef<EarthquakeAudioEngine | null>(null);
   const quizOpenRef = useRef(false);
+  const quizAnswerLockRef = useRef(false);
+  const activeQuizRef = useRef<FloorQuizQuestion | null>(null);
   const quizStatsRef = useRef({ correct: 0, total: 0 });
   const askedQuizIdsRef = useRef<Set<string>>(new Set());
   const finishHandledRef = useRef(false);
+  const [contextLost, setContextLost] = useState(false);
   const [quizUi, setQuizUi] = useState<{
     activeQuiz: FloorQuizQuestion | null;
     feedback: { selectedIndex: number; isCorrect: boolean; explanation: string } | null;
@@ -314,22 +339,35 @@ export default function HouseScene({
     if (!found) return;
     askedQuizIdsRef.current.add(quizId);
     quizOpenRef.current = true;
+    quizAnswerLockRef.current = false;
+    if (document.pointerLockElement) {
+      try {
+        document.exitPointerLock?.();
+      } catch {
+        // ignore
+      }
+    }
     audioRef.current?.setPaused(true);
     radioRef.current?.setPaused(true);
-    setQuizUi({ activeQuiz: shuffleQuizOptions(found, Math.random), feedback: null });
+    const shuffled = shuffleQuizOptions(found, Math.random);
+    activeQuizRef.current = shuffled;
+    setQuizUi({ activeQuiz: shuffled, feedback: null });
   }, []);
 
   const handleSelectQuizOption = useCallback((idx: number) => {
+    const current = activeQuizRef.current;
+    if (quizAnswerLockRef.current || !current) return;
+    quizAnswerLockRef.current = true;
+    const isCorrect = idx === current.correctIndex;
+    quizStatsRef.current.total += 1;
+    if (isCorrect) {
+      quizStatsRef.current.correct += 1;
+      audioRef.current?.playNpcRescueChime();
+    } else {
+      audioRef.current?.playConcreteCrack(0.55, 0);
+    }
     setQuizUi((prev) => {
       if (!prev.activeQuiz || prev.feedback) return prev;
-      const isCorrect = idx === prev.activeQuiz.correctIndex;
-      quizStatsRef.current.total += 1;
-      if (isCorrect) {
-        quizStatsRef.current.correct += 1;
-        audioRef.current?.playNpcRescueChime();
-      } else {
-        audioRef.current?.playConcreteCrack(0.55, 0);
-      }
       return {
         ...prev,
         feedback: {
@@ -343,6 +381,8 @@ export default function HouseScene({
 
   const handleCloseQuiz = useCallback(() => {
     quizOpenRef.current = false;
+    quizAnswerLockRef.current = false;
+    activeQuizRef.current = null;
     const paused = modeRef.current !== 'playing' || !isPlayingRef.current;
     audioRef.current?.setPaused(paused);
     radioRef.current?.setPaused(paused);
@@ -355,21 +395,33 @@ export default function HouseScene({
   }, [muted]);
 
   useEffect(() => {
+    radioRef.current?.setMagnitudeSeverity(snapAudioMagnitudeTier(targetMagnitude));
+  }, [targetMagnitude]);
+
+  useEffect(() => {
     const isMenuOrEnded = mode === 'title' || mode === 'victory' || mode === 'gameover';
+    const isPausedOrBlocked = mode !== 'playing' || !isPlaying;
+    if (isPausedOrBlocked && document.pointerLockElement) {
+      try {
+        document.exitPointerLock?.();
+      } catch {
+        // Ignore pointer lock exit errors in sandboxed iframes
+      }
+    }
     if (radioRef.current) {
       if (isMenuOrEnded) {
         radioRef.current.reset();
         radioRef.current.setActive(false);
       } else {
         radioRef.current.setActive(true);
-        radioRef.current.setPaused(mode !== 'playing' || !isPlaying);
+        radioRef.current.setPaused(isPausedOrBlocked || quizOpenRef.current);
       }
     }
     if (audioRef.current) {
       if (isMenuOrEnded) {
         audioRef.current.stopAll(false);
       } else {
-        audioRef.current.setPaused(mode !== 'playing' || !isPlaying || quizOpenRef.current);
+        audioRef.current.setPaused(isPausedOrBlocked || quizOpenRef.current);
       }
     }
   }, [mode, isPlaying]);
@@ -381,13 +433,17 @@ export default function HouseScene({
     let disposed = false;
     finishHandledRef.current = false;
     quizOpenRef.current = false;
+    quizAnswerLockRef.current = false;
+    activeQuizRef.current = null;
     quizStatsRef.current = { correct: 0, total: 0 };
     askedQuizIdsRef.current.clear();
+    setQuizUi({ activeQuiz: null, feedback: null });
 
     const radio = new RadioAlertSystem((sub) => {
       onSubtitleRef.current(sub);
     });
     radio.setMuted(mutedRef.current);
+    radio.setMagnitudeSeverity(snapAudioMagnitudeTier(targetMagnitudeRef.current));
     radio.setActive(modeRef.current === 'playing' && isPlayingRef.current);
     radio.setPaused(modeRef.current !== 'playing' || !isPlayingRef.current);
     radioRef.current = radio;
@@ -436,12 +492,15 @@ export default function HouseScene({
     container.appendChild(renderer.domElement);
 
     let isContextLost = false;
+    setContextLost(false);
     const onContextLost = (e: Event) => {
       e.preventDefault();
       isContextLost = true;
+      setContextLost(true);
     };
     const onContextRestored = () => {
       isContextLost = false;
+      setContextLost(false);
     };
     renderer.domElement.addEventListener('webglcontextlost', onContextLost);
     renderer.domElement.addEventListener('webglcontextrestored', onContextRestored);
@@ -542,6 +601,15 @@ export default function HouseScene({
     world.applyLighting(lightingModeRef.current, false);
     scene.add(world.group);
 
+    // Safety fallback: ensure all props & characters settle even on slow network
+    const houseLoadSafetyTimer = window.setTimeout(() => {
+      if (!disposed && (charsLoaded < charsTotal || propsLoaded < propsTotal)) {
+        charsLoaded = charsTotal;
+        propsLoaded = propsTotal;
+        emitLoad();
+      }
+    }, 3800);
+
     // Player flashlight (illuminates interior clearly at night or when MCB is turned off)
     const flashlight = new THREE.SpotLight(0xfffbeb, 0, 14, Math.PI / 5.2, 0.48, 1.3);
     const flashlightTarget = new THREE.Object3D();
@@ -621,6 +689,11 @@ export default function HouseScene({
       marker.position.set(0, def.id === 'anak' ? 1.85 : 2.15, 0);
       rig.root.add(marker);
 
+      const yardSpot = getFamilyRouteWaypoint(def, 4);
+      const faceCenterYaw = Math.atan2(
+        -(HOUSE_WORLD.assemblyCenter.x - yardSpot.x),
+        -(HOUSE_WORLD.assemblyCenter.z - yardSpot.z),
+      );
       return {
         def,
         rig,
@@ -631,6 +704,7 @@ export default function HouseScene({
         joined: false,
         inYard: false,
         waypointStage: 0,
+        assemblyFaceYaw: faceCenterYaw,
       };
     });
 
@@ -1157,6 +1231,9 @@ export default function HouseScene({
         e.preventDefault();
       }
       if ((e.code === 'Escape' || e.code === 'KeyP') && !e.repeat) {
+        if (hasBlockingOverlayModal() || isInteractiveFormElement(e.target)) {
+          return;
+        }
         if (
           ((modeRef.current === 'playing' && isPlayingRef.current) ||
             modeRef.current === 'paused') &&
@@ -1167,7 +1244,19 @@ export default function HouseScene({
         }
         return;
       }
-      if (e.code === 'KeyM' && !e.repeat) {
+      if (e.code === 'KeyR' && !e.repeat) {
+        if (
+          !hasBlockingOverlayModal() &&
+          !isInteractiveFormElement(e.target) &&
+          modeRef.current !== 'title' &&
+          isPlayingRef.current &&
+          !quizOpenRef.current
+        ) {
+          onRequestRestartRef.current?.();
+        }
+        return;
+      }
+      if (e.code === 'KeyM' && !e.repeat && !isInteractiveFormElement(e.target)) {
         onToggleMuteRef.current();
         return;
       }
@@ -1207,6 +1296,8 @@ export default function HouseScene({
     const onPointerDown = (e: PointerEvent) => {
       radio.unlock();
       audio.init();
+      // Touch camera drag is handled exclusively by HUD data-look-zone to prevent double rotation & pinch conflict
+      if (e.pointerType === 'touch') return;
       if (
         dragPointerId !== null ||
         modeRef.current !== 'playing' ||
@@ -1226,6 +1317,7 @@ export default function HouseScene({
     };
     const onPointerMove = (e: PointerEvent) => {
       if (
+        isPinchingZoom ||
         dragPointerId !== e.pointerId ||
         modeRef.current !== 'playing' ||
         !isPlayingRef.current ||
@@ -1271,6 +1363,7 @@ export default function HouseScene({
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', clearInputs);
+    window.addEventListener('orientationchange', onResize);
     document.addEventListener('visibilitychange', onVisibilityChange);
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
     renderer.domElement.addEventListener('pointermove', onPointerMove);
@@ -1296,15 +1389,36 @@ export default function HouseScene({
     let visualTimeSec = 0;
     let aftershockDamageAccum = 0;
 
+    let activeSync: WebGLSync | null = null;
+    let activeSyncGl: WebGL2RenderingContext | null = null;
+
+    const clearPendingSync = () => {
+      window.clearTimeout(timerId);
+      timerId = 0;
+      if (activeSync && activeSyncGl) {
+        try {
+          activeSyncGl.deleteSync(activeSync);
+        } catch {
+          // ignore context-lost sync deletion errors
+        }
+      }
+      activeSync = null;
+      activeSyncGl = null;
+    };
+
     const afterDraw = (cb: (now: number) => void) => {
+      clearPendingSync();
+      if (disposed) return;
       const gl2 = renderer.getContext() as WebGL2RenderingContext | null;
       if (gl2 && typeof gl2.fenceSync === 'function') {
         const sync = gl2.fenceSync(gl2.SYNC_GPU_COMMANDS_COMPLETE, 0);
+        activeSync = sync;
+        activeSyncGl = gl2;
         gl2.flush();
         let polls = 0;
         const poll = () => {
           if (disposed) {
-            if (sync) gl2.deleteSync(sync);
+            clearPendingSync();
             return;
           }
           polls += 1;
@@ -1312,7 +1426,17 @@ export default function HouseScene({
           if (st === gl2.UNSIGNALED && polls < 25) {
             timerId = window.setTimeout(poll, 25);
           } else {
-            if (sync) gl2.deleteSync(sync);
+            if (sync) {
+              try {
+                gl2.deleteSync(sync);
+              } catch {
+                // ignore
+              }
+            }
+            if (activeSync === sync) {
+              activeSync = null;
+              activeSyncGl = null;
+            }
             timerId = window.setTimeout(() => {
               if (!disposed) cb(performance.now());
             }, 320);
@@ -1359,13 +1483,18 @@ export default function HouseScene({
 
       const bagEval = prepDone ? liveBagEval : bagEvalRef.current;
       const isNight = lightingModeRef.current === 'night';
-      const activeMag = targetMagnitudeRef.current || 6.4;
+      const activeMag = snapAudioMagnitudeTier(targetMagnitudeRef.current);
 
+      const touchFrame = touchInputRef.current;
+      if (!activeRun) {
+        touchFrame.lookDeltaX = 0;
+        touchFrame.lookDeltaY = 0;
+      }
       if (activeRun) {
         elapsedSec += rawDt;
 
         // Sync touch crouch toggle & Ctrl crouch
-        const touch = touchInputRef.current;
+        const touch = touchFrame;
         if (touch.crouching !== prevTouchCrouch) {
           isCrouching = touch.crouching;
           prevTouchCrouch = touch.crouching;
@@ -1555,22 +1684,16 @@ export default function HouseScene({
         }
         if (phState.phase === 'shaking' && !announcedShaking) {
           announcedShaking = true;
-          const magAudioKey =
-            activeMag >= 9.0
-              ? 'houseShaking_9_1'
-              : activeMag >= 8.0
-                ? 'houseShaking_8_2'
-                : activeMag >= 7.0
-                  ? 'houseShaking_7_4'
-                  : 'houseShaking_6_0';
+          const magAlert = resolveMagnitudeRadioAlert('house', activeMag);
+          radio.setMagnitudeSeverity(magAlert.tier);
           radio.broadcast(
             isTouchNow
-              ? `Gempa M ${activeMag.toFixed(1)}! Ketuk Merunduk di kolong Meja Makan / Belajar & tahan Bertahan!`
-              : `Gempa M ${activeMag.toFixed(1)}! Merunduk [C] di kolong Meja Makan / Belajar & tahan [E]!`,
+              ? `Gempa ${magAlert.label}! Ketuk Merunduk di kolong Meja Makan / Belajar & tahan Bertahan!`
+              : `Gempa ${magAlert.label}! Merunduk [C] di kolong Meja Makan / Belajar & tahan [E]!`,
             'danger',
             'danger',
             6000,
-            magAudioKey,
+            magAlert.messageKey,
           );
           const scaredMember =
             familyNpcs.find((f) => f.def.id === 'anak') ??
@@ -2245,16 +2368,22 @@ export default function HouseScene({
             const dx = wp.x - f.x;
             const dz = wp.z - f.z;
             const dist = Math.hypot(dx, dz);
-            if (!usingDetour && dist < 0.65) {
+            const advanceThreshold = f.waypointStage < 4 ? 0.85 : 0.42;
+            if (!usingDetour && dist < advanceThreshold) {
               if (f.waypointStage < 4) {
                 f.waypointStage += 1;
               } else {
                 f.inYard = true;
+                f.yaw = f.assemblyFaceYaw;
+                f.movedDist = 0;
+                f.targetSpeed = 0;
                 f.marker.visible = false;
                 emitFamilyBubble(f, 'reached_yard', 'normal');
               }
             } else if (dist > 0.05) {
-              const step = 2.65 * f.def.speedMul * rawDt;
+              const decel = f.waypointStage === 4 ? computeArrivalDecelFactor(dist, 2.0, 0.36) : 1;
+              const desiredSpd = 2.95 * f.def.speedMul * Math.max(0.32, decel);
+              const step = desiredSpd * rawDt;
               const steered = steerHouseNpcStep(
                 f.x,
                 f.z,
@@ -2268,8 +2397,10 @@ export default function HouseScene({
               f.x = steered.x;
               f.z = steered.z;
               f.steerBias = steered.steerBias;
+              f.movedDist = steered.movedDist;
+              f.targetSpeed = desiredSpd;
               if (steered.movedDist > 0.002) {
-                f.yaw = dampAngleRad(f.yaw, Math.atan2(-steered.steerX, -steered.steerZ), 10, rawDt);
+                f.yaw = dampAngleRad(f.yaw, Math.atan2(-steered.steerX, -steered.steerZ), 11, rawDt);
               }
               if (steered.movedDist < step * 0.25) {
                 f.stuckTimer = (f.stuckTimer ?? 0) + rawDt;
@@ -2283,6 +2414,12 @@ export default function HouseScene({
               } else {
                 f.stuckTimer = Math.max(0, (f.stuckTimer ?? 0) - rawDt * 1.5);
               }
+            }
+          } else {
+            f.movedDist = 0;
+            f.targetSpeed = 0;
+            if (f.inYard) {
+              f.yaw = dampAngleRad(f.yaw, f.assemblyFaceYaw, 4.5, rawDt);
             }
           }
         }
@@ -2318,11 +2455,10 @@ export default function HouseScene({
           );
           f.x = clampedNpc.x;
           f.z = clampedNpc.z;
-          f.rig.root.position.set(f.x, 0, f.z);
-          f.rig.root.rotation.y = f.yaw;
           f.marker.visible = !isPrepPhase && !f.inYard;
           f.marker.rotation.y = visualTimeSec * 2.2;
           const famDist = Math.hypot(f.x - px, f.z - pz);
+          let famPanicVal = npcPanicLevels.get(f.def.id) ?? 42;
           if (!isPrepPhase) {
             const famRole =
               f.def.id === 'anak'
@@ -2331,7 +2467,7 @@ export default function HouseScene({
                   ? 'senior'
                   : 'support';
             const curFamPanic = npcPanicLevels.get(f.def.id) ?? (famRole === 'panicked' ? 72 : 42);
-            const nextFamPanic = computeNpcPanicStep({
+            famPanicVal = computeNpcPanicStep({
               current: curFamPanic,
               role: famRole,
               quakeIntensity: phState.quakeIntensity,
@@ -2342,24 +2478,46 @@ export default function HouseScene({
               isRescued: f.joined,
               dt: rawDt,
             });
-            npcPanicLevels.set(f.def.id, nextFamPanic);
+            npcPanicLevels.set(f.def.id, famPanicVal);
           }
+          const famMotion = stepNpcVisualMotion(f.visState, {
+            rawX: f.x,
+            rawY: 0,
+            rawZ: f.z,
+            rawYaw: f.yaw,
+            dt: rawDt,
+            moved: f.joined && !f.inYard && (f.movedDist ?? 0) > 0.002,
+            actualMovedDist: f.movedDist ?? 0,
+            targetSpeed: f.targetSpeed ?? 0,
+            panicLevel: famPanicVal,
+            isEvacuating: f.joined && !f.inYard,
+            isInjured: false,
+            inSafeZone: f.inYard,
+            posLambda: 14.5,
+            yawLambda: 11.5,
+          });
+          f.visState = famMotion.state;
+          f.rig.root.position.set(famMotion.state.x, 0, famMotion.state.z);
+          f.rig.root.rotation.y = famMotion.state.yaw;
+
           const skipFarIdleFam = isMobile && !f.joined && famDist > 6.5 && frameCount % 2 !== famIdx % 2;
           if (!skipFarIdleFam) {
             f.rig.update({
               dt: isMobile && !f.joined && famDist > 6.5 ? rawDt * 2 : rawDt,
-              speed: f.joined && !f.inYard ? 2.4 * f.def.speedMul : 0,
-              isMoving: f.joined && !f.inYard,
+              speed: famMotion.state.speed,
+              isMoving: famMotion.isMoving,
               stumbling: false,
               isCrouching: !f.joined && phState.phase === 'shaking',
               inShelter: false,
               isHoldingOn: false,
               isProtectingHead:
                 (!f.joined && phState.phase === 'shaking') ||
-                (!f.inYard && (npcPanicLevels.get(f.def.id) ?? 0) >= 68),
+                (!f.inYard && famPanicVal >= 68),
               isPushingDoor: false,
               breachPulse: 0,
               shakeIntensity: phState.quakeIntensity,
+              urgency: famMotion.urgency,
+              turnRate: famMotion.turnRate,
             });
           }
         }
@@ -3420,11 +3578,13 @@ export default function HouseScene({
     return () => {
       disposed = true;
       cancelAnimationFrame(rafId);
-      window.clearTimeout(timerId);
+      clearPendingSync();
+      window.clearTimeout(houseLoadSafetyTimer);
       resizeObs.disconnect();
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', clearInputs);
+      window.removeEventListener('orientationchange', onResize);
       window.removeEventListener('sgk-calm-npc', onCalmNpcEvent);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
@@ -3499,10 +3659,21 @@ export default function HouseScene({
         data-testid="house-canvas"
         className="w-full h-full touch-none"
       />
+      {contextLost && (
+        <div
+          data-testid="house-context-lost-overlay"
+          className="absolute inset-0 z-40 flex items-center justify-center bg-[#071526]/95 p-6 text-center"
+        >
+          <div className="k3-panel rounded-2xl p-6 max-w-sm">
+            <h2 className="font-display text-2xl font-bold text-white mb-2">Tampilan Terjeda</h2>
+            <p className="text-sm text-slate-300">Memulihkan tampilan simulasi...</p>
+          </div>
+        </div>
+      )}
       {mode === 'playing' && quizUi.activeQuiz && (
         <div
           data-testid="house-quiz-modal"
-          className="fixed inset-0 z-40 flex items-center justify-center p-4 bg-[#060f1d]/86 ui-overlay-enter"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#060f1d]/86 ui-overlay-enter"
           role="dialog"
           aria-modal="true"
           aria-label={quizUi.activeQuiz.title}

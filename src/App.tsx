@@ -7,15 +7,25 @@ import GameScene, {
   type TouchInputState,
   type WorkSessionController,
 } from './components/GameScene';
+import SchoolScene from './components/SchoolScene';
 import HUD from './components/HUD';
 import SplashScreen from './components/SplashScreen';
 import HouseScene, { type HouseRunResult } from './components/HouseScene';
 import TsunamiScene, { type TsunamiController } from './components/TsunamiScene';
 import {
   TSUNAMI_QUIZ_BANK,
+  getActiveTsunamiProtocolStations,
   getTsunamiPreset,
+  isTsunamiBreakerRequired,
   type TsunamiRunResult,
 } from './game/tsunamiEngine';
+import {
+  buildHouseResultTimeline,
+  buildTsunamiResultTimeline,
+  hasOpenDialogInDom,
+  resolveInitialTargetMagnitude,
+  resolveRankGradeLabel,
+} from './game/uiGuards';
 import {
   EMERGENCY_BAG_MAX_SLOTS,
   HOUSE_PREP_DURATION_SEC,
@@ -78,7 +88,7 @@ import {
   createPreviewHazardMap,
 } from './game/cascadingHazards';
 import type { RadioSubtitle } from './utils/radioAlert';
-import { setNpcCueAudioMuted } from './utils/npcCueAudio';
+import { resetNpcCueAudio, setNpcCueAudioMuted } from './utils/npcCueAudio';
 import { isMobileTouchLayout } from './utils/deviceMode';
 import menuBgBuilding from './assets/images/menu_bg_building_1798722270709.jpg';
 import menuBgSchool from './assets/images/menu_bg_school_1798722269349.jpg';
@@ -244,7 +254,9 @@ function createInitialHud(
           ? 4
           : 3
         : isTsunami
-          ? TSUNAMI_QUIZ_BANK.length + 1
+          ? TSUNAMI_QUIZ_BANK.length +
+            (isTsunamiBreakerRequired(targetMagnitude) ? 1 : 0) +
+            getActiveTsunamiProtocolStations(targetMagnitude).length
           : 15,
     contextualPrompt: null,
     medkitHealedAt: 0,
@@ -383,25 +395,19 @@ export default function App() {
     import.meta.env.DEV &&
     new URLSearchParams(window.location.search).get('nosplash') === '1';
   const [targetMagnitude, setTargetMagnitude] = useState<number>(() => {
-    if (
-      challengeMode === 'student' ||
-      urlOverrides.modeParam === 'student' ||
-      urlOverrides.gradeParam
-    ) {
-      return getStudentGradeConfig(urlOverrides.gradeParam ?? studentGrade).defaultMagnitude;
-    }
+    let savedRaw: string | null = null;
     try {
-      const saved = Number(localStorage.getItem(MAGNITUDE_KEY));
-      const base = saved ? getMagnitudePreset(saved).value : DEFAULT_MAGNITUDE;
-      if (challengeMode === 'tsunami' || urlOverrides.modeParam === 'tsunami') {
-        return getTsunamiPreset(base).magnitude;
-      }
-      return base;
+      savedRaw = localStorage.getItem(MAGNITUDE_KEY);
     } catch {
-      return challengeMode === 'tsunami' || urlOverrides.modeParam === 'tsunami'
-        ? getTsunamiPreset(DEFAULT_MAGNITUDE).magnitude
-        : DEFAULT_MAGNITUDE;
+      savedRaw = null;
     }
+    return resolveInitialTargetMagnitude({
+      challengeMode,
+      urlModeParam: urlOverrides.modeParam,
+      urlGradeParam: urlOverrides.gradeParam,
+      studentGrade,
+      savedMagnitudeRaw: savedRaw,
+    });
   });
   const [briefingOpen, setBriefingOpen] = useState<boolean>(false);
   const [muted, setMuted] = useState(false);
@@ -567,8 +573,14 @@ export default function App() {
   const [campaignProgress, setCampaignProgress] = useState<CampaignProgress>(() =>
     loadCampaignProgress(),
   );
+  const campaignProgressRef = useRef<CampaignProgress>(campaignProgress);
+  campaignProgressRef.current = campaignProgress;
   const [modeRecords, setModeRecords] = useState<ModeRecordMap>(() => loadModeRecords());
+  const modeRecordsRef = useRef<ModeRecordMap>(modeRecords);
+  modeRecordsRef.current = modeRecords;
   const [runHistory, setRunHistory] = useState<RunHistoryEntry[]>(() => loadRunHistory());
+  const runHistoryRef = useRef<RunHistoryEntry[]>(runHistory);
+  runHistoryRef.current = runHistory;
   const [unlockedBadges, setUnlockedBadges] = useState<BadgeDef['id'][]>(() =>
     loadUnlockedBadges(),
   );
@@ -576,6 +588,8 @@ export default function App() {
   const [dailyState, setDailyState] = useState<DailyChallengeState>(() =>
     loadDailyChallengeState(),
   );
+  const dailyStateRef = useRef<DailyChallengeState>(dailyState);
+  dailyStateRef.current = dailyState;
   const [newlyCompletedDailyIds, setNewlyCompletedDailyIds] = useState<string[]>([]);
   const [recordFlags, setRecordFlags] = useState<{
     isNewBestScore: boolean;
@@ -629,6 +643,9 @@ export default function App() {
     const attr =
       mode === 'victory' || mode === 'gameover' ? 'gameover' : mode;
     document.body.dataset.state = attr;
+    if (mode !== 'playing') {
+      resetNpcCueAudio();
+    }
   }, [mode]);
 
   useEffect(() => {
@@ -642,6 +659,8 @@ export default function App() {
     touchInputRef.current.jumpRequested = false;
     touchInputRef.current.moveX = 0;
     touchInputRef.current.moveY = 0;
+    touchInputRef.current.lookDeltaX = 0;
+    touchInputRef.current.lookDeltaY = 0;
     touchInputRef.current.zoomDelta = 0;
     touchInputRef.current.zoomReset = false;
   }, []);
@@ -719,13 +738,18 @@ export default function App() {
       if (e.code === 'Enter' || e.code === 'Space') {
         const target = e.target as HTMLElement | null;
         if (
-          target?.closest?.('button, a, input, select, textarea, [role="dialog"], [role="radio"], [role="tab"]') ||
-          document.querySelector('[role="dialog"], [data-testid="hints-modal"]')
+          target?.closest?.('button, a, input, select, textarea, [role="dialog"], [role="alertdialog"], [role="radio"], [role="tab"]') ||
+          hasOpenDialogInDom()
         ) {
           return;
         }
         e.preventDefault();
-        handleStart();
+        const startBtn = document.querySelector<HTMLButtonElement>('[data-start="true"]');
+        if (startBtn) {
+          startBtn.click();
+        } else {
+          handleStart();
+        }
       }
     };
     window.addEventListener('keydown', onKey);
@@ -737,11 +761,12 @@ export default function App() {
     const onKey = (e: KeyboardEvent) => {
       if (e.code === 'Escape') {
         e.preventDefault();
+        e.stopPropagation();
         handleDismissBriefing();
       }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [mode, briefingOpen, handleDismissBriefing]);
 
   const handleResume = useCallback(() => {
@@ -939,64 +964,69 @@ export default function App() {
       setActiveQuizFloor(null);
       setStats(finalStats);
       const recordKey = buildRecordKey(challengeMode, targetMagnitude, studentGrade);
-      setModeRecords((prevRecords) => {
-        const res = recordRunResult(
-          prevRecords,
-          recordKey,
-          finalStats.safetyScore,
-          finalStats.survivedTime,
-          finalStats.completed,
-          finalStats.splitTimes,
-        );
-        saveModeRecords(res.next);
-        setRecordFlags({
-          isNewBestScore: res.isNewBestScore,
-          isNewBestTime: res.isNewBestTime,
-        });
-        setPrevBestSplits(res.prevBestSplits);
-        return res.next;
+
+      const recRes = recordRunResult(
+        modeRecordsRef.current,
+        recordKey,
+        finalStats.safetyScore,
+        finalStats.survivedTime,
+        finalStats.completed,
+        finalStats.splitTimes,
+      );
+      modeRecordsRef.current = recRes.next;
+      saveModeRecords(recRes.next);
+      setModeRecords(recRes.next);
+      setRecordFlags({
+        isNewBestScore: recRes.isNewBestScore,
+        isNewBestTime: recRes.isNewBestTime,
       });
+      setPrevBestSplits(recRes.prevBestSplits);
+
       const earned = evaluateEarnedBadges(finalStats, challengeMode, targetMagnitude);
       setLastRunBadges(earned);
       setUnlockedBadges(mergeAndSaveBadges(earned));
-      setDailyState((prevDaily) => {
-        const evalRes = evaluateDailyChallengeRun(
-          prevDaily,
-          finalStats,
-          challengeMode,
-          targetMagnitude,
-        );
-        saveDailyChallengeState(evalRes.nextState);
-        setNewlyCompletedDailyIds(evalRes.newlyCompletedIds);
-        return evalRes.nextState;
-      });
-      setRunHistory((prevHistory) => {
-        const entry: RunHistoryEntry = {
-          id: `run-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
-          timestamp: Date.now(),
-          challengeMode,
-          studentGrade: challengeMode === 'student' ? studentGrade : undefined,
-          magnitude: targetMagnitude,
-          score: finalStats.safetyScore,
-          rank: finalStats.safetyRank,
-          survivedTime: Math.round(finalStats.survivedTime),
-          npcsSaved: finalStats.npcsSaved,
-          npcsTotal: finalStats.npcsTotal,
-          completed: finalStats.completed,
-        };
-        const nextHistory = appendRunHistory(prevHistory, entry, 15);
-        saveRunHistory(nextHistory);
-        return nextHistory;
-      });
-      setCampaignProgress((prev) => {
-        const next: CampaignProgress = {
-          unlockedChapter: 3,
-          bestScore: Math.max(prev.bestScore, finalStats.safetyScore),
-          bestTime: Math.max(prev.bestTime, Math.floor(finalStats.survivedTime)),
-        };
-        saveCampaignProgress(next);
-        return next;
-      });
+
+      const evalRes = evaluateDailyChallengeRun(
+        dailyStateRef.current,
+        finalStats,
+        challengeMode,
+        targetMagnitude,
+      );
+      dailyStateRef.current = evalRes.nextState;
+      saveDailyChallengeState(evalRes.nextState);
+      setDailyState(evalRes.nextState);
+      setNewlyCompletedDailyIds(evalRes.newlyCompletedIds);
+
+      const entry: RunHistoryEntry = {
+        id: `run-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+        timestamp: Date.now(),
+        challengeMode,
+        studentGrade: challengeMode === 'student' ? studentGrade : undefined,
+        magnitude: targetMagnitude,
+        score: finalStats.safetyScore,
+        rank: finalStats.safetyRank,
+        survivedTime: Math.round(finalStats.survivedTime),
+        npcsSaved: finalStats.npcsSaved,
+        npcsTotal: finalStats.npcsTotal,
+        completed: finalStats.completed,
+      };
+      const nextHistory = appendRunHistory(runHistoryRef.current, entry, 15);
+      runHistoryRef.current = nextHistory;
+      saveRunHistory(nextHistory);
+      setRunHistory(nextHistory);
+
+      const nextCampaign: CampaignProgress = {
+        unlockedChapter: 3,
+        bestScore: Math.max(campaignProgressRef.current.bestScore, finalStats.safetyScore),
+        bestTime: Math.max(
+          campaignProgressRef.current.bestTime,
+          Math.floor(finalStats.survivedTime),
+        ),
+      };
+      campaignProgressRef.current = nextCampaign;
+      saveCampaignProgress(nextCampaign);
+      setCampaignProgress(nextCampaign);
+
       setMode(finalStats.completed ? 'victory' : 'gameover');
     },
     [challengeMode, targetMagnitude, studentGrade],
@@ -1004,8 +1034,7 @@ export default function App() {
 
   const handleTsunamiFinish = useCallback(
     (res: TsunamiRunResult) => {
-      const mappedRank: RunStats['safetyRank'] =
-        res.safetyRank === 'S' ? 'S' : res.safetyRank === 'C' ? 'C' : 'A';
+      const mappedRank: RunStats['safetyRank'] = res.safetyRank;
       const statsObj: RunStats = {
         scenarioId: FULL_SCENARIO_ID,
         survivedTime: res.elapsedSimSec,
@@ -1019,16 +1048,17 @@ export default function App() {
         completed: res.completed,
         safetyScore: res.score,
         safetyRank: mappedRank,
-        safetyGrade:
-          mappedRank === 'S'
-            ? 'Sangat Aman'
-            : mappedRank === 'A'
-              ? 'Aman & Sigap'
-              : 'Perlu Latihan',
+        safetyGrade: resolveRankGradeLabel(mappedRank),
         npcsSaved: res.taskNpcsSaved,
         npcsTotal: res.taskNpcsTotal,
-        hazardsCleared: res.quizCorrect + (res.breakerCut ? 1 : 0),
-        hazardsTotal: TSUNAMI_QUIZ_BANK.length + 1,
+        hazardsCleared:
+          res.quizCorrect +
+          (isTsunamiBreakerRequired(res.magnitude) && res.breakerCut ? 1 : 0) +
+          (res.protocolDone ?? 0),
+        hazardsTotal:
+          TSUNAMI_QUIZ_BANK.length +
+          (isTsunamiBreakerRequired(res.magnitude) ? 1 : 0) +
+          (res.protocolTotal ?? getActiveTsunamiProtocolStations(res.magnitude).length),
         workTasksCompleted: 0,
         reachedFloor: 'floor1',
         checklist: {
@@ -1036,7 +1066,8 @@ export default function App() {
           stayedInsideDuringPeak: Boolean(res.protectedDuringQuake),
           protectedDuringAftershock: res.completed,
           avoidedElevator: true,
-          neutralizedHazards: Boolean(res.breakerCut) || res.quizCorrect > 0,
+          neutralizedHazards:
+            Boolean(res.breakerCut) || res.quizCorrect > 0 || (res.protocolDone ?? 0) > 0,
           rescuedSurvivors: res.taskNpcsSaved >= res.taskNpcsTotal,
           reachedAssemblyPoint: res.completed,
         },
@@ -1053,6 +1084,17 @@ export default function App() {
               ? 'Panel listrik pantai diputus'
               : 'Panel listrik pantai belum diputus',
             lesson: 'Lindungi kepala saat gempa, lalu menjauh dari pantai.',
+          },
+          {
+            id: 'tsunami_protocol_sop',
+            floor: 'floor1',
+            title: 'Prosedur Tsunami 5 Menit',
+            choiceLabel: `${res.protocolDone ?? 0}/${res.protocolTotal ?? getActiveTsunamiProtocolStations(res.magnitude).length} prosedur dilakukan`,
+            isSafe:
+              (res.protocolDone ?? 0) >=
+              (res.protocolTotal ?? getActiveTsunamiProtocolStations(res.magnitude).length),
+            impactText: 'Sirine · Tas Siaga · Katup Gas · Rambu Bukit · Radio Posko',
+            lesson: 'Setiap prosedur pesisir menekan risiko kebakaran, salah arah, dan korban susulan.',
           },
           {
             id: 'tsunami_outcome',
@@ -1087,10 +1129,12 @@ export default function App() {
         challengeMode: 'tsunami',
         quizCorrect: res.quizCorrect,
         quizTotal: res.quizTotal,
+        timeline: buildTsunamiResultTimeline(res),
         hazardMap: buildTsunamiHazardMap({
           magnitude: res.magnitude,
           breakerCut: Boolean(res.breakerCut),
           completed: res.completed,
+          completedProtocolIds: res.completedProtocolIds,
         }),
         routeReplay: res.routeReplay,
       };
@@ -1101,12 +1145,7 @@ export default function App() {
 
   const handleHouseFinish = useCallback(
     (res: HouseRunResult) => {
-      const mappedRank: RunStats['safetyRank'] =
-        res.safetyRank === 'S'
-          ? 'S'
-          : res.safetyRank === 'C'
-            ? 'C'
-            : 'A';
+      const mappedRank: RunStats['safetyRank'] = res.safetyRank;
       const hasStoveFire = isHouseStoveFireActive(res.peakMagnitude);
       const hazardsCleared =
         (res.gasClosed ? 1 : 0) +
@@ -1186,6 +1225,20 @@ export default function App() {
         challengeMode: 'house',
         quizCorrect: res.quizCorrect,
         quizTotal: res.quizTotal,
+        timeline: buildHouseResultTimeline({
+          elapsedSec: res.elapsedSec,
+          peakMagnitude: res.peakMagnitude,
+          completed: res.completed,
+          dropCoverHeld: res.dropCoverHeld,
+          gasClosed: res.gasClosed,
+          mcbTripped: res.mcbTripped,
+          bagPicked: res.bagPicked,
+          bagEssentialCount: res.bagEssentialCount,
+          familySaved: res.familySaved,
+          familyTotal: res.familyTotal,
+          stoveFireOut: res.stoveFireOut,
+          hasStoveFire,
+        }),
         hazardMap: buildHouseHazardMap({
           magnitude: res.peakMagnitude,
           gasClosed: res.gasClosed,
@@ -1236,7 +1289,6 @@ export default function App() {
 
       {isTsunamiActive ? (
         <TsunamiScene
-          key={`tsunami-${restartToken}`}
           mode={mode}
           restartToken={restartToken}
           magnitude={getTsunamiPreset(targetMagnitude).magnitude}
@@ -1254,12 +1306,12 @@ export default function App() {
           onTogglePause={handleTogglePause}
           onToggleMute={handleToggleMute}
           onToggleCameraMode={handleToggleCameraMode}
+          onRequestRestart={handleRestart}
           onLoadProgress={handleAssetLoadProgress}
           onFinishRun={handleTsunamiFinish}
         />
       ) : isHouseActive ? (
         <HouseScene
-          key={`house-${restartToken}`}
           mode={mode}
           restartToken={restartToken}
           isPlaying={!splashVisible && !briefingOpen && mode === 'playing'}
@@ -1279,39 +1331,67 @@ export default function App() {
           onTogglePause={handleTogglePause}
           onToggleMute={handleToggleMute}
           onToggleCameraMode={handleToggleCameraMode}
+          onRequestRestart={handleRestart}
           onLoadProgress={handleAssetLoadProgress}
           onFinishRun={handleHouseFinish}
         />
       ) : isGameSceneActive ? (
-        <GameScene
-        mode={mode}
-        briefingPaused={briefingOpen || splashVisible}
-        restartToken={restartToken}
-        muted={muted}
-        cameraMode={cameraMode}
-        targetMagnitude={targetMagnitude}
-        scenarioId={FULL_SCENARIO_ID}
-        challengeMode={challengeMode}
-        studentGrade={studentGrade}
-        quizPaused={activeQuizFloor !== null}
-        colorblindMode={colorblindMode}
-        startFloorOverride={startFloorOverride}
-        touchInputRef={touchInputRef}
-        workControlRef={workControlRef}
-        quizControlRef={quizControlRef}
-        seismographValueRef={seismographValueRef}
-        healthBarRef={healthBarRef}
-        damageVignetteRef={damageVignetteRef}
-        onHudUpdate={handleHudUpdate}
-        onAssetLoadProgress={handleAssetLoadProgress}
-        onSubtitle={setSubtitle}
-        onQuizTrigger={handleQuizTrigger}
-        onGameEnd={handleGameEnd}
-        onTogglePause={handleTogglePause}
-        onToggleMute={handleToggleMute}
-        onToggleCameraMode={handleToggleCameraMode}
-        onRequestRestart={handleRestart}
-      />
+        challengeMode === 'student' ? (
+          <SchoolScene
+            mode={mode}
+            briefingPaused={briefingOpen || splashVisible}
+            restartToken={restartToken}
+            muted={muted}
+            cameraMode={cameraMode}
+            targetMagnitude={targetMagnitude}
+            studentGrade={studentGrade}
+            quizPaused={activeQuizFloor !== null}
+            colorblindMode={colorblindMode}
+            touchInputRef={touchInputRef}
+            quizControlRef={quizControlRef}
+            seismographValueRef={seismographValueRef}
+            healthBarRef={healthBarRef}
+            damageVignetteRef={damageVignetteRef}
+            onHudUpdate={handleHudUpdate}
+            onAssetLoadProgress={handleAssetLoadProgress}
+            onSubtitle={setSubtitle}
+            onQuizTrigger={handleQuizTrigger}
+            onGameEnd={handleGameEnd}
+            onTogglePause={handleTogglePause}
+            onToggleMute={handleToggleMute}
+            onToggleCameraMode={handleToggleCameraMode}
+            onRequestRestart={handleRestart}
+          />
+        ) : (
+          <GameScene
+            mode={mode}
+            briefingPaused={briefingOpen || splashVisible}
+            restartToken={restartToken}
+            muted={muted}
+            cameraMode={cameraMode}
+            targetMagnitude={targetMagnitude}
+            scenarioId={FULL_SCENARIO_ID}
+            challengeMode={challengeMode}
+            quizPaused={activeQuizFloor !== null}
+            colorblindMode={colorblindMode}
+            startFloorOverride={startFloorOverride}
+            touchInputRef={touchInputRef}
+            workControlRef={workControlRef}
+            quizControlRef={quizControlRef}
+            seismographValueRef={seismographValueRef}
+            healthBarRef={healthBarRef}
+            damageVignetteRef={damageVignetteRef}
+            onHudUpdate={handleHudUpdate}
+            onAssetLoadProgress={handleAssetLoadProgress}
+            onSubtitle={setSubtitle}
+            onQuizTrigger={handleQuizTrigger}
+            onGameEnd={handleGameEnd}
+            onTogglePause={handleTogglePause}
+            onToggleMute={handleToggleMute}
+            onToggleCameraMode={handleToggleCameraMode}
+            onRequestRestart={handleRestart}
+          />
+        )
       ) : null}
 
       <HUD

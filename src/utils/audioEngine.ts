@@ -4,6 +4,7 @@ import {
   type FootstepSampleKey,
   type FootstepSurface,
 } from '../game/footstepSurface';
+import { ContextSfxBank, type SfxSampleKey } from './sfxSampleLoader';
 
 export interface MagnitudeRumbleParams {
   freqA: number;
@@ -530,16 +531,15 @@ export class EarthquakeAudioEngine {
   private windHighGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
 
-  private sirenOsc: OscillatorNode | null = null;
-  private sirenSubOsc: OscillatorNode | null = null;
+  private sirenLoopSource: AudioBufferSourceNode | null = null;
+  private sirenLoopVariant: SirenVariant | null = null;
   private sirenFilter: BiquadFilterNode | null = null;
   private sirenGain: GainNode | null = null;
-  private sirenSubGain: GainNode | null = null;
-  private sirenStartTime = 0;
   private sirenBurstUntil = 0;
 
   private muted = false;
   private paused = false;
+  private silencedByStopAll = false;
   private initialized = false;
   private heartbeatTimer = 0;
   private breathTimer = 0;
@@ -548,7 +548,8 @@ export class EarthquakeAudioEngine {
   private shudderTimer = 0;
   private nextShudderWait = 2.6;
   private powerWasOn = true;
-  private outcomeNodes: Array<{ osc: OscillatorNode; gain: GainNode }> = [];
+  private outcomeSources: AudioBufferSourceNode[] = [];
+  private sfxBank = new ContextSfxBank();
   private footstepBuffers = new Map<FootstepSampleKey, AudioBuffer>();
   private footstepPending = new Map<FootstepSampleKey, Promise<AudioBuffer | null>>();
   private lastFootstepIdx: Record<FootstepSurface, number> = {
@@ -566,7 +567,11 @@ export class EarthquakeAudioEngine {
   public init(): void {
     if (this.initialized) {
       if (this.ctx && this.ctx.state !== 'running' && this.ctx.state !== 'closed' && !this.paused) {
-        void this.ctx.resume();
+        void this.ctx.resume().catch(() => {});
+      }
+      if (this.silencedByStopAll && !this.muted && !this.paused && this.masterGain && this.ctx) {
+        this.silencedByStopAll = false;
+        this.masterGain.gain.setTargetAtTime(0.85, this.ctx.currentTime, 0.05);
       }
       return;
     }
@@ -806,48 +811,38 @@ export class EarthquakeAudioEngine {
       this.humOscB = humOscB;
       this.humGain = humGain;
 
-      // Continuous building evacuation siren (warm acoustic horn triangle + harmonic sub layer)
-      const sirenOsc = ctx.createOscillator();
-      sirenOsc.type = 'triangle';
-      sirenOsc.frequency.value = 660;
-
-      const sirenSubOsc = ctx.createOscillator();
-      sirenSubOsc.type = 'sine';
-      sirenSubOsc.frequency.value = 990;
-
+      // Continuous building evacuation siren bus (driven by looping acoustic MP3 samples)
       const sirenFilter = ctx.createBiquadFilter();
-      sirenFilter.type = 'bandpass';
-      sirenFilter.frequency.value = 1850;
-      sirenFilter.Q.value = 2.4;
+      sirenFilter.type = 'lowpass';
+      sirenFilter.frequency.value = 3400;
+      sirenFilter.Q.value = 0.8;
 
       const sirenGain = ctx.createGain();
       sirenGain.gain.value = 0.0;
 
-      const sirenSubGain = ctx.createGain();
-      sirenSubGain.gain.value = 0.0;
-
-      sirenOsc.connect(sirenFilter);
       sirenFilter.connect(sirenGain);
       sirenGain.connect(master);
       sirenGain.connect(reverbGain);
 
-      sirenSubOsc.connect(sirenFilter);
-      sirenSubOsc.connect(sirenSubGain);
-      sirenSubGain.connect(master);
-      sirenSubGain.connect(reverbGain);
-
-      sirenOsc.start();
-      sirenSubOsc.start();
-
-      this.sirenOsc = sirenOsc;
-      this.sirenSubOsc = sirenSubOsc;
       this.sirenFilter = sirenFilter;
       this.sirenGain = sirenGain;
-      this.sirenSubGain = sirenSubGain;
-      this.sirenStartTime = ctx.currentTime;
 
       this.initialized = true;
       this.preloadFootstepSamples();
+      this.sfxBank.preload(ctx, [
+        'sfxSirenOffice',
+        'sfxSirenKlaxon',
+        'sfxSchoolBell',
+        'sfxAftershockWarn',
+        'sfxAftershockPulse',
+        'sfxMedkitStep',
+        'sfxMedkitRelief',
+        'sfxRescueChime',
+        'sfxElevatorDing',
+        'sfxVictory',
+        'sfxGameOver',
+        'npcCueUrgent',
+      ]);
     } catch {
       // Fail gracefully if Web Audio is unavailable
     }
@@ -889,14 +884,19 @@ export class EarthquakeAudioEngine {
   }
 
   public setMuted(muted: boolean): void {
+    if (this.muted === muted && !this.silencedByStopAll) return;
     this.muted = muted;
     if (this.masterGain && this.ctx) {
       const target = muted || this.paused ? 0 : 0.85;
+      if (target > 0) this.silencedByStopAll = false;
       this.masterGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.05);
     }
   }
 
   public setPaused(paused: boolean): void {
+    if (this.paused === paused && (!this.silencedByStopAll || paused)) {
+      return;
+    }
     this.paused = paused;
     if (paused) {
       this.stopLoopLayers();
@@ -905,21 +905,101 @@ export class EarthquakeAudioEngine {
     }
     if (this.masterGain && this.ctx) {
       const target = this.muted || paused ? 0 : 0.85;
+      if (target > 0) this.silencedByStopAll = false;
       this.masterGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.05);
     }
   }
 
   public stopOutcomeStings(): void {
-    for (const item of this.outcomeNodes) {
+    for (const src of this.outcomeSources) {
       try {
-        item.osc.stop();
-        item.osc.disconnect();
-        item.gain.disconnect();
+        src.stop();
+        src.disconnect();
       } catch {
         // ignore already stopped nodes
       }
     }
-    this.outcomeNodes = [];
+    this.outcomeSources = [];
+  }
+
+  private stopSirenLoopSource(): void {
+    if (this.sirenLoopSource) {
+      try {
+        this.sirenLoopSource.stop();
+        this.sirenLoopSource.disconnect();
+      } catch {
+        // ignore
+      }
+      this.sirenLoopSource = null;
+      this.sirenLoopVariant = null;
+    }
+  }
+
+  private playMp3Sample(
+    key: SfxSampleKey,
+    opts?: {
+      volume?: number;
+      pan?: number;
+      rate?: number;
+      sendReverb?: boolean;
+      trackOutcome?: boolean;
+      loopDurationSec?: number;
+    },
+  ): boolean {
+    if (!this.ctx || !this.masterGain || this.muted || this.paused) return false;
+    const ctxRef = this.ctx;
+    const volume = opts?.volume ?? 0.36;
+    const pan = opts?.pan ?? 0;
+    const rate = opts?.rate ?? 1.0;
+    const sendReverb = opts?.sendReverb ?? false;
+    const trackOutcome = opts?.trackOutcome ?? false;
+    const loopDurationSec = opts?.loopDurationSec;
+
+    const trigger = (buf: AudioBuffer) => {
+      if (!this.ctx || this.ctx !== ctxRef || ctxRef.state === 'closed' || this.muted || this.paused) {
+        return;
+      }
+      try {
+        const now = ctxRef.currentTime;
+        const src = ctxRef.createBufferSource();
+        src.buffer = buf;
+        src.playbackRate.value = Math.max(0.75, Math.min(1.35, rate));
+        const g = ctxRef.createGain();
+        if (loopDurationSec && loopDurationSec > 0) {
+          src.loop = true;
+          g.gain.setValueAtTime(0.001, now);
+          g.gain.linearRampToValueAtTime(volume, now + 0.08);
+          g.gain.setValueAtTime(volume, now + Math.max(0.15, loopDurationSec - 0.2));
+          g.gain.exponentialRampToValueAtTime(0.001, now + loopDurationSec);
+        } else {
+          g.gain.setValueAtTime(volume, now);
+        }
+        src.connect(g);
+        this.connectSpatialOutput(g, pan, sendReverb);
+        if (trackOutcome) {
+          this.outcomeSources.push(src);
+          src.onended = () => {
+            this.outcomeSources = this.outcomeSources.filter((s) => s !== src);
+          };
+        }
+        src.start(now);
+        if (loopDurationSec && loopDurationSec > 0) {
+          src.stop(now + loopDurationSec + 0.04);
+        }
+      } catch {
+        // ignore playback race
+      }
+    };
+
+    const cached = this.sfxBank.get(key);
+    if (cached) {
+      trigger(cached);
+      return true;
+    }
+    void this.sfxBank.load(ctxRef, key).then((buf) => {
+      if (buf) trigger(buf);
+    });
+    return true;
   }
 
   public stopLoopLayers(): void {
@@ -943,7 +1023,7 @@ export class EarthquakeAudioEngine {
     silenceGain(this.windLowGain);
     silenceGain(this.windHighGain);
     silenceGain(this.sirenGain);
-    silenceGain(this.sirenSubGain);
+    this.stopSirenLoopSource();
     this.sirenBurstUntil = 0;
     this.heartbeatTimer = 0;
     this.breathTimer = 0;
@@ -954,6 +1034,7 @@ export class EarthquakeAudioEngine {
   public stopAll(suspendCtx = false): void {
     this.stopOutcomeStings();
     this.stopLoopLayers();
+    this.silencedByStopAll = true;
     if (this.ctx && this.masterGain) {
       const now = this.ctx.currentTime;
       try {
@@ -993,7 +1074,6 @@ export class EarthquakeAudioEngine {
       this.windLowGain?.gain.setTargetAtTime(0, now, 0.14);
       this.windHighGain?.gain.setTargetAtTime(0, now, 0.14);
       this.sirenGain?.gain.setTargetAtTime(0, now, 0.1);
-      this.sirenSubGain?.gain.setTargetAtTime(0, now, 0.1);
       this.creakTimer = 0;
       this.shudderTimer = 0;
       return;
@@ -1742,22 +1822,7 @@ export class EarthquakeAudioEngine {
   }
 
   public playElevatorDing(): void {
-    if (!this.ctx || !this.masterGain || this.muted || this.paused) return;
-    const now = this.ctx.currentTime;
-    [1318.5, 1760].forEach((freq, i) => {
-      if (!this.ctx || !this.masterGain) return;
-      const osc = this.ctx.createOscillator();
-      osc.type = 'sine';
-      osc.frequency.value = freq;
-      const gain = this.ctx.createGain();
-      gain.gain.setValueAtTime(0.001, now + i * 0.16);
-      gain.gain.linearRampToValueAtTime(0.11, now + i * 0.16 + 0.015);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.16 + 0.55);
-      osc.connect(gain);
-      gain.connect(this.masterGain);
-      osc.start(now + i * 0.16);
-      osc.stop(now + i * 0.16 + 0.58);
-    });
+    this.playMp3Sample('sfxElevatorDing', { volume: 0.34, sendReverb: false });
   }
 
   public playElectricZap(pan = 0): void {
@@ -1878,118 +1943,31 @@ export class EarthquakeAudioEngine {
   }
 
   public playNpcRescueChime(): void {
-    if (!this.ctx || !this.masterGain || this.muted || this.paused) return;
-    const now = this.ctx.currentTime;
-    [523.25, 659.25].forEach((freq, i) => {
-      if (!this.ctx || !this.masterGain) return;
-      const osc = this.ctx.createOscillator();
-      osc.type = 'sine';
-      osc.frequency.value = freq;
-      const gain = this.ctx.createGain();
-      gain.gain.setValueAtTime(0.001, now + i * 0.09);
-      gain.gain.linearRampToValueAtTime(0.09, now + i * 0.09 + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.09 + 0.35);
-      osc.connect(gain);
-      gain.connect(this.masterGain);
-      osc.start(now + i * 0.09);
-      osc.stop(now + i * 0.09 + 0.38);
+    this.playMp3Sample('sfxRescueChime', { volume: 0.36, sendReverb: false });
+  }
+
+  /**
+   * Subtle tactile MP3 feedback while unwrapping P3K kit & wrapping bandage around a survivor.
+   */
+  public playMedkitApplyStep(stepIndex: 0 | 1, pan = 0): void {
+    const safePan = Math.max(-0.85, Math.min(0.85, Number.isFinite(pan) ? pan : 0));
+    this.playMp3Sample('sfxMedkitStep', {
+      volume: 0.34,
+      pan: safePan,
+      rate: stepIndex === 0 ? 0.96 : 1.07,
+      sendReverb: false,
     });
   }
 
   /**
-   * Subtle tactile feedback while unwrapping P3K kit & wrapping bandage around a survivor.
-   */
-  public playMedkitApplyStep(stepIndex: 0 | 1, pan = 0): void {
-    if (!this.ctx || !this.masterGain || this.muted || this.paused) return;
-    const now = this.ctx.currentTime;
-    const safePan = Math.max(-0.85, Math.min(0.85, Number.isFinite(pan) ? pan : 0));
-
-    let dest: AudioNode = this.masterGain;
-    if (typeof this.ctx.createStereoPanner === 'function') {
-      const panner = this.ctx.createStereoPanner();
-      panner.pan.setValueAtTime(safePan, now);
-      panner.connect(this.masterGain);
-      dest = panner;
-    }
-
-    // Gentle fabric/gauze rustle
-    if (this.noiseBuffer) {
-      const noise = this.ctx.createBufferSource();
-      noise.buffer = this.noiseBuffer;
-      const bp = this.ctx.createBiquadFilter();
-      bp.type = 'bandpass';
-      bp.frequency.setValueAtTime(stepIndex === 0 ? 1850 : 1450, now);
-      bp.Q.setValueAtTime(1.6, now);
-      const ng = this.ctx.createGain();
-      ng.gain.setValueAtTime(0.001, now);
-      ng.gain.linearRampToValueAtTime(0.042, now + 0.035);
-      ng.gain.exponentialRampToValueAtTime(0.0008, now + 0.16);
-      noise.connect(bp);
-      bp.connect(ng);
-      ng.connect(dest);
-      noise.start(now, Math.random() * 1.1, 0.18);
-    }
-
-    // Soft soothing confirmation tone (ascending from step 0 -> step 1)
-    const osc = this.ctx.createOscillator();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(stepIndex === 0 ? 440 : 523.25, now + 0.02);
-    const tg = this.ctx.createGain();
-    tg.gain.setValueAtTime(0.0008, now + 0.02);
-    tg.gain.linearRampToValueAtTime(0.048, now + 0.055);
-    tg.gain.exponentialRampToValueAtTime(0.0008, now + 0.28);
-    osc.connect(tg);
-    tg.connect(dest);
-    osc.start(now + 0.02);
-    osc.stop(now + 0.3);
-  }
-
-  /**
-   * Warm, reassuring major-9th harmonic chime played when P3K treatment stabilizes the player & survivors.
+   * Warm acoustic harp/kalimba relief MP3 played when P3K treatment stabilizes the player & survivors.
    */
   public playMedkitReliefChime(pan = 0): void {
-    if (!this.ctx || !this.masterGain || this.muted || this.paused) return;
-    const now = this.ctx.currentTime;
     const safePan = Math.max(-0.85, Math.min(0.85, Number.isFinite(pan) ? pan : 0));
-
-    let dest: AudioNode = this.masterGain;
-    if (typeof this.ctx.createStereoPanner === 'function') {
-      const panner = this.ctx.createStereoPanner();
-      panner.pan.setValueAtTime(safePan, now);
-      panner.connect(this.masterGain);
-      dest = panner;
-    }
-
-    const filter = this.ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(1600, now);
-    filter.frequency.linearRampToValueAtTime(2900, now + 0.24);
-    filter.frequency.exponentialRampToValueAtTime(1100, now + 0.85);
-    filter.connect(dest);
-    if (this.reverbNode) {
-      const wet = this.ctx.createGain();
-      wet.gain.setValueAtTime(0.24, now);
-      filter.connect(wet);
-      wet.connect(this.reverbNode);
-    }
-
-    const notes = [523.25, 659.25, 783.99, 1174.66]; // C5 - E5 - G5 - D6
-    notes.forEach((freq, idx) => {
-      if (!this.ctx) return;
-      const startAt = now + idx * 0.068;
-      const osc = this.ctx.createOscillator();
-      osc.type = idx % 2 === 0 ? 'sine' : 'triangle';
-      osc.frequency.setValueAtTime(freq, startAt);
-
-      const g = this.ctx.createGain();
-      g.gain.setValueAtTime(0.0008, startAt);
-      g.gain.linearRampToValueAtTime(idx === 3 ? 0.055 : 0.072, startAt + 0.032);
-      g.gain.exponentialRampToValueAtTime(0.0008, startAt + 0.62);
-
-      osc.connect(g);
-      g.connect(filter);
-      osc.start(startAt);
-      osc.stop(startAt + 0.65);
+    this.playMp3Sample('sfxMedkitRelief', {
+      volume: 0.42,
+      pan: safePan,
+      sendReverb: false,
     });
   }
 
@@ -2005,69 +1983,26 @@ export class EarthquakeAudioEngine {
   }
 
   /**
-   * Distinct two-tone Earthquake Early Warning (EEW) chime paired with a subtle
-   * low-frequency P-wave precursor thud so players get clear acoustic preparation time.
+   * Acoustic marimba/chime Earthquake Early Warning (EEW) MP3 paired with a soft seismic P-wave thump.
    */
   public playAftershockEarlyWarning(stage: 'onset' | 'pulse' = 'pulse', urgency01 = 0.5): void {
-    if (!this.ctx || !this.masterGain || this.muted || this.paused) return;
-    const now = this.ctx.currentTime;
     const u = Math.max(0, Math.min(1, Number.isFinite(urgency01) ? urgency01 : 0.5));
+    const key: SfxSampleKey = stage === 'onset' ? 'sfxAftershockWarn' : 'sfxAftershockPulse';
+    this.playMp3Sample(key, {
+      volume: stage === 'onset' ? 0.48 : 0.34 + u * 0.1,
+      rate: stage === 'onset' ? 1.0 : 0.98 + u * 0.08,
+      sendReverb: false,
+    });
+  }
 
-    // Soft bandpass-shaped dual-tone EEW chime (880Hz -> 660Hz -> 988Hz on onset; crisp double-pip on pulse)
-    const tones =
-      stage === 'onset'
-        ? [
-            { f: 880, offset: 0, dur: 0.13, peak: 0.14 },
-            { f: 659.25, offset: 0.12, dur: 0.13, peak: 0.12 },
-            { f: 987.77, offset: 0.25, dur: 0.22, peak: 0.15 },
-          ]
-        : [
-            { f: 784 + u * 80, offset: 0, dur: 0.09, peak: 0.085 + u * 0.04 },
-            { f: 1046.5 + u * 110, offset: 0.095, dur: 0.12, peak: 0.09 + u * 0.04 },
-          ];
-
-    for (const t of tones) {
-      const osc = this.ctx.createOscillator();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(t.f, now + t.offset);
-
-      const bp = this.ctx.createBiquadFilter();
-      bp.type = 'bandpass';
-      bp.frequency.setValueAtTime(t.f * 1.15, now + t.offset);
-      bp.Q.value = 1.6;
-
-      const gain = this.ctx.createGain();
-      gain.gain.setValueAtTime(0.001, now + t.offset);
-      gain.gain.linearRampToValueAtTime(t.peak, now + t.offset + 0.015);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + t.offset + t.dur);
-
-      osc.connect(bp);
-      bp.connect(gain);
-      gain.connect(this.masterGain);
-      osc.start(now + t.offset);
-      osc.stop(now + t.offset + t.dur + 0.02);
-    }
-
-    // Subtle P-wave seismic sub-thump signaling primary compressional arrival
-    const sub = this.ctx.createOscillator();
-    sub.type = 'sine';
-    sub.frequency.setValueAtTime(stage === 'onset' ? 56 : 50 + u * 10, now);
-    sub.frequency.exponentialRampToValueAtTime(34, now + 0.22);
-
-    const subGain = this.ctx.createGain();
-    const subPeak = stage === 'onset' ? 0.2 : 0.1 + u * 0.07;
-    subGain.gain.setValueAtTime(0.001, now);
-    subGain.gain.linearRampToValueAtTime(subPeak, now + 0.02);
-    subGain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
-
-    sub.connect(subGain);
-    subGain.connect(this.masterGain);
-    sub.start(now);
-    sub.stop(now + 0.26);
+  private static resolveSirenSampleKey(variant: SirenVariant): SfxSampleKey {
+    if (variant === 'school_bell') return 'sfxSchoolBell';
+    if (variant === 'klaxon_pulse') return 'sfxSirenKlaxon';
+    return 'sfxSirenOffice';
   }
 
   /**
-   * Modulates continuous emergency building evacuation siren with variant switching,
+   * Modulates continuous emergency building evacuation siren backed by looping acoustic MP3 samples,
    * burst ducking, and courtyard high-frequency attenuation.
    */
   public updateEvacuationSiren(
@@ -2076,37 +2011,50 @@ export class EarthquakeAudioEngine {
     inCourtyard = false,
     variant: SirenVariant = 'office_warble',
   ): void {
-    if (!this.ctx || !this.initialized || !this.sirenOsc || !this.sirenGain || !this.sirenFilter) {
+    if (!this.ctx || !this.initialized || !this.sirenGain || !this.sirenFilter) {
       return;
     }
     const now = this.ctx.currentTime;
     if (!active || this.muted || this.paused) {
       this.sirenGain.gain.setTargetAtTime(0, now, 0.12);
-      this.sirenSubGain?.gain.setTargetAtTime(0, now, 0.12);
+      if (this.sirenLoopSource && this.sirenGain.gain.value < 0.002) {
+        this.stopSirenLoopSource();
+      }
       return;
     }
-    const elapsed = now - this.sirenStartTime;
+
+    const key = EarthquakeAudioEngine.resolveSirenSampleKey(variant);
+    if (!this.sirenLoopSource || this.sirenLoopVariant !== variant) {
+      const buf = this.sfxBank.get(key);
+      if (buf) {
+        this.stopSirenLoopSource();
+        try {
+          const src = this.ctx.createBufferSource();
+          src.buffer = buf;
+          src.loop = true;
+          src.connect(this.sirenFilter);
+          src.start(now);
+          this.sirenLoopSource = src;
+          this.sirenLoopVariant = variant;
+        } catch {
+          // ignore race
+        }
+      } else {
+        void this.sfxBank.load(this.ctx, key);
+      }
+    }
+
     const duckFactor = now < this.sirenBurstUntil ? 0.14 : 1.0;
-    const params = computeEvacuationSirenParams(
-      active,
-      elapsed,
-      volume * duckFactor,
-      inCourtyard,
-      variant,
-    );
-    const freqTau = variant === 'klaxon_pulse' || variant === 'school_bell' ? 0.018 : 0.05;
-    this.sirenOsc.type = 'triangle';
-    this.sirenOsc.frequency.setTargetAtTime(params.frequency, now, freqTau);
-    this.sirenSubOsc?.frequency.setTargetAtTime(params.subFrequency, now, freqTau);
-    this.sirenFilter.frequency.setTargetAtTime(params.filterCutoff, now, 0.08);
-    this.sirenFilter.Q.setTargetAtTime(params.filterQ, now, 0.08);
-    this.sirenGain.gain.setTargetAtTime(params.gain, now, variant === 'school_bell' ? 0.025 : 0.08);
-    this.sirenSubGain?.gain.setTargetAtTime(params.subGain, now, variant === 'school_bell' ? 0.02 : 0.08);
+    const safeVol = Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : 0.22));
+    const targetGain = safeVol * duckFactor * (inCourtyard ? 0.42 : 0.95);
+    const cutoffHz = inCourtyard ? 1150 : variant === 'school_bell' ? 4200 : 2800;
+    this.sirenFilter.frequency.setTargetAtTime(cutoffHz, now, 0.1);
+    this.sirenGain.gain.setTargetAtTime(targetGain, now, 0.1);
   }
 
   /**
-   * One-shot piercing emergency siren / alarm burst (klaxon horn, warble, or electric school bell).
-   * Ducks the continuous siren cleanly to prevent dissonant dual-siren beating.
+   * One-shot acoustic MP3 emergency siren / school bell burst.
+   * Ducks the continuous siren cleanly to prevent dual-siren beating.
    */
   public playEvacuationSirenBurst(
     durationSec = 4.0,
@@ -2117,79 +2065,13 @@ export class EarthquakeAudioEngine {
     const now = this.ctx.currentTime;
     const dur = Math.max(1.0, Math.min(8.0, durationSec));
     this.sirenBurstUntil = Math.max(this.sirenBurstUntil, now + dur);
-
-    if (variant === 'school_bell') {
-      const rings = Math.max(2, Math.floor(dur / 0.85));
-      for (let i = 0; i < rings; i++) {
-        const ringStart = now + i * 0.85;
-        const ringLen = 0.62;
-        // Metallic acoustic bell partials (inharmonic bell ratios, zero raw square buzz)
-        [1046, 1795, 2610, 3420].forEach((freq, idx) => {
-          if (!this.ctx) return;
-          const osc = this.ctx.createOscillator();
-          osc.type = idx === 0 ? 'triangle' : 'sine';
-          osc.frequency.setValueAtTime(freq, ringStart);
-          const lfo = this.ctx.createOscillator();
-          lfo.type = 'sine';
-          lfo.frequency.value = 16.5;
-          const lfoGain = this.ctx.createGain();
-          lfoGain.gain.value = idx === 0 ? 18 : 34;
-          lfo.connect(lfoGain);
-          lfoGain.connect(osc.frequency);
-
-          const gain = this.ctx.createGain();
-          const peak = idx === 0 ? 0.085 : idx === 1 ? 0.058 : idx === 2 ? 0.032 : 0.018;
-          gain.gain.setValueAtTime(0.001, ringStart);
-          gain.gain.linearRampToValueAtTime(peak, ringStart + 0.012);
-          gain.gain.setValueAtTime(peak * 0.85, ringStart + ringLen - 0.08);
-          gain.gain.exponentialRampToValueAtTime(0.001, ringStart + ringLen);
-
-          osc.connect(gain);
-          this.connectSpatialOutput(gain, pan, true);
-          osc.start(ringStart);
-          lfo.start(ringStart);
-          osc.stop(ringStart + ringLen + 0.03);
-          lfo.stop(ringStart + ringLen + 0.03);
-        });
-      }
-      return;
-    }
-
-    const osc = this.ctx.createOscillator();
-    osc.type = 'triangle';
-    if (variant === 'klaxon_pulse') {
-      const steps = Math.max(2, Math.floor(dur / 0.48));
-      osc.frequency.setValueAtTime(820, now);
-      for (let i = 0; i < steps; i++) {
-        const t = now + i * 0.48;
-        osc.frequency.setValueAtTime(i % 2 === 0 ? 820 : 540, t);
-      }
-    } else {
-      const sweeps = Math.floor(dur / 0.5);
-      osc.frequency.setValueAtTime(650, now);
-      for (let i = 0; i < sweeps; i++) {
-        const t = now + i * 0.5;
-        osc.frequency.linearRampToValueAtTime(960, t + 0.25);
-        osc.frequency.linearRampToValueAtTime(650, t + 0.5);
-      }
-    }
-
-    const filter = this.ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    filter.frequency.value = variant === 'klaxon_pulse' ? 1650 : 1850;
-    filter.Q.value = variant === 'klaxon_pulse' ? 2.1 : 2.4;
-
-    const gain = this.ctx.createGain();
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.24, now + 0.08);
-    gain.gain.setValueAtTime(0.24, now + dur - 0.2);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
-
-    osc.connect(filter);
-    filter.connect(gain);
-    this.connectSpatialOutput(gain, pan, true);
-    osc.start(now);
-    osc.stop(now + dur + 0.05);
+    const key = EarthquakeAudioEngine.resolveSirenSampleKey(variant);
+    this.playMp3Sample(key, {
+      volume: variant === 'school_bell' ? 0.44 : 0.36,
+      pan,
+      sendReverb: false,
+      loopDurationSec: dur,
+    });
   }
 
   /**
@@ -2277,8 +2159,7 @@ export class EarthquakeAudioEngine {
   }
 
   /**
-   * Organic non-robotic NPC reaction cues: shaped breath/gasp aspiration and soft human-presence exhale
-   * (zero harsh sawtooth vocoder buzz).
+   * Warm spatial MP3 NPC reaction cue (uses natural MP3 cue asset, zero robotic vocoder or static hiss).
    */
   public playNpcPanicReaction(
     gender: 'male' | 'female' | 'child' = 'female',
@@ -2286,121 +2167,26 @@ export class EarthquakeAudioEngine {
     pan = 0,
     voiceSeed = 0,
   ): void {
-    if (!this.ctx || !this.noiseBuffer || !this.masterGain || this.muted || this.paused) return;
-    const now = this.ctx.currentTime;
-    const params = computeNpcPanicVocalParams(gender, type, voiceSeed);
-    const dur = Math.max(0.18, Math.min(0.42, params.durationSec * 0.68));
-
-    // Layer 1: Natural breath/gasp aspiration burst (soft filtered noise, never metallic/robotic)
-    const breathRepeats = type === 'pant' ? 2 : 1;
-    const breathAmp = Math.max(0.035, Math.min(0.11, params.aspirationNoiseGain * 1.15));
-    for (let b = 0; b < breathRepeats; b++) {
-      const bStart = now + b * 0.24;
-      const breathSrc = this.ctx.createBufferSource();
-      breathSrc.buffer = this.noiseBuffer;
-
-      const breathBp = this.ctx.createBiquadFilter();
-      breathBp.type = 'bandpass';
-      const startFreq =
-        type === 'gasp'
-          ? gender === 'male'
-            ? 980
-            : 1380
-          : type === 'pant'
-            ? b === 0
-              ? 1480
-              : 1020
-            : gender === 'male'
-              ? 860
-              : 1180;
-      breathBp.frequency.setValueAtTime(startFreq, bStart);
-      breathBp.frequency.exponentialRampToValueAtTime(
-        Math.max(420, startFreq * (type === 'gasp' ? 1.32 : 0.72)),
-        bStart + dur * 0.85,
-      );
-      breathBp.Q.value = type === 'pant' ? 1.9 : 1.4;
-
-      const warmLp = this.ctx.createBiquadFilter();
-      warmLp.type = 'lowpass';
-      warmLp.frequency.setValueAtTime(2200, bStart);
-
-      const breathGain = this.ctx.createGain();
-      breathGain.gain.setValueAtTime(0.0008, bStart);
-      breathGain.gain.linearRampToValueAtTime(breathAmp, bStart + 0.045);
-      breathGain.gain.exponentialRampToValueAtTime(0.0008, bStart + dur);
-
-      breathSrc.connect(breathBp);
-      breathBp.connect(warmLp);
-      warmLp.connect(breathGain);
-      this.connectSpatialOutput(breathGain, pan, true);
-      breathSrc.start(bStart, Math.random() * 1.5, dur + 0.04);
-    }
-
-    // Layer 2: Subtle muffled rustle / foot-scuff presence cue for urgent reactions (pure soft sine/noise)
-    if (type === 'shout' || type === 'call') {
-      const scuffSrc = this.ctx.createBufferSource();
-      scuffSrc.buffer = this.noiseBuffer;
-      const scuffLp = this.ctx.createBiquadFilter();
-      scuffLp.type = 'lowpass';
-      scuffLp.frequency.setValueAtTime(520, now);
-      const scuffGain = this.ctx.createGain();
-      scuffGain.gain.setValueAtTime(0.0008, now);
-      scuffGain.gain.linearRampToValueAtTime(0.045, now + 0.025);
-      scuffGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.16);
-      scuffSrc.connect(scuffLp);
-      scuffLp.connect(scuffGain);
-      this.connectSpatialOutput(scuffGain, pan, true);
-      scuffSrc.start(now, Math.random() * 1.5, 0.18);
-    }
+    const safeSeed = Number.isFinite(voiceSeed) ? Math.max(-1, Math.min(1, voiceSeed)) : 0;
+    const baseRate = gender === 'male' ? 0.94 : gender === 'child' ? 1.07 : 1.0;
+    const rate = Math.max(0.88, Math.min(1.14, baseRate + safeSeed * 0.04));
+    const vol = type === 'shout' || type === 'call' ? 0.28 : 0.2;
+    this.playMp3Sample('npcCueUrgent', {
+      volume: vol,
+      pan,
+      rate,
+      sendReverb: false,
+    });
   }
 
   public playOutcomeSting(victory: boolean): void {
     if (!this.ctx || !this.masterGain || this.muted || this.paused) return;
     this.stopOutcomeStings();
-    const now = this.ctx.currentTime;
-    if (victory) {
-      const notes = [261.63, 329.63, 392.0];
-      notes.forEach((freq, i) => {
-        if (!this.ctx || !this.masterGain) return;
-        const osc = this.ctx.createOscillator();
-        osc.type = 'sine';
-        osc.frequency.value = freq;
-        const gain = this.ctx.createGain();
-        gain.gain.setValueAtTime(0.001, now + i * 0.12);
-        gain.gain.linearRampToValueAtTime(0.11, now + i * 0.12 + 0.06);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 1.4);
-        osc.connect(gain);
-        gain.connect(this.masterGain);
-        const entry = { osc, gain };
-        this.outcomeNodes.push(entry);
-        osc.onended = () => {
-          this.outcomeNodes = this.outcomeNodes.filter((n) => n !== entry);
-        };
-        osc.start(now + i * 0.12);
-        osc.stop(now + 1.45);
-      });
-    } else {
-      const osc = this.ctx.createOscillator();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(92, now);
-      osc.frequency.exponentialRampToValueAtTime(36, now + 0.9);
-      const filter = this.ctx.createBiquadFilter();
-      filter.type = 'lowpass';
-      filter.frequency.value = 180;
-      const gain = this.ctx.createGain();
-      gain.gain.setValueAtTime(0.18, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 1.0);
-      osc.connect(filter);
-      filter.connect(gain);
-      gain.connect(this.masterGain);
-      const entry = { osc, gain };
-      this.outcomeNodes.push(entry);
-      osc.onended = () => {
-        this.outcomeNodes = this.outcomeNodes.filter((n) => n !== entry);
-      };
-      osc.start(now);
-      osc.stop(now + 1.05);
-    }
+    this.playMp3Sample(victory ? 'sfxVictory' : 'sfxGameOver', {
+      volume: victory ? 0.44 : 0.42,
+      trackOutcome: true,
+      sendReverb: false,
+    });
   }
 
   private playHeartbeat(volume: number): void {
@@ -2512,12 +2298,13 @@ export class EarthquakeAudioEngine {
       this.steamSource?.stop();
       this.windLowSource?.stop();
       this.windHighSource?.stop();
-      this.sirenOsc?.stop();
-      this.sirenSubOsc?.stop();
+      this.stopSirenLoopSource();
+      this.stopOutcomeStings();
       void this.ctx?.close();
     } catch {
       // ignore teardown errors
     }
+    this.sfxBank.clear();
     this.footstepBuffers.clear();
     this.footstepPending.clear();
     this.ctx = null;

@@ -895,3 +895,13 @@
     display: none;
   }
 }
+
+.k3-no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.k3-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+

@@ -181,13 +181,18 @@ export function evaluateEarnedBadges(
     earned.push('speed_evac');
   }
   if (
+    stats.completed &&
     stats.quizTotal !== undefined &&
     stats.quizTotal > 0 &&
     stats.quizCorrect === stats.quizTotal
   ) {
     earned.push('quiz_master');
   }
-  if (stats.workTasksCompleted >= 3) {
+  if (
+    challengeMode !== 'house' &&
+    challengeMode !== 'tsunami' &&
+    stats.workTasksCompleted >= 3
+  ) {
     earned.push('sharp_inspector');
   }
   if (stats.completed && (challengeMode === 'blackout' || challengeMode === 'night_aftershock')) {
@@ -196,7 +201,13 @@ export function evaluateEarnedBadges(
   if (stats.completed && targetMagnitude >= 9.0) {
     earned.push('m91_survivor');
   }
-  if (stats.completed && challengeMode !== 'student' && challengeMode !== 'tsunami' && stats.checklist.avoidedElevator) {
+  if (
+    stats.completed &&
+    challengeMode !== 'student' &&
+    challengeMode !== 'tsunami' &&
+    challengeMode !== 'house' &&
+    stats.checklist.avoidedElevator
+  ) {
     earned.push('no_elevator');
   }
   if (stats.completed && challengeMode !== 'tsunami' && stats.checklist.protectedDuringAftershock) {

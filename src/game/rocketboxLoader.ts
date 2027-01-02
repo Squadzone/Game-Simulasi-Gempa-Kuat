@@ -102,11 +102,11 @@ const DEFAULT_SYNC_STATE: RocketboxSyncState = {
 const gltfCache = new Map<string, Promise<GLTF>>();
 
 function getRocketboxMaxConcurrent(): number {
-  if (typeof window === 'undefined') return 2;
+  if (typeof window === 'undefined') return 4;
   const isSmallOrTouch =
     window.innerWidth < 768 ||
     Boolean(window.matchMedia?.('(pointer: coarse)')?.matches);
-  return isSmallOrTouch ? 1 : 2;
+  return isSmallOrTouch ? 2 : 4;
 }
 
 const ROCKETBOX_MAX_ATTEMPTS = 4;
@@ -212,7 +212,23 @@ async function fetchRocketboxGltf(
       let lastErr: unknown;
       for (let attempt = 1; attempt <= ROCKETBOX_MAX_ATTEMPTS; attempt++) {
         try {
-          return await loadSingleGltf(url, timeoutMs, attempt > 1 ? 'reload' : 'default');
+          const gltf = await loadSingleGltf(url, timeoutMs, attempt > 1 ? 'reload' : 'default');
+          gltf.scene.traverse((child) => {
+            const mesh = child as THREE.Mesh;
+            if (!mesh.isMesh) return;
+            if (mesh.geometry) {
+              mesh.geometry.userData.__sharedCache = true;
+            }
+            const mat = mesh.material;
+            if (Array.isArray(mat)) {
+              for (const m of mat) {
+                if (m) m.userData.__sharedCache = true;
+              }
+            } else if (mat) {
+              mat.userData.__sharedCache = true;
+            }
+          });
+          return gltf;
         } catch (err) {
           lastErr = err;
           if (attempt < ROCKETBOX_MAX_ATTEMPTS) {

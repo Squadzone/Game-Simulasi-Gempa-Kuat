@@ -7,6 +7,7 @@ const AUDIO_DIR = path.join(ROOT, 'public', 'audio');
 const MANIFEST_PATH = path.join(AUDIO_DIR, 'manifest.json');
 const SCENES = [
   'src/components/GameScene.tsx',
+  'src/components/SchoolScene.tsx',
   'src/components/HouseScene.tsx',
   'src/components/TsunamiScene.tsx',
 ];

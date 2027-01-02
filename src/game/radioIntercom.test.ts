@@ -1,11 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import {
+  AUDIO_MAGNITUDE_TIERS,
   computeWalkieStaticEnvelope,
+  formatPWaveMessage,
   resolveFallbackManifestKey,
+  resolveMagnitudeRadioAlert,
   resolveRadioChannelMode,
+  resolveRadioManifestKey,
+  snapAudioMagnitudeTier,
   RadioAlertSystem,
+  type MagnitudeAlertMode,
   type RadioSubtitle,
 } from '../utils/radioAlert.ts';
 
@@ -15,6 +22,8 @@ test('resolveRadioChannelMode maps house, tsunami, and building/school messages 
   assert.equal(resolveRadioChannelMode('tsunamiReceding'), 'walkie');
   assert.equal(resolveRadioChannelMode('tsunamiNpcJoined'), 'walkie');
   assert.equal(resolveRadioChannelMode('pWave'), 'intercom');
+  assert.equal(resolveRadioChannelMode('pWave_6_0'), 'intercom');
+  assert.equal(resolveRadioChannelMode('schoolPWave_6_0'), 'intercom');
   assert.equal(resolveRadioChannelMode('schoolAlarmPulled'), 'intercom');
   assert.equal(resolveRadioChannelMode(undefined, 'Air laut surut jauh! Lari ke bukit!'), 'walkie');
   assert.equal(
@@ -105,3 +114,91 @@ test('resolveFallbackManifestKey maps dynamic collapse and alert messages to rea
     assert.ok(fs.existsSync(`public${mp3Path}`), `MP3 file missing on disk: public${mp3Path}`);
   }
 });
+
+test('resolveMagnitudeRadioAlert maps all 4 modes x 4 magnitudes to distinct magnitude-matched MP3 files', () => {
+  const manifest = JSON.parse(fs.readFileSync('public/audio/manifest.json', 'utf8')) as Record<
+    string,
+    string | null
+  >;
+  const modePrefixes: Record<MagnitudeAlertMode, { prefix: string; channel: 'intercom' | 'walkie' | 'home' }> = {
+    building: { prefix: 'pWave', channel: 'intercom' },
+    school: { prefix: 'schoolPWave', channel: 'intercom' },
+    tsunami: { prefix: 'tsunamiQuake', channel: 'walkie' },
+    house: { prefix: 'houseShaking', channel: 'home' },
+  };
+
+  assert.equal(snapAudioMagnitudeTier(6.0), 6.0);
+  assert.equal(snapAudioMagnitudeTier(7.4), 7.4);
+  assert.equal(snapAudioMagnitudeTier(8.2), 8.2);
+  assert.equal(snapAudioMagnitudeTier(9.1), 9.1);
+
+  for (const mode of Object.keys(modePrefixes) as MagnitudeAlertMode[]) {
+    const { prefix, channel } = modePrefixes[mode];
+    const seenHashes = new Set<string>();
+
+    for (const tier of AUDIO_MAGNITUDE_TIERS) {
+      const suffix = tier.toFixed(1).replace('.', '_');
+      const expectedKey = `${prefix}_${suffix}`;
+      const expectedComma = tier.toFixed(1).replace('.', ',');
+      const alert = resolveMagnitudeRadioAlert(mode, tier);
+
+      assert.equal(alert.tier, tier);
+      assert.equal(alert.label, `M ${tier.toFixed(1)}`);
+      assert.equal(alert.messageKey, expectedKey);
+      assert.ok(
+        alert.text.includes(`M ${expectedComma}`),
+        `Expected alert text "${alert.text}" to announce M ${expectedComma}`,
+      );
+      assert.equal(resolveRadioChannelMode(alert.messageKey, alert.text), channel);
+      assert.equal(resolveRadioManifestKey(alert.text), expectedKey);
+      assert.equal(resolveRadioManifestKey(alert.text, alert.messageKey), expectedKey);
+
+      const mp3Url = manifest[expectedKey];
+      assert.ok(mp3Url, `Manifest missing magnitude audio key "${expectedKey}"`);
+      const diskPath = `public${mp3Url}`;
+      assert.ok(fs.existsSync(diskPath), `MP3 file missing on disk: ${diskPath}`);
+      const bytes = fs.readFileSync(diskPath);
+      assert.ok(bytes.length > 8000, `MP3 file looks empty/corrupt: ${diskPath}`);
+
+      const hash = crypto.createHash('sha256').update(bytes).digest('hex');
+      assert.ok(
+        !seenHashes.has(hash),
+        `Duplicate MP3 content detected for ${expectedKey} in mode ${mode}`,
+      );
+      seenHashes.add(hash);
+    }
+  }
+});
+
+test('resolveRadioManifestKey never misroutes M 6.0 or M 9.1 dynamic text to M 7.4', () => {
+  assert.equal(resolveRadioManifestKey(formatPWaveMessage(6.0)), 'pWave_6_0');
+  assert.equal(resolveRadioManifestKey(formatPWaveMessage(7.4)), 'pWave_7_4');
+  assert.equal(resolveRadioManifestKey(formatPWaveMessage(8.2)), 'pWave_8_2');
+  assert.equal(resolveRadioManifestKey(formatPWaveMessage(9.1)), 'pWave_9_1');
+
+  assert.equal(
+    resolveRadioManifestKey('Gempa M 6.0! Merunduk [C] di kolong Meja Makan / Belajar & tahan [E]!'),
+    'houseShaking_6_0',
+  );
+  assert.equal(
+    resolveRadioManifestKey('Gempa M 9.1! Ketuk Merunduk di kolong Meja Makan / Belajar & tahan Bertahan!'),
+    'houseShaking_9_1',
+  );
+  assert.equal(
+    resolveRadioManifestKey('Gempa M 6.0 di pantai! Waspada tsunami, bersiap naik ke bukit!'),
+    'tsunamiQuake_6_0',
+  );
+  assert.equal(
+    resolveRadioManifestKey('Gempa M 8.2 di pantai! Waspada tsunami, bersiap naik ke bukit!'),
+    'tsunamiQuake_8_2',
+  );
+  assert.equal(
+    resolveRadioManifestKey('Peringatan gempa M 6.0! Segera merunduk ke kolong meja kelas!'),
+    'schoolPWave_6_0',
+  );
+  assert.equal(
+    resolveRadioManifestKey('Peringatan gempa M 9.1! Segera merunduk ke kolong meja kelas!'),
+    'schoolPWave_9_1',
+  );
+});
+

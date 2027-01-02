@@ -125,32 +125,80 @@ export function buildAdaptivePostRunQuiz(stats: RunStats): AdaptiveQuizQuestion[
   }
 
   if (stats.npcsTotal > 0 && stats.npcsSaved < stats.npcsTotal) {
+    const mode = stats.challengeMode;
+    const isTsunami = mode === 'tsunami';
+    const isHouse = mode === 'house';
+    const isStudent = mode === 'student';
     pool.push({
       id: 'err_npcs_missed',
-      tag: `Rekan Tersisa (${stats.npcsSaved}/${stats.npcsTotal})`,
-      question: 'Apa sikap tepat saat melihat rekan panik atau cedera di jalur aman?',
-      options: [
-        'Tinggalkan tanpa melapor ke siapa pun',
-        'Tenangkan singkat, ajak ke tangga darurat, atau lapor posisinya',
-        'Suruh menunggu di dekat jendela kaca',
-      ],
+      tag: isTsunami
+        ? `Warga Tersisa (${stats.npcsSaved}/${stats.npcsTotal})`
+        : isHouse
+          ? `Keluarga Tersisa (${stats.npcsSaved}/${stats.npcsTotal})`
+          : isStudent
+            ? `Teman Tersisa (${stats.npcsSaved}/${stats.npcsTotal})`
+            : `Rekan Tersisa (${stats.npcsSaved}/${stats.npcsTotal})`,
+      question: isTsunami
+        ? 'Apa sikap tepat saat melihat warga pesisir panik di jalur menuju bukit?'
+        : isHouse
+          ? 'Apa sikap tepat saat anggota keluarga masih panik atau tertinggal di dalam rumah?'
+          : isStudent
+            ? 'Apa sikap tepat saat melihat teman sekelas panik di jalur koridor?'
+            : 'Apa sikap tepat saat melihat rekan panik atau cedera di jalur aman?',
+      options: isTsunami
+        ? [
+            'Tinggalkan tanpa memberi peringatan',
+            'Ajak singkat ikut naik ke Bukit Aman melalui jalur hijau',
+            'Minta menunggu di pinggir pantai sampai sirene mati',
+          ]
+        : isHouse
+          ? [
+              'Keluar sendiri tanpa mengecek kamar lain',
+              'Dampingi perlahan menuju halaman terbuka bebas kaca dan kabel',
+              'Minta menunggu di dekat lemari besar',
+            ]
+          : isStudent
+            ? [
+                'Tinggalkan tanpa melapor ke guru',
+                'Tenangkan singkat, ajak menuju lapangan Titik Kumpul, atau lapor ke guru',
+                'Minta menunggu di dekat jendela kaca kelas',
+              ]
+            : [
+                'Tinggalkan tanpa melapor ke siapa pun',
+                'Tenangkan singkat, ajak ke tangga darurat, atau lapor posisinya',
+                'Suruh menunggu di dekat jendela kaca',
+              ],
       correctIndex: 1,
-      explanation: 'Komunikasi tenang mencegah kepanikan dan memastikan semua penghuni terdata.',
+      explanation: 'Komunikasi tenang mencegah kepanikan dan memastikan semua orang terdata selamat.',
     });
   }
 
   if (!checklist.reachedAssemblyPoint || !stats.completed) {
+    const isTsunami = stats.challengeMode === 'tsunami';
+    const isHouse = stats.challengeMode === 'house';
     pool.push({
       id: 'err_assembly_point',
-      tag: 'Titik Kumpul',
-      question: 'Mengapa harus berkumpul di Titik Kumpul terbuka setelah keluar gedung?',
-      options: [
-        'Aman dari reruntuhan susulan dan mudah didata',
-        'Sinyal ponsel hanya ada di Titik Kumpul',
-        'Agar cepat kembali masuk mengambil barang',
-      ],
+      tag: isTsunami ? 'Bukit Aman' : 'Titik Kumpul',
+      question: isTsunami
+        ? 'Mengapa warga harus segera berkumpul di Bukit Aman setelah gempa kuat di pesisir?'
+        : isHouse
+          ? 'Mengapa keluarga harus berkumpul di halaman terbuka setelah keluar rumah?'
+          : 'Mengapa harus berkumpul di Titik Kumpul terbuka setelah keluar gedung?',
+      options: isTsunami
+        ? [
+            'Elevasi tinggi melindungi dari terjangan gelombang tsunami dan susulan',
+            'Karena sinyal ponsel hanya aktif di puncak bukit',
+            'Agar bisa segera kembali ke pantai 2 menit kemudian',
+          ]
+        : [
+            'Aman dari reruntuhan susulan dan mudah didata',
+            'Sinyal ponsel hanya ada di Titik Kumpul',
+            'Agar cepat kembali masuk mengambil barang',
+          ],
       correctIndex: 0,
-      explanation: 'Area terbuka jauh dari bangunan, pohon, dan tiang listrik melindungi dari susulan.',
+      explanation: isTsunami
+        ? 'Dataran tinggi minimal 20 meter aman dari rendaman gelombang tsunami hingga peringatan resmi dicabut.'
+        : 'Area terbuka jauh dari bangunan, pohon, dan tiang listrik melindungi dari susulan.',
     });
   }
 

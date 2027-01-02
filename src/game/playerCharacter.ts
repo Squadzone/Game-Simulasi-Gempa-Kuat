@@ -22,6 +22,7 @@ import {
   smoothstepRange,
   stepPostureTransitionState,
 } from './crouchPoseBlending';
+import { computeDynamicLocomotionPlan } from './npcCrowdMotion';
 export type { ActionPose } from './actionPoses';
 
 export type LocomotionState = 'idle' | 'walk' | 'run' | 'limp';
@@ -61,6 +62,12 @@ export interface CharacterUpdateInput {
   breachPulse: number; // 0..1 rhythmic heave/cycle while holding F
   shakeIntensity: number;
   trappedPose?: TrappedPose;
+  /** Optional 0..1 evacuation urgency for snappier sprint transitions, forward lean & alert glances. */
+  urgency?: number;
+  /** Optional signed yaw velocity (rad/s) for natural banking into turns. */
+  turnRate?: number;
+  /** Optional terrain slope grade (>0 uphill, <0 downhill) for uphill lean & cadence scaling. */
+  slopeGrade?: number;
 }
 
 export interface CharacterRig {
@@ -787,12 +794,19 @@ export function buildPlayerCharacter(
   let currentLocomotion: LocomotionState = 'idle';
   actions.idle.play();
 
-  const crossfadeTo = (next: LocomotionState) => {
+  const crossfadeTo = (next: LocomotionState, customFadeSec?: number) => {
     if (next === currentLocomotion) return;
     const prevAction = actions[currentLocomotion];
     const nextAction = actions[next];
-    const fadeSec = next === 'idle' || currentLocomotion === 'idle' ? 0.22 : 0.28;
-    nextAction.reset().setEffectiveWeight(1).fadeIn(fadeSec).play();
+    const fadeSec =
+      customFadeSec ?? (next === 'idle' || currentLocomotion === 'idle' ? 0.2 : 0.25);
+    nextAction.reset();
+    // Desynchronize crowd stride cycles using roleOffset so evacuating NPCs never run in robotic lockstep
+    const clipDur = nextAction.getClip().duration;
+    if (roleOffset !== 0 && clipDur > 0.1) {
+      nextAction.time = Math.abs(roleOffset * 0.37) % clipDur;
+    }
+    nextAction.setEffectiveWeight(1).fadeIn(fadeSec).play();
     prevAction.fadeOut(fadeSec);
     currentLocomotion = next;
   };
@@ -917,6 +931,8 @@ export function buildPlayerCharacter(
         loadFailed = true;
         retryCount += 1;
         console.warn(`Failed to load Rocketbox GLB for ${role}, keeping procedural fallback.`, err);
+        // Procedural articulated rig is fully constructed and ready to render
+        markSettled();
         const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
         if (!disposed && !isOffline && retryCount < MAX_AUTO_RETRIES) {
           const delayMs = Math.min(8000, 1500 * retryCount);
@@ -924,8 +940,6 @@ export function buildPlayerCharacter(
             retryTimer = null;
             if (!disposed && !loadSucceeded) ensureLoaded();
           }, delayMs);
-        } else {
-          markSettled();
         }
       })
       .finally(() => {
@@ -1007,30 +1021,25 @@ export function buildPlayerCharacter(
       landingRecovery = Math.max(0, landingRecovery - dt * 3.4);
     }
 
-    let nextLoco: LocomotionState = 'idle';
-    if (!wantTrapped && !isRisingFromFloor && smoothedSpeed > 0.14 && !input.isHoldingOn && !input.isPushingDoor) {
-      if (input.stumbling || input.isInjured) {
-        nextLoco = 'limp';
-      } else if (
-        !input.isCrouching &&
-        !input.isProtectingHead &&
-        (currentLocomotion === 'run' ? smoothedSpeed >= 3.3 : smoothedSpeed >= 3.95)
-      ) {
-        nextLoco = 'run';
-      } else {
-        nextLoco = 'walk';
-      }
-    }
-    crossfadeTo(nextLoco);
-    if (currentLocomotion === 'walk') {
-      actions.walk.timeScale = THREE.MathUtils.clamp(smoothedSpeed / 2.65, 0.72, 1.38);
-    } else if (currentLocomotion === 'run') {
-      actions.run.timeScale = THREE.MathUtils.clamp(smoothedSpeed / 5.15, 0.82, 1.42);
-    } else if (currentLocomotion === 'limp') {
-      actions.limp.timeScale = THREE.MathUtils.clamp(smoothedSpeed / 1.9, 0.75, 1.35);
-    } else {
-      actions.idle.timeScale = 1.0;
-    }
+    const nowSec = performance.now() * 0.001 + roleOffset;
+    const locoPlan = computeDynamicLocomotionPlan({
+      currentLocomotion,
+      smoothedSpeed,
+      wantTrapped,
+      isRisingFromFloor,
+      isHoldingOn: input.isHoldingOn,
+      isPushingDoor: input.isPushingDoor,
+      isCrouching: input.isCrouching,
+      isProtectingHead: input.isProtectingHead,
+      stumbling: input.stumbling,
+      isInjured: Boolean(input.isInjured),
+      urgency: input.urgency ?? 0,
+      turnRate: input.turnRate ?? 0,
+      slopeGrade: input.slopeGrade ?? 0,
+      nowSec,
+    });
+    crossfadeTo(locoPlan.locomotion, locoPlan.fadeSec);
+    actions[currentLocomotion].timeScale = locoPlan.timeScale;
     mixer.update(dt);
 
     if (input.isInjured && input.isMoving && !wantCrouch && !wantTrapped) {
@@ -1618,6 +1627,46 @@ export function buildPlayerCharacter(
       if (input.isMoving) {
         leftArm.shoulder.quaternion.slerp(makeQuat(0.52, -0.08, -0.22), ew * 0.6);
         leftArm.elbow.quaternion.slerp(makeQuat(0.88, 0, 0), ew * 0.6);
+      }
+    }
+
+    // Responsive evacuation sprint lean, turn banking, and alert head glancing
+    if (
+      !wantTrapped &&
+      !isRisingFromFloor &&
+      !wantCoverHold &&
+      !wantCrouch &&
+      !wantPush &&
+      !wantJump &&
+      (Math.abs(locoPlan.sprintLeanX) > 0.005 ||
+        Math.abs(locoPlan.bankRoll) > 0.005 ||
+        Math.abs(locoPlan.franticHeadYaw) > 0.005)
+    ) {
+      const bankW = Math.min(1, 9.5 * dt);
+      pelvisRoll = THREE.MathUtils.lerp(pelvisRoll, pelvisRoll + locoPlan.bankRoll, 0.72);
+      if (poseProtectWeight < 0.35) {
+        spine.quaternion.slerp(
+          makeQuat(locoPlan.sprintLeanX, locoPlan.franticHeadYaw * 0.14, locoPlan.shoulderRoll),
+          bankW,
+        );
+        chest.quaternion.slerp(
+          makeQuat(locoPlan.sprintLeanX * 0.5, locoPlan.franticHeadYaw * 0.18, locoPlan.shoulderRoll * 0.8),
+          bankW,
+        );
+        neck.quaternion.slerp(
+          makeQuat(-locoPlan.sprintLeanX * 0.42, locoPlan.franticHeadYaw * 0.48, -locoPlan.shoulderRoll * 0.35),
+          bankW,
+        );
+        head.quaternion.slerp(
+          makeQuat(-locoPlan.sprintLeanX * 0.28, locoPlan.franticHeadYaw * 0.62, 0),
+          bankW,
+        );
+      } else {
+        // Head-shielding sprinters still lean subtly into turns & forward motion
+        spine.quaternion.slerp(
+          makeQuat(-0.28 + locoPlan.sprintLeanX * 0.45, 0, locoPlan.shoulderRoll * 0.9),
+          bankW * 0.65,
+        );
       }
     }
 

@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   applyPlayerCalmAction,
   computeNpcPanicStep,
@@ -18,9 +17,18 @@ import {
   computeLayeredCameraShake,
 } from '../game/shakeAndDust';
 import {
+  stepNpcVisualMotion,
+  type NpcVisualMotionState,
+} from '../game/npcCrowdMotion';
+import {
   computeHudEmitInterval,
   computeOptimalAnisotropy,
+  disposeSceneResources,
 } from '../game/renderPerf';
+import {
+  hasBlockingOverlayModal,
+  isInteractiveFormElement,
+} from '../game/uiGuards';
 import {
   applyPinchZoomScale,
   applyWheelZoomDelta,
@@ -38,7 +46,6 @@ import {
   appendTimelineEvent,
   buildCompassMarkers,
   buildDecisionLog,
-  buildStudentDecisionLog,
   calculateDamage,
   calculateShelterAccuracy,
   computeAftershockEarlyWarning,
@@ -49,9 +56,7 @@ import {
   computeFloorPathWaypoints,
   computeNpcTargetSpeed,
   computeSafetyScore,
-  computeSchoolPathWaypoints,
   computeSpatialAudioPan,
-  computeStudentSafetyScore,
   dampAngleRad,
   evaluateIndoorSmokeHazard,
   evaluateScenarioQuake,
@@ -59,7 +64,6 @@ import {
   generateRunVariation,
   getActiveObjectiveTarget,
   getChallengeModeConfig,
-  getClassroomLabelAt,
   getDangerZoneAt,
   getFloorFromY,
   getFloorLessonToast,
@@ -67,9 +71,6 @@ import {
   getMagnitudePreset,
   getMagnitudeTaskDifficulty,
   getScenarioConfig,
-  getSchoolActiveObjectiveTarget,
-  getSchoolObjectiveSteps,
-  getStudentGradeConfig,
   isPointInBox,
   isPointUnderLowHazard,
   isPointUnderShelter,
@@ -77,11 +78,9 @@ import {
   sampleSeismicNoise,
   stepFocus,
   stepNpcCompanion3D,
-  type ActiveWaypoint,
   type AftershockWarningInfo,
   type AxisBox,
   type ChallengeMode,
-  type CompassMarker,
   type FloorId,
   type GameMode,
   type InteractableNode,
@@ -90,7 +89,6 @@ import {
   type MinimapState,
   type NpcCompanion,
   type NpcRole,
-  type ObjectiveStep,
   type ObstacleCue,
   type PrologChecklist,
   type PuzzleFlags,
@@ -99,15 +97,12 @@ import {
   type RunVariation,
   type SafetyChecklist,
   type ScenarioId,
-  type SchoolObjectivePositions,
   type SplitTimePoint,
-  type StudentGrade,
   type TimelineEventEntry,
   type TimelineEventKind,
   type TrailPoint,
   type WalkableZone3D,
   type WaypointPositions,
-  type WorkSessionSnapshot,
   type ZoneLessonToast,
 } from '../game/earthquakeEngine';
 import {
@@ -119,7 +114,6 @@ import {
   ROOM_HALF_W,
   ROOM_HEIGHT,
   buildOfficeScene,
-  type OfficeMaterials,
 } from '../game/sceneBuilders';
 import {
   buildFloor1Scene,
@@ -127,12 +121,10 @@ import {
   buildFloor3Scene,
   buildFloor4Scene,
 } from '../game/floorBuilders';
-import { buildSchoolScene } from '../game/schoolBuilder';
 import { buildFloorAnnexRooms } from '../game/annexRooms';
 import { generateRunLayout, type RunLayout } from '../game/runLayout';
 import {
   createBuildingDynamicEvents,
-  createSchoolDynamicEvents,
   evaluateDynamicObstaclePassage,
   isNearDynamicValve,
   resolveActorSeparation,
@@ -175,234 +167,59 @@ import {
   type SirenVariant,
 } from '../utils/audioEngine';
 import {
-  createProceduralPBR,
-  createSoftParticleTexture,
-  disposePBRSet,
   fitModelToBox,
-  loadPolyHavenHDRI,
   loadPolyHavenModel,
-  loadPolyHavenTexture,
-  type PBRMaterialMaps,
-  type TextureKind,
 } from '../utils/polyHavenLoader';
 import {
   RADIO_MESSAGES,
   RadioAlertSystem,
-  formatPWaveMessage,
+  resolveMagnitudeRadioAlert,
   type RadioMessageKey,
   type RadioSubtitle,
 } from '../utils/radioAlert';
 import { isMobileTouchLayout } from '../utils/deviceMode';
+import {
+  EYE_CROUCH,
+  EYE_STAND,
+  PLAYER_RADIUS,
+  getActionPoseForNodeType,
+  getNpcVoiceProfile,
+  safeVibrate,
+  type AssetLoadProgress,
+  type HousePrepController,
+  type HudSnapshot,
+  type PlayerArea,
+  type QuizController,
+  type TouchInputState,
+  type WaypointScreenIndicator,
+  type WorkSessionController,
+} from '../game/sceneTypes';
+import {
+  advanceAftershockPreTremorState,
+  computeScreenProjectionCoords,
+  computeVisualHudPostEffects,
+  resolveBuildingFloorShortLabel,
+  resolveLowObstacleAxisSlide,
+  resolveShelterDeskCollision,
+  stepMedkitHoldAudioState,
+} from '../game/sceneSimulationHelpers';
+import {
+  SCENE_TEXTURE_KINDS,
+  collectStructuralOccluders,
+  configureMountedWebGLRenderer,
+  createAdaptiveDprController,
+  createAfterDrawPacer,
+  createAmbientAndBreachDust,
+  createDebrisPool,
+  createNavigationVisuals,
+  createPlasterDustEmitter,
+  createSceneMaterialKit,
+  createTextureWarmupQueue,
+  detectSoftwareWebGL,
+  freezeStaticSubtree,
+} from '../utils/webglSceneHelper';
 
-export type PlayerArea =
-  | 'office'
-  | 'corridor'
-  | 'stairwell'
-  | 'hall'
-  | 'archive'
-  | 'lobby'
-  | 'courtyard';
-
-export interface ContextualPrompt {
-  id: string;
-  label: string;
-  progress: number;
-  eligible: boolean;
-  blockedMessage: string | null;
-  actionPose: ActionPose;
-}
-
-function getActionPoseForNodeType(type: InteractableNode['type']): ActionPose {
-  switch (type) {
-    case 'power_panel_f5':
-    case 'breaker_f4':
-    case 'ups_f4':
-    case 'mcb_breaker':
-      return 'flip_switch';
-    case 'lift_lock_f5':
-    case 'alarm_pull_f4':
-    case 'door_latch_f2':
-    case 'door_release':
-      return 'pull_lever';
-    case 'gas_valve':
-    case 'valve_f3':
-      return 'turn_valve';
-    case 'stove_f3':
-      return 'turn_knob';
-    case 'npc_rescue':
-    case 'npc_assist':
-      return 'help_npc';
-    case 'medkit':
-      return 'use_medkit';
-    case 'hazard_spot':
-    case 'extinguisher':
-    case 'go_bag':
-    case 'spill_mark_f3':
-    case 'wire_barrier_f1':
-      return 'pickup_low';
-    case 'fire_panel':
-      return 'spray_apar';
-    case 'door_breach':
-    case 'main_exit_door':
-    default:
-      return 'push_door';
-  }
-}
-
-export interface WaypointScreenIndicator {
-  x: number;
-  y: number;
-  visible: boolean;
-  onScreen: boolean;
-  distance: number;
-  label: string;
-  kind: ActiveWaypoint['kind'];
-  bearingDeg?: number;
-  relativeAngleDeg?: number;
-}
-
-export interface HudSnapshot {
-  phase: QuakePhase;
-  phaseLabel: string;
-  hint: string;
-  activeFloor: FloorId;
-  objectiveSummary: string;
-  objectiveSteps: ObjectiveStep[];
-  waypointScreen: WaypointScreenIndicator | null;
-  compassHeadingDeg: number;
-  compassMarkers: CompassMarker[];
-  magnitude: number;
-  intensity: number;
-  health: number;
-  focus: number;
-  focusBlur: number;
-  elapsed: number;
-  progress: number;
-  inShelter: boolean;
-  isCrouching: boolean;
-  isHoldingOn: boolean;
-  isProtectingHead: boolean;
-  evacuationOpen: boolean;
-  playerArea: PlayerArea;
-  stumbling: boolean;
-  dangerZoneLabel: string | null;
-  elevatorWarningActive: boolean;
-  nearJammedDoor: boolean;
-  doorBreachProgress: number;
-  doorBreached: boolean;
-  hasExtinguisher: boolean;
-  doorReleased: boolean;
-  npcsSaved: number;
-  npcsTotal: number;
-  hazardsCleared: number;
-  hazardsTotal: number;
-  contextualPrompt: ContextualPrompt | null;
-  medkitHealedAt: number;
-  steamBlur: number;
-  smokeLevel: number;
-  electricFlash: number;
-  chromaticIntensity: number;
-  damageFlash: number;
-  pointerLocked: boolean;
-  assetSource: 'procedural' | 'polyhaven';
-  seismographSignal: number;
-  distanceToAssembly: number;
-  workSession: WorkSessionSnapshot;
-  zoneLesson: ZoneLessonToast | null;
-  challengeMode: ChallengeMode;
-  studentGrade?: StudentGrade;
-  activeRoomLabel?: string;
-  timeRemaining: number | null;
-  quizCorrect: number;
-  quizTotal: number;
-  hazardsSpotted: number;
-  hazardsSpotTotal: number;
-  obstacleCue: ObstacleCue;
-  minimap: MinimapState | null;
-  tsunamiTelemetry?: {
-    waveEtaSec: number;
-    elevationM: number;
-    safeElevationM: number;
-    crowdSafe: number;
-    crowdTotal: number;
-    inWater: boolean;
-    lookingAtSea: boolean;
-  };
-  houseTelemetry?: {
-    gasValveClosed: boolean;
-    breakerTripped: boolean;
-    emergencyBagPicked: boolean;
-    bagEssCount: number;
-    bagTotalCount: number;
-    bagLightingBonus: boolean;
-  };
-  houseBagPrep?: {
-    active: boolean;
-    timeRemainingSec: number;
-    maxSlots: number;
-    packedIds: string[];
-    carriedItemId: string | null;
-    nearestItemId: string | null;
-    nearBagDrop: boolean;
-    readinessScore: number;
-    essentialCount: number;
-    totalWeightKg: number;
-  };
-  npcBubble?: NpcSpeechBubbleState | null;
-  npcPanicIndicator?: NpcPanicSnapshot | null;
-  aftershockWarning?: AftershockWarningInfo | null;
-}
-
-export interface QuizController {
-  recordAnswer: (isCorrect: boolean) => void;
-}
-
-export interface WorkSessionController {
-  completeTask: (index: 0 | 1 | 2) => void;
-  skipWork: () => void;
-}
-
-export interface HousePrepController {
-  finishPrep: () => void;
-  dropCarriedItem: () => void;
-  removePackedItem: (id: string) => void;
-  interactPrep: () => void;
-}
-
-export interface TouchInputState {
-  moveX: number;
-  moveY: number;
-  lookDeltaX: number;
-  lookDeltaY: number;
-  crouching: boolean;
-  holdAction: boolean;
-  breachDoor: boolean;
-  jumpRequested: boolean;
-  zoomDelta?: number;
-  zoomReset?: boolean;
-}
-
-export interface AssetLoadProgress {
-  modeGroup?: 'building' | 'school' | 'tsunami' | 'house';
-  loaded: number;
-  total: number;
-  ratio: number;
-  charsLoaded?: number;
-  charsTotal?: number;
-  envLoaded?: number;
-  envTotal?: number;
-  propsLoaded?: number;
-  propsTotal?: number;
-  stages: {
-    structure: boolean;
-    environment: boolean;
-    props: boolean;
-    characters: boolean;
-  };
-  allLoaded: boolean;
-}
-
-interface GameSceneProps {
+export interface GameSceneProps {
   mode: GameMode;
   briefingPaused: boolean;
   restartToken: number;
@@ -411,7 +228,6 @@ interface GameSceneProps {
   targetMagnitude: number;
   scenarioId: ScenarioId;
   challengeMode?: ChallengeMode;
-  studentGrade?: StudentGrade;
   quizPaused?: boolean;
   colorblindMode?: boolean;
   startFloorOverride: FloorId | null;
@@ -432,20 +248,14 @@ interface GameSceneProps {
   onRequestRestart: () => void;
 }
 
-interface DebrisSlot {
-  active: boolean;
-  telegraph: number;
-  x: number;
-  z: number;
-  floorY: number;
-  y: number;
-  vy: number;
-  rotSpeedX: number;
-  rotSpeedZ: number;
-  damage: number;
-  mesh: THREE.Mesh;
-  ring: THREE.Mesh;
-}
+export type {
+  AssetLoadProgress,
+  HousePrepController,
+  HudSnapshot,
+  QuizController,
+  TouchInputState,
+  WorkSessionController,
+};
 
 const _forward = new THREE.Vector3();
 const _right = new THREE.Vector3();
@@ -462,29 +272,11 @@ const _g1pLook = new THREE.Vector3();
 const _g3pPos = new THREE.Vector3();
 const _g3pLook = new THREE.Vector3();
 const _gSmoothLook = new THREE.Vector3();
-const _tmpBox = new THREE.Box3();
-const _tmpBoxSize = new THREE.Vector3();
 const _projVec = new THREE.Vector3();
 
 const SPAWN_POS = { x: 0.95, z: 2.25 };
 const SPAWN_YAW = 0.68;
 const SPAWN_PITCH = -0.06;
-
-const EYE_STAND = 1.62;
-const EYE_CROUCH = 0.44;
-const PLAYER_RADIUS = 0.3;
-
-const TEXTURE_KINDS: TextureKind[] = [
-  'concreteWall',
-  'floorTile',
-  'woodOak',
-  'ceilingTile',
-  'brushedMetal',
-  'rugFabric',
-  'asphalt',
-  'rubble',
-  'fabric',
-];
 
 const FLOOR_RANK: Record<FloorId, number> = {
   floor5: 0,
@@ -493,17 +285,6 @@ const FLOOR_RANK: Record<FloorId, number> = {
   floor2: 3,
   floor1: 4,
 };
-
-function safeVibrate(pattern: number | number[]): void {
-  if (typeof navigator === 'undefined' || typeof navigator.vibrate !== 'function') return;
-  try {
-    const nav = navigator as unknown as { userActivation?: { hasBeenActive?: boolean } };
-    if (nav.userActivation && nav.userActivation.hasBeenActive === false) return;
-    navigator.vibrate(pattern);
-  } catch {
-    // Ignore Vibration API security errors in iframe/sandboxes
-  }
-}
 
 export default function GameScene({
   mode,
@@ -514,7 +295,6 @@ export default function GameScene({
   targetMagnitude,
   scenarioId,
   challengeMode = 'normal',
-  studentGrade = 'sd',
   quizPaused = false,
   colorblindMode = false,
   startFloorOverride,
@@ -541,9 +321,9 @@ export default function GameScene({
   const cameraModeRef = useRef<'third' | 'first'>(cameraMode);
   const colorblindModeRef = useRef<boolean>(colorblindMode);
   const targetMagnitudeRef = useRef<number>(targetMagnitude ?? DEFAULT_MAGNITUDE);
+  targetMagnitudeRef.current = targetMagnitude ?? DEFAULT_MAGNITUDE;
   const scenarioIdRef = useRef<ScenarioId>(scenarioId);
   const challengeModeRef = useRef<ChallengeMode>(challengeMode);
-  const studentGradeRef = useRef<StudentGrade>(studentGrade);
   const startFloorOverrideRef = useRef<FloorId | null>(startFloorOverride);
   const restartTokenRef = useRef<number>(restartToken);
   const callbacksRef = useRef({
@@ -615,6 +395,9 @@ export default function GameScene({
   useEffect(() => {
     const paused = briefingPaused || quizPaused;
     briefingPausedRef.current = paused;
+    if (paused && document.pointerLockElement) {
+      document.exitPointerLock?.();
+    }
     if (modeRef.current === 'playing') {
       audioRef.current?.setPaused(paused);
       radioRef.current?.setPaused(paused);
@@ -637,6 +420,7 @@ export default function GameScene({
 
   useEffect(() => {
     targetMagnitudeRef.current = targetMagnitude;
+    radioRef.current?.setMagnitudeSeverity(targetMagnitude);
   }, [targetMagnitude]);
 
   useEffect(() => {
@@ -648,42 +432,24 @@ export default function GameScene({
   }, [challengeMode]);
 
   useEffect(() => {
-    studentGradeRef.current = studentGrade;
-  }, [studentGrade]);
-
-  useEffect(() => {
     startFloorOverrideRef.current = startFloorOverride;
   }, [startFloorOverride]);
 
   useEffect(() => {
     scenarioIdRef.current = scenarioId;
     challengeModeRef.current = challengeMode;
-    studentGradeRef.current = studentGrade;
     startFloorOverrideRef.current = startFloorOverride;
     if (restartToken !== restartTokenRef.current) {
       restartTokenRef.current = restartToken;
       resetFnRef.current?.();
     }
-  }, [restartToken, scenarioId, challengeMode, studentGrade, startFloorOverride]);
+  }, [restartToken, scenarioId, challengeMode, startFloorOverride]);
 
   useEffect(() => {
     const mount = mountRef.current;
     if (!mount) return;
 
-    const isSoftwareGl = (() => {
-      try {
-        const probe = document.createElement('canvas').getContext('webgl2');
-        if (!probe) return true;
-        const ext = probe.getExtension('WEBGL_debug_renderer_info');
-        const param = ext ? ext.UNMASKED_RENDERER_WEBGL : probe.RENDERER;
-        const gpu = String(probe.getParameter(param));
-        probe.getExtension('WEBGL_lose_context')?.loseContext();
-        return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
-      } catch {
-        return true;
-      }
-    })();
-
+    const isSoftwareGl = detectSoftwareWebGL();
     const isMobile = Boolean(
       window.matchMedia?.('(pointer: coarse)').matches || window.innerWidth < 768,
     );
@@ -699,6 +465,7 @@ export default function GameScene({
     } catch {
       setWebglError('Peramban tidak dapat menampilkan simulasi.');
       callbacksRef.current.onAssetLoadProgress?.({
+        modeGroup: 'building',
         loaded: 1,
         total: 1,
         ratio: 1,
@@ -714,66 +481,88 @@ export default function GameScene({
     }
     setWebglError(null);
 
+    let disposed = false;
     let loadInitComplete = false;
     let firstFrameRendered = false;
     let fontsReady = !document.fonts?.ready;
-    let envQueued = false;
-    const envTotal = TEXTURE_KINDS.length + 1;
-    let envDone = 0;
     let officePropsQueued = false;
     let officePropsTotal = 0;
     let officePropsDone = 0;
-    let schoolPropsQueued = false;
-    let schoolPropsTotal = 0;
-    let schoolPropsDone = 0;
+    let adultCharsQueued = false;
     let adultCharsTotal = 0;
     let adultCharsDone = 0;
-    let studentCharsTotal = 0;
-    let studentCharsDone = 0;
     let waitingSecondaryForAdultChars = false;
-    let waitingSecondaryForStudentChars = false;
     let adultCharsRemaining = 0;
-    let studentCharsRemaining = 0;
     let progressQueued = false;
+    let assetSource: 'procedural' | 'polyhaven' = 'procedural';
 
+    const dprCtrl = createAdaptiveDprController(isSoftwareGl, isMobile);
+    configureMountedWebGLRenderer(renderer, mount, dprCtrl.getInitialDpr());
+
+    const maxAnisotropy = computeOptimalAnisotropy({
+      isMobile,
+      isSoftwareGl,
+      deviceMax: renderer.capabilities.getMaxAnisotropy?.() || 1,
+    });
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x111a28);
+    const fog = new THREE.FogExp2(0x161d28, 0.024);
+    scene.fog = fog;
+
+    // R1: Lightweight indoor plaster dust haze emitter (no extra dynamic PointLights)
+    const plasterDust = createPlasterDustEmitter(scene, isMobile);
+    let prevActiveWallTier = 0;
+    let prevActiveGlassTier = 0;
+
+    const camera = new THREE.PerspectiveCamera(
+      68,
+      (mount.clientWidth || window.innerWidth) /
+        Math.max(1, mount.clientHeight || window.innerHeight),
+      0.08,
+      isMobile ? 65 : 105,
+    );
+
+    const hemiLight = new THREE.HemisphereLight(0xa4bad2, 0x473a30, 0.6);
+    scene.add(hemiLight);
+
+    const windowRimLight = new THREE.DirectionalLight(0xe6a678, 0.95);
+    windowRimLight.position.set(1.2, 18.0, -14.0);
+    scene.add(windowRimLight);
+
+    // Always-visible flashlight SpotLight toggled solely via intensity for blackout mode (zero shader recompile)
+    const flashlight = new THREE.SpotLight(0xfff3d6, 0, 24, Math.PI * 0.17, 0.52, 1.15);
+    flashlight.position.set(0, 15.5, 2.0);
+    flashlight.target.position.set(0, 14.5, -2.0);
+    scene.add(flashlight);
+    scene.add(flashlight.target);
+
+    const envTotal = SCENE_TEXTURE_KINDS.length + 1;
     const emitAssetProgressNow = () => {
       progressQueued = false;
-      const activeModeGroup: 'building' | 'school' =
-        challengeModeRef.current === 'student' ? 'school' : 'building';
-      const waitingSecondary =
-        activeModeGroup === 'school'
-          ? waitingSecondaryForStudentChars
-          : waitingSecondaryForAdultChars;
-      const activeCharsQueued =
-        activeModeGroup === 'school' ? studentCharsQueued : adultCharsQueued;
-      const charsTotal =
-        activeModeGroup === 'school' ? studentCharsTotal : adultCharsTotal;
-      const charsDone =
-        activeModeGroup === 'school' ? studentCharsDone : adultCharsDone;
-      const propsQueued =
-        activeModeGroup === 'school' ? schoolPropsQueued : officePropsQueued;
-      const propsTotal =
-        activeModeGroup === 'school' ? schoolPropsTotal : officePropsTotal;
-      const propsDone =
-        activeModeGroup === 'school' ? schoolPropsDone : officePropsDone;
-
       const structureReady = firstFrameRendered && loadInitComplete;
-      const environmentReady = envQueued && envDone >= envTotal;
+      const environmentReady = matKit.isEnvQueued() && matKit.getEnvDone() >= envTotal;
       const propsReady =
-        loadInitComplete && !waitingSecondary && propsQueued && propsDone >= propsTotal;
+        loadInitComplete &&
+        !waitingSecondaryForAdultChars &&
+        officePropsQueued &&
+        officePropsDone >= officePropsTotal;
       const charactersReady =
-        activeCharsQueued && charsTotal > 0 && charsDone >= charsTotal;
-      const total = 2 + envTotal + Math.max(1, propsTotal) + Math.max(1, charsTotal);
+        adultCharsQueued && adultCharsTotal > 0 && adultCharsDone >= adultCharsTotal;
+      const total = 2 + envTotal + Math.max(1, officePropsTotal) + Math.max(1, adultCharsTotal);
+      const envDone = matKit.getEnvDone();
       const loaded =
         (firstFrameRendered ? 1 : 0) +
         (fontsReady ? 1 : 0) +
         Math.min(envDone, envTotal) +
-        Math.min(propsDone, propsTotal) +
-        Math.min(charsDone, charsTotal);
-      const charPart = charsTotal > 0 ? Math.min(1, charsDone / charsTotal) : 0;
+        Math.min(officePropsDone, officePropsTotal) +
+        Math.min(adultCharsDone, adultCharsTotal);
+      const charPart = adultCharsTotal > 0 ? Math.min(1, adultCharsDone / adultCharsTotal) : 0;
       const envPart = envTotal > 0 ? Math.min(1, envDone / envTotal) : 0;
-      const propPart = propsQueued
-        ? (propsTotal > 0 ? Math.min(1, propsDone / propsTotal) : 1)
+      const propPart = officePropsQueued
+        ? officePropsTotal > 0
+          ? Math.min(1, officePropsDone / officePropsTotal)
+          : 1
         : 0;
       const weightedRatio = Math.min(
         1,
@@ -790,16 +579,16 @@ export default function GameScene({
         propsReady &&
         charactersReady;
       callbacksRef.current.onAssetLoadProgress?.({
-        modeGroup: activeModeGroup,
+        modeGroup: 'building',
         loaded,
         total,
         ratio: allLoaded ? 1 : weightedRatio,
-        charsLoaded: charsDone,
-        charsTotal,
+        charsLoaded: adultCharsDone,
+        charsTotal: adultCharsTotal,
         envLoaded: envDone,
         envTotal,
-        propsLoaded: propsDone,
-        propsTotal,
+        propsLoaded: officePropsDone,
+        propsTotal: officePropsTotal,
         stages: {
           structure: structureReady,
           environment: environmentReady,
@@ -824,212 +613,30 @@ export default function GameScene({
         scheduleAssetProgress();
       });
     }
-    renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.04;
-    const baseMaxDpr = isSoftwareGl
-      ? 1
-      : isMobile
-        ? Math.min(window.devicePixelRatio || 1, 1.25)
-        : Math.min(window.devicePixelRatio || 1, 1.5);
-    const minAdaptiveDpr = isSoftwareGl ? 1 : isMobile ? 0.85 : 1.0;
-    let currentDpr = isSoftwareGl ? 0.8 : baseMaxDpr;
-    let ewmaFrameMs = 16.6;
-    let dprAdjustCooldown = 0;
-    renderer.setPixelRatio(currentDpr);
-    renderer.setSize(
-      mount.clientWidth || window.innerWidth,
-      mount.clientHeight || window.innerHeight,
-    );
-    renderer.shadowMap.enabled = false;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    renderer.domElement.style.display = 'block';
-    renderer.domElement.style.width = '100%';
-    renderer.domElement.style.height = '100%';
-    renderer.domElement.setAttribute('data-testid', 'game-canvas');
-    mount.appendChild(renderer.domElement);
 
-    const maxAnisotropy = computeOptimalAnisotropy({
-      isMobile,
-      isSoftwareGl,
-      deviceMax: renderer.capabilities.getMaxAnisotropy?.() || 1,
+    const texWarmup = createTextureWarmupQueue();
+    const enqueueObjectTextures = texWarmup.enqueueObjectTextures;
+    const matKit = createSceneMaterialKit({
+      renderer,
+      scene,
+      maxAnisotropy,
+      isDisposed: () => disposed,
+      enqueueTexture: texWarmup.enqueueTexture,
+      onAssetSourcePolyhaven: () => {
+        assetSource = 'polyhaven';
+      },
+      onProgressStep: () => scheduleAssetProgress(),
     });
-
-    const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x111a28);
-    const fog = new THREE.FogExp2(0x161d28, 0.024);
-    scene.fog = fog;
-
-    // R1: Lightweight indoor plaster dust haze emitter (no extra dynamic PointLights)
-    const PLASTER_DUST_COUNT = isMobile ? 64 : 112;
-    const plasterDustPositions = new Float32Array(PLASTER_DUST_COUNT * 3);
-    const plasterDustSpeeds = new Float32Array(PLASTER_DUST_COUNT);
-    for (let i = 0; i < PLASTER_DUST_COUNT; i++) {
-      plasterDustPositions[i * 3] = (Math.random() - 0.5) * 10;
-      plasterDustPositions[i * 3 + 1] = Math.random() * 3.1;
-      plasterDustPositions[i * 3 + 2] = (Math.random() - 0.5) * 10;
-      plasterDustSpeeds[i] = 0.25 + Math.random() * 0.48;
-    }
-    const plasterDustGeo = new THREE.BufferGeometry();
-    plasterDustGeo.setAttribute('position', new THREE.BufferAttribute(plasterDustPositions, 3));
-    const plasterDustMat = new THREE.PointsMaterial({
-      color: 0xd8d1c5,
-      size: 0.075,
-      transparent: true,
-      opacity: 0,
-      depthWrite: false,
-      sizeAttenuation: true,
-    });
-    const plasterDustPoints = new THREE.Points(plasterDustGeo, plasterDustMat);
-    plasterDustPoints.frustumCulled = false;
-    plasterDustPoints.visible = false;
-    scene.add(plasterDustPoints);
-    let prevActiveWallTier = 0;
-    let prevActiveGlassTier = 0;
-
-    const camera = new THREE.PerspectiveCamera(
-      68,
-      (mount.clientWidth || window.innerWidth) /
-        Math.max(1, mount.clientHeight || window.innerHeight),
-      0.08,
-      isMobile ? 65 : 105,
-    );
-
-    const pmremGenerator = new THREE.PMREMGenerator(renderer);
-    const envTarget = pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
-    scene.environment = envTarget.texture;
-    scene.environmentIntensity = 0.44;
-    pmremGenerator.dispose();
-
-    const hemiLight = new THREE.HemisphereLight(0xa4bad2, 0x473a30, 0.6);
-    scene.add(hemiLight);
-
-    const windowRimLight = new THREE.DirectionalLight(0xe6a678, 0.95);
-    windowRimLight.position.set(1.2, 18.0, -14.0);
-    scene.add(windowRimLight);
-
-    // Always-visible flashlight SpotLight toggled solely via intensity for blackout mode (zero shader recompile)
-    const flashlight = new THREE.SpotLight(0xfff3d6, 0, 24, Math.PI * 0.17, 0.52, 1.15);
-    flashlight.position.set(0, 15.5, 2.0);
-    flashlight.target.position.set(0, 14.5, -2.0);
-    scene.add(flashlight);
-    scene.add(flashlight.target);
-
-    const pbrSets: Record<TextureKind, PBRMaterialMaps> = {
-      concreteWall: createProceduralPBR('concreteWall', maxAnisotropy),
-      floorTile: createProceduralPBR('floorTile', maxAnisotropy),
-      woodOak: createProceduralPBR('woodOak', maxAnisotropy),
-      ceilingTile: createProceduralPBR('ceilingTile', maxAnisotropy),
-      brushedMetal: createProceduralPBR('brushedMetal', maxAnisotropy),
-      rugFabric: createProceduralPBR('rugFabric', maxAnisotropy),
-      asphalt: createProceduralPBR('asphalt', maxAnisotropy),
-      rubble: createProceduralPBR('rubble', maxAnisotropy),
-      fabric: createProceduralPBR('fabric', maxAnisotropy),
-    };
-
-    const mats: OfficeMaterials = {
-      wall: new THREE.MeshStandardMaterial({
-        color: 0xffffff,
-        map: pbrSets.concreteWall.map,
-        roughnessMap: pbrSets.concreteWall.roughnessMap,
-        normalMap: pbrSets.concreteWall.normalMap,
-        aoMap: pbrSets.concreteWall.aoMap,
-        aoMapIntensity: 0.75,
-        roughness: 0.92,
-        metalness: 0.04,
-      }),
-      floor: new THREE.MeshStandardMaterial({
-        color: 0xffffff,
-        map: pbrSets.floorTile.map,
-        roughnessMap: pbrSets.floorTile.roughnessMap,
-        normalMap: pbrSets.floorTile.normalMap,
-        aoMap: pbrSets.floorTile.aoMap,
-        aoMapIntensity: 0.72,
-        roughness: 0.86,
-        metalness: 0.04,
-        envMapIntensity: 0.35,
-      }),
-      wood: new THREE.MeshStandardMaterial({
-        color: 0xffffff,
-        map: pbrSets.woodOak.map,
-        roughnessMap: pbrSets.woodOak.roughnessMap,
-        normalMap: pbrSets.woodOak.normalMap,
-        aoMap: pbrSets.woodOak.aoMap,
-        aoMapIntensity: 0.8,
-        roughness: 0.64,
-        metalness: 0.04,
-      }),
-      ceiling: new THREE.MeshStandardMaterial({
-        color: 0xffffff,
-        map: pbrSets.ceilingTile.map,
-        roughnessMap: pbrSets.ceilingTile.roughnessMap,
-        normalMap: pbrSets.ceilingTile.normalMap,
-        aoMap: pbrSets.ceilingTile.aoMap,
-        aoMapIntensity: 0.8,
-        roughness: 0.95,
-        metalness: 0.02,
-      }),
-      metal: new THREE.MeshStandardMaterial({
-        color: 0xffffff,
-        map: pbrSets.brushedMetal.map,
-        roughnessMap: pbrSets.brushedMetal.roughnessMap,
-        normalMap: pbrSets.brushedMetal.normalMap,
-        aoMap: pbrSets.brushedMetal.aoMap,
-        roughness: 0.36,
-        metalness: 0.82,
-      }),
-      rug: new THREE.MeshStandardMaterial({
-        color: 0xffffff,
-        map: pbrSets.rugFabric.map,
-        roughnessMap: pbrSets.rugFabric.roughnessMap,
-        normalMap: pbrSets.rugFabric.normalMap,
-        aoMap: pbrSets.rugFabric.aoMap,
-        roughness: 0.95,
-        metalness: 0.02,
-      }),
-      asphalt: new THREE.MeshStandardMaterial({
-        color: 0xffffff,
-        map: pbrSets.asphalt.map,
-        roughnessMap: pbrSets.asphalt.roughnessMap,
-        normalMap: pbrSets.asphalt.normalMap,
-        aoMap: pbrSets.asphalt.aoMap,
-        aoMapIntensity: 0.78,
-        roughness: 0.92,
-        metalness: 0.04,
-      }),
-      rubble: new THREE.MeshStandardMaterial({
-        color: 0xffffff,
-        map: pbrSets.rubble.map,
-        roughnessMap: pbrSets.rubble.roughnessMap,
-        normalMap: pbrSets.rubble.normalMap,
-        aoMap: pbrSets.rubble.aoMap,
-        aoMapIntensity: 0.82,
-        roughness: 0.94,
-        metalness: 0.04,
-      }),
-      fabric: new THREE.MeshStandardMaterial({
-        color: 0xffffff,
-        map: pbrSets.fabric.map,
-        roughnessMap: pbrSets.fabric.roughnessMap,
-        normalMap: pbrSets.fabric.normalMap,
-        aoMap: pbrSets.fabric.aoMap,
-        roughness: 0.88,
-        metalness: 0.03,
-      }),
-    };
-
-    const particleTex = createSoftParticleTexture(64);
+    const { mats, particleTex } = matKit;
     const allowShadows = !isSoftwareGl && !isMobile;
 
-    // Build all 5 continuous building floors + 1-story 8-classroom school arena (toggled without scene cuts)
+    // Build all 5 continuous building floors + annex rooms
     const office = buildOfficeScene(scene, mats, !allowShadows, particleTex); // Floor 5 (y = 14.0)
     const floor4 = buildFloor4Scene(scene, mats, !allowShadows, particleTex); // Floor 4 (y = 10.5)
     const floor3 = buildFloor3Scene(scene, mats, !allowShadows, particleTex); // Floor 3 (y = 7.0)
     const floor2 = buildFloor2Scene(scene, mats, particleTex);                // Floor 2 (y = 3.5)
     const floor1 = buildFloor1Scene(scene, mats, particleTex);                // Floor 1 (y = 0.0)
     const annexRooms = buildFloorAnnexRooms(scene, mats);                     // Annex wings Lt. 5 - Lt. 1
-    const school = buildSchoolScene(scene, mats);                             // School Mode (y = 0.0)
-    school.schoolGroup.visible = false;
 
     // Reparent all hazard PointLights directly to scene at exact world coordinates so toggling
     // floor group visibility NEVER changes NUM_POINT_LIGHTS or triggers WebGL shader recompile freezes!
@@ -1069,20 +676,6 @@ export default function GameScene({
       ...annexRooms.floor1.solidObstacles,
     ];
 
-    const schoolObjectivePositions: SchoolObjectivePositions = {
-      shelters: school.shelters.map((s) => ({
-        x: (s.minX + s.maxX) * 0.5,
-        z: (s.minZ + s.maxZ) * 0.5,
-      })),
-      windowZone: school.windowZonePos,
-      doorBreach: school.doorBreachPos,
-      powerPanel: school.powerPanelPos,
-      uksBag: school.uksBagPos,
-      alarm: school.alarmPos,
-      mainExit: school.mainExitPos,
-      assembly: school.assemblyZone,
-    };
-
     const waypointPositions: WaypointPositions = {
       floor5Shelters: office.shelters.map((s) => ({
         x: (s.minX + s.maxX) * 0.5,
@@ -1114,46 +707,15 @@ export default function GameScene({
       floor1Assembly: floor1.assemblyZone,
     };
 
-    // 3D Pulsing Objective Beacon Mesh
-    const beaconGroup = new THREE.Group();
-    const beaconRingMat = new THREE.MeshBasicMaterial({
-      color: 0xf5a623,
-      side: THREE.DoubleSide,
-      transparent: true,
-      opacity: 0.78,
-      depthWrite: false,
-    });
-    const beaconRing = new THREE.Mesh(new THREE.RingGeometry(0.32, 0.46, 28), beaconRingMat);
-    beaconRing.rotation.x = -Math.PI / 2;
-    beaconGroup.add(beaconRing);
-    const beaconBeamMat = new THREE.MeshBasicMaterial({
-      color: 0xf5a623,
-      transparent: true,
-      opacity: 0.11,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
-    const beaconBeam = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.16, 0.26, 0.78, 16, 1, true),
-      beaconBeamMat,
-    );
-    beaconBeam.position.y = 0.39;
-    beaconGroup.add(beaconBeam);
-    beaconGroup.visible = false;
-    scene.add(beaconGroup);
+    const navVisuals = createNavigationVisuals(scene);
 
     let onAdultCharSettled = () => {
       adultCharsDone += 1;
       adultCharsRemaining = Math.max(0, adultCharsRemaining - 1);
       scheduleAssetProgress();
     };
-    let onStudentCharSettled = () => {
-      studentCharsDone += 1;
-      studentCharsRemaining = Math.max(0, studentCharsRemaining - 1);
-      scheduleAssetProgress();
-    };
 
-    // Articulated player character rig (Adult + Student Child Male) - deferred until needed by active mode
+    // Articulated adult player character rig - deferred until characters load
     const character = buildPlayerCharacter(
       mats,
       allowShadows,
@@ -1164,16 +726,6 @@ export default function GameScene({
     character.root.position.set(SPAWN_POS.x, FLOOR_ELEVATION.floor5, SPAWN_POS.z);
     character.root.rotation.y = SPAWN_YAW;
     scene.add(character.root);
-
-    const studentCharacter = buildPlayerCharacter(
-      mats,
-      allowShadows,
-      'player_child',
-      () => onStudentCharSettled(),
-      true,
-    );
-    studentCharacter.setVisible(false);
-    scene.add(studentCharacter.root);
 
     // 11 NPC companion rigs & rescue ground rings (all local Rocketbox assets across main & annex rooms)
     const npcRigDefs: Array<{ id: string; role: CharacterRole }> = [
@@ -1191,11 +743,18 @@ export default function GameScene({
     ];
     const npcRigs = new Map<string, { rig: CharacterRig; marker: THREE.Mesh }>();
     const npcMarkerGeo = new THREE.RingGeometry(0.32, 0.44, 24);
-    const npcMarkerMat = new THREE.MeshBasicMaterial({
-      color: 0x009b4d,
+    const npcMarkerMatReady = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
       side: THREE.DoubleSide,
       transparent: true,
       opacity: 0.85,
+      depthWrite: false,
+    });
+    const npcMarkerMatInjured = new THREE.MeshBasicMaterial({
+      color: 0xf97316,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.9,
       depthWrite: false,
     });
     for (const def of npcRigDefs) {
@@ -1209,7 +768,7 @@ export default function GameScene({
       rig.setVisible(false);
       scene.add(rig.root);
 
-      const marker = new THREE.Mesh(npcMarkerGeo, npcMarkerMat);
+      const marker = new THREE.Mesh(npcMarkerGeo, npcMarkerMatReady);
       marker.rotation.x = -Math.PI / 2;
       marker.position.y = 0.03;
       marker.visible = false;
@@ -1218,32 +777,7 @@ export default function GameScene({
       npcRigs.set(def.id, { rig, marker });
     }
 
-    // 6 School classmate child NPC rigs, each with its own anak_*.glb model and distinct phase offset
-    const studentNpcRigDefs: Array<{ id: string; role: CharacterRole; model: string; phaseOffset: number }> = [
-      { id: 'npc-1', role: 'npc_boy', model: 'anak_laki_hijau', phaseOffset: 0.7 },
-      { id: 'npc-2', role: 'npc_girl', model: 'anak_perempuan_biru', phaseOffset: 1.55 },
-      { id: 'npc-3', role: 'npc_boy', model: 'anak_laki_kuning', phaseOffset: 2.35 },
-      { id: 'npc-4', role: 'npc_girl', model: 'anak_perempuan_oranye', phaseOffset: 3.2 },
-      { id: 'npc-5', role: 'npc_boy', model: 'anak_laki_merah', phaseOffset: 4.1 },
-      { id: 'npc-6', role: 'npc_girl', model: 'anak_perempuan_toska', phaseOffset: 5.05 },
-    ];
-    const studentNpcRigs = new Map<string, CharacterRig>();
-    for (const def of studentNpcRigDefs) {
-      const sRig = buildPlayerCharacter(
-        mats,
-        allowShadows,
-        def.role,
-        () => onStudentCharSettled(),
-        true,
-        `/assets/rocketbox/${def.model}.glb`,
-        def.phaseOffset,
-      );
-      sRig.setVisible(false);
-      scene.add(sRig.root);
-      studentNpcRigs.set(def.id, sRig);
-    }
-
-    let adultCharsQueued = false;
+    let adultCharsSafetyTimer = 0;
     const ensureAdultCharsLoaded = () => {
       if (adultCharsQueued) return;
       adultCharsQueued = true;
@@ -1254,227 +788,48 @@ export default function GameScene({
       scheduleAssetProgress();
       character.ensureLoaded();
       for (const { rig } of npcRigs.values()) rig.ensureLoaded();
+
+      adultCharsSafetyTimer = window.setTimeout(() => {
+        if (!disposed && waitingSecondaryForAdultChars) {
+          waitingSecondaryForAdultChars = false;
+          matKit.kickOffEnvironmentAssets();
+          ensureOfficeAssetsQueued();
+          scheduleAssetProgress();
+        }
+      }, 3500);
     };
-
-    let studentCharsQueued = false;
-    const ensureStudentCharsLoaded = () => {
-      if (studentCharsQueued) return;
-      studentCharsQueued = true;
-      waitingSecondaryForStudentChars = true;
-      const batchCount = 1 + studentNpcRigs.size;
-      studentCharsRemaining += batchCount;
-      studentCharsTotal += batchCount;
-      scheduleAssetProgress();
-      studentCharacter.ensureLoaded();
-      for (const sRig of studentNpcRigs.values()) sRig.ensureLoaded();
-    };
-
-    // Reusable diegetic 3D ground ring directly under the active objective target
-    const objBeaconGeo = new THREE.RingGeometry(0.36, 0.48, 28);
-    const objBeaconMat = new THREE.MeshBasicMaterial({
-      color: 0xf5a623,
-      side: THREE.DoubleSide,
-      transparent: true,
-      opacity: 0.72,
-      depthWrite: false,
-    });
-    const objBeaconMesh = new THREE.Mesh(objBeaconGeo, objBeaconMat);
-    objBeaconMesh.rotation.x = -Math.PI / 2;
-    objBeaconMesh.renderOrder = 5;
-    objBeaconMesh.visible = false;
-    scene.add(objBeaconMesh);
-
-    // Luminous 3D Floor Direction Chevrons + Additive Halo + Connecting Floor Ribbon Trail
-    const CHEVRON_COUNT = 12;
-    const chevronShape = new THREE.Shape();
-    chevronShape.moveTo(0, 0.25);
-    chevronShape.lineTo(0.25, -0.14);
-    chevronShape.lineTo(0.11, -0.14);
-    chevronShape.lineTo(0, 0.05);
-    chevronShape.lineTo(-0.11, -0.14);
-    chevronShape.lineTo(-0.25, -0.14);
-    chevronShape.closePath();
-    const chevronGeo = new THREE.ShapeGeometry(chevronShape);
-    // Rotate +90° around X so shape tip (0, +0.25, 0) points along local +Z, matching computeFloorChevronAngle(dx, dz)
-    chevronGeo.rotateX(Math.PI / 2);
-
-    const chevronHaloShape = new THREE.Shape();
-    chevronHaloShape.moveTo(0, 0.38);
-    chevronHaloShape.lineTo(0.38, -0.22);
-    chevronHaloShape.lineTo(0.14, -0.22);
-    chevronHaloShape.lineTo(0, 0.01);
-    chevronHaloShape.lineTo(-0.14, -0.22);
-    chevronHaloShape.lineTo(-0.38, -0.22);
-    chevronHaloShape.closePath();
-    const chevronHaloGeo = new THREE.ShapeGeometry(chevronHaloShape);
-    chevronHaloGeo.rotateX(Math.PI / 2);
-
-    const chevronMeshes: Array<{
-      mesh: THREE.Mesh;
-      mat: THREE.MeshBasicMaterial;
-      halo: THREE.Mesh;
-      haloMat: THREE.MeshBasicMaterial;
-    }> = [];
-    for (let i = 0; i < CHEVRON_COUNT; i++) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: 0xf5a623,
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: 0,
-        depthWrite: false,
-        blending: THREE.NormalBlending,
-        polygonOffset: true,
-        polygonOffsetFactor: -2,
-        polygonOffsetUnits: -2,
-      });
-      const mesh = new THREE.Mesh(chevronGeo, mat);
-      mesh.renderOrder = 6;
-      mesh.visible = false;
-      scene.add(mesh);
-
-      const haloMat = new THREE.MeshBasicMaterial({
-        color: 0xf5a623,
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: 0,
-        depthWrite: false,
-        blending: THREE.AdditiveBlending,
-        polygonOffset: true,
-        polygonOffsetFactor: -1,
-        polygonOffsetUnits: -1,
-      });
-      const halo = new THREE.Mesh(chevronHaloGeo, haloMat);
-      halo.renderOrder = 5;
-      halo.visible = false;
-      scene.add(halo);
-
-      chevronMeshes.push({ mesh, mat, halo, haloMat });
-    }
-
-    const trailRibbonGeo = new THREE.PlaneGeometry(0.14, 1);
-    trailRibbonGeo.rotateX(-Math.PI / 2);
-    const trailRibbons: Array<{ mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial }> = [];
-    for (let i = 0; i < CHEVRON_COUNT + 1; i++) {
-      const rMat = new THREE.MeshBasicMaterial({
-        color: 0x00ff88,
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: 0,
-        depthWrite: false,
-        blending: THREE.NormalBlending,
-        polygonOffset: true,
-        polygonOffsetFactor: -2,
-        polygonOffsetUnits: -2,
-      });
-      const rMesh = new THREE.Mesh(trailRibbonGeo, rMat);
-      rMesh.renderOrder = 4;
-      rMesh.visible = false;
-      scene.add(rMesh);
-      trailRibbons.push({ mesh: rMesh, mat: rMat });
-    }
-    const trailPointsScratch: Array<{ x: number; z: number }> = Array.from(
-      { length: CHEVRON_COUNT + 1 },
-      () => ({ x: 0, z: 0 }),
-    );
-
-    // Active Interactable Highlight Ring & Vertical Marker Halo
-    const interactFocusGroup = new THREE.Group();
-    const interactFocusRingGeo = new THREE.RingGeometry(0.46, 0.62, 28);
-    const interactFocusRingMat = new THREE.MeshBasicMaterial({
-      color: 0xf5a623,
-      side: THREE.DoubleSide,
-      transparent: true,
-      opacity: 0.85,
-      depthWrite: false,
-    });
-    const interactFocusRing = new THREE.Mesh(interactFocusRingGeo, interactFocusRingMat);
-    interactFocusRing.rotation.x = -Math.PI / 2;
-    interactFocusGroup.add(interactFocusRing);
-    const interactFocusHaloMat = new THREE.MeshBasicMaterial({
-      color: 0xf5a623,
-      side: THREE.DoubleSide,
-      transparent: true,
-      opacity: 0.22,
-      depthWrite: false,
-    });
-    const interactFocusHalo = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.28, 0.42, 0.95, 18, 1, true),
-      interactFocusHaloMat,
-    );
-    interactFocusHalo.position.y = 0.48;
-    interactFocusGroup.add(interactFocusHalo);
-    interactFocusGroup.visible = false;
-    scene.add(interactFocusGroup);
 
     // Collect opaque structural wall/slab/stair meshes only so 3P camera raycast skips interior small furniture/boxes
     scene.updateMatrixWorld(true);
-    const freezeStaticSubtree = (root: THREE.Object3D, excludeSet?: Set<THREE.Object3D>) => {
-      root.traverse((obj) => {
-        if (excludeSet?.has(obj)) return;
-        if ((obj as THREE.Light).isLight || (obj as THREE.Points).isPoints) return;
-        obj.matrixAutoUpdate = false;
-        obj.updateMatrix();
-      });
-    };
-    const collectOccluders = (group: THREE.Group): THREE.Object3D[] => {
-      const list: THREE.Object3D[] = [];
-      group.traverse((obj) => {
-        if (!(obj as THREE.Mesh).isMesh) return;
-        const mesh = obj as THREE.Mesh;
-        const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
-        if (!mat || (mat as THREE.Material & { transparent?: boolean }).transparent) return;
-        const n = mesh.name.toLowerCase();
-        if (
-          n.includes('decal') ||
-          n.includes('shard') ||
-          n.includes('glass') ||
-          n.includes('light') ||
-          n.includes('ring')
-        ) {
-          return;
-        }
-        _tmpBox.setFromObject(mesh);
-        _tmpBox.getSize(_tmpBoxSize);
-        const wideAxes =
-          (_tmpBoxSize.x > 0.45 ? 1 : 0) +
-          (_tmpBoxSize.y > 0.45 ? 1 : 0) +
-          (_tmpBoxSize.z > 0.45 ? 1 : 0);
-        const maxAxis = Math.max(_tmpBoxSize.x, _tmpBoxSize.y, _tmpBoxSize.z);
-        if (wideAxes >= 2 && maxAxis >= 1.25) {
-          list.push(mesh);
-        }
-      });
-      return list;
-    };
 
     const floor5Occ = [
-      ...collectOccluders(office.floor5Group),
+      ...collectStructuralOccluders(office.floor5Group),
       ...annexRooms.floor5.occluders,
       ...office.stairW54.occluders,
     ];
     const floor4Occ = [
-      ...collectOccluders(floor4.floor4Group),
+      ...collectStructuralOccluders(floor4.floor4Group),
       ...annexRooms.floor4.occluders,
       ...floor4.occluders,
       ...office.stairW54.occluders,
       ...floor4.stairE43.occluders,
     ];
     const floor3Occ = [
-      ...collectOccluders(floor3.floor3Group),
+      ...collectStructuralOccluders(floor3.floor3Group),
       ...annexRooms.floor3.occluders,
       ...floor3.occluders,
       ...floor4.stairE43.occluders,
       ...floor3.stairW32.occluders,
     ];
     const floor2Occ = [
-      ...collectOccluders(floor2.floor2Group),
+      ...collectStructuralOccluders(floor2.floor2Group),
       ...annexRooms.floor2.occluders,
       ...floor2.occluders,
       ...floor3.stairW32.occluders,
       ...floor2.stairE21.occluders,
     ];
     const floor1Occ = [
-      ...collectOccluders(floor1.floor1Group),
+      ...collectStructuralOccluders(floor1.floor1Group),
       ...annexRooms.floor1.occluders,
       ...floor1.occluders,
       ...floor2.stairE21.occluders,
@@ -1497,47 +852,6 @@ export default function GameScene({
       safeVibrate(pattern);
     };
 
-    let assetSource: 'procedural' | 'polyhaven' = 'procedural';
-    let disposed = false;
-    let loadedHdrEnv: THREE.Texture | null = null;
-
-    const matByKind: Record<TextureKind, THREE.MeshStandardMaterial> = {
-      concreteWall: mats.wall,
-      floorTile: mats.floor,
-      woodOak: mats.wood,
-      ceilingTile: mats.ceiling,
-      brushedMetal: mats.metal,
-      rugFabric: mats.rug,
-      asphalt: mats.asphalt,
-      rubble: mats.rubble,
-      fabric: mats.fabric,
-    };
-
-    // Time-sliced GPU texture pre-warm queue so hidden floors never stall on first visibility
-    const warmedTextures = new WeakSet<THREE.Texture>();
-    const pendingGpuTextures: THREE.Texture[] = [];
-    const enqueueTexture = (tex: THREE.Texture | null | undefined) => {
-      if (!tex || warmedTextures.has(tex)) return;
-      warmedTextures.add(tex);
-      pendingGpuTextures.push(tex);
-    };
-    const enqueueObjectTextures = (root: THREE.Object3D) => {
-      root.traverse((obj) => {
-        const mesh = obj as THREE.Mesh;
-        if (!mesh.isMesh || !mesh.material) return;
-        const matsList = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-        for (const rawMat of matsList) {
-          const mat = rawMat as THREE.MeshStandardMaterial;
-          enqueueTexture(mat.map);
-          enqueueTexture(mat.normalMap);
-          enqueueTexture(mat.roughnessMap);
-          enqueueTexture(mat.metalnessMap);
-          enqueueTexture(mat.aoMap);
-          enqueueTexture(mat.emissiveMap);
-          enqueueTexture(mat.alphaMap);
-        }
-      });
-    };
     const floorGroupList: THREE.Group[] = [
       office.floor5Group,
       floor4.floor4Group,
@@ -1546,7 +860,7 @@ export default function GameScene({
       floor1.floor1Group,
     ];
     for (const fg of floorGroupList) enqueueObjectTextures(fg);
-    // Freeze static structural meshes across all 5 floors & school (animated handles/flames/pivots stay dynamic)
+    // Freeze static structural meshes across all 5 floors (animated handles/flames/pivots stay dynamic)
     const dynamicAnimatedNodes = new Set<THREE.Object3D>([
       office.officeDoorPivot,
       office.doorFrameGroup,
@@ -1624,83 +938,27 @@ export default function GameScene({
       ...floor1.medkitStations.map((ms) => ms.group),
       ...floor1.ceilingTiles.map((t) => t.mesh),
       floor1.variantRubbleGroup,
-      school.doorPivot,
-      school.powerBoxGroup,
-      school.powerHandle,
-      school.alarmGroup,
-      school.alarmHandle,
-      school.uksBagGroup,
-      ...school.medkitStations.map((ms) => ms.group),
-      ...school.dynamicProps.map((p) => p.mesh),
-      ...school.swayingLamps.map((l) => l.pivot),
-      ...school.tiltingWalls,
-      ...school.ceilingTiles.map((t) => t.mesh),
-      school.yardLampPivot,
-      school.mainExitLeftPivot,
-      school.mainExitRightPivot,
     ]);
     freezeStaticSubtree(office.floor5Group, dynamicAnimatedNodes);
     freezeStaticSubtree(floor4.floor4Group, dynamicAnimatedNodes);
     freezeStaticSubtree(floor3.floor3Group, dynamicAnimatedNodes);
     freezeStaticSubtree(floor2.floor2Group, dynamicAnimatedNodes);
     freezeStaticSubtree(floor1.floor1Group, dynamicAnimatedNodes);
-    freezeStaticSubtree(school.schoolGroup, dynamicAnimatedNodes);
     let warmupFloorCursor = 0;
     let fullSceneCompiled = false;
     let lastCullRank = -1;
 
-    const kickOffEnvironmentAssets = () => {
-      if (envQueued || disposed) return;
-      envQueued = true;
-      TEXTURE_KINDS.forEach((kind) => {
-        void loadPolyHavenTexture(kind, maxAnisotropy)
-          .then((loaded) => {
-            if (disposed) {
-              disposePBRSet(loaded);
-              return;
-            }
-            if (loaded.source === 'polyhaven') {
-              const prev = pbrSets[kind];
-              pbrSets[kind] = loaded;
-              const m = matByKind[kind];
-              m.map = loaded.map;
-              m.roughnessMap = loaded.roughnessMap;
-              m.normalMap = loaded.normalMap;
-              m.aoMap = loaded.aoMap;
-              m.needsUpdate = true;
-              enqueueTexture(loaded.map);
-              enqueueTexture(loaded.roughnessMap);
-              enqueueTexture(loaded.normalMap);
-              enqueueTexture(loaded.aoMap);
-              disposePBRSet(prev);
-              assetSource = 'polyhaven';
-            } else {
-              disposePBRSet(loaded);
-            }
-          })
-          .finally(() => {
-            envDone += 1;
-            scheduleAssetProgress();
-          });
-      });
-
-      void loadPolyHavenHDRI('modern_evening_street', renderer)
-        .then((hdrMap) => {
-          if (!hdrMap) return;
-          if (disposed) {
-            hdrMap.dispose();
-            return;
-          }
-          loadedHdrEnv = hdrMap;
-          scene.environment = hdrMap;
-          scene.environmentIntensity = 0.56;
-          envTarget.dispose();
-          assetSource = 'polyhaven';
-        })
-        .finally(() => {
-          envDone += 1;
-          scheduleAssetProgress();
-        });
+    const pendingAssetTimers = new Set<number>();
+    const clearPendingAssetTimers = () => {
+      for (const tid of pendingAssetTimers) window.clearTimeout(tid);
+      pendingAssetTimers.clear();
+    };
+    const scheduleAssetRetry = (fn: () => void, delayMs: number) => {
+      const tid = window.setTimeout(() => {
+        pendingAssetTimers.delete(tid);
+        if (!disposed) fn();
+      }, delayMs);
+      pendingAssetTimers.add(tid);
     };
 
     const swapGroupWithModel = (
@@ -1723,7 +981,7 @@ export default function GameScene({
             if (!model) {
               const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
               if (!isOffline && attempt < maxPropAttempts) {
-                window.setTimeout(() => attemptSwap(attempt + 1), 1500 * attempt);
+                scheduleAssetRetry(() => attemptSwap(attempt + 1), 1500 * attempt);
                 return;
               }
               officePropsDone += 1;
@@ -1774,7 +1032,7 @@ export default function GameScene({
             if (disposed) return;
             const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
             if (!isOffline && attempt < maxPropAttempts) {
-              window.setTimeout(() => attemptSwap(attempt + 1), 1500 * attempt);
+              scheduleAssetRetry(() => attemptSwap(attempt + 1), 1500 * attempt);
               return;
             }
             officePropsDone += 1;
@@ -1845,7 +1103,7 @@ export default function GameScene({
             if (!model) {
               const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
               if (!isOffline && attempt < maxPropAttempts) {
-                window.setTimeout(() => attemptAccent(attempt + 1), 1500 * attempt);
+                scheduleAssetRetry(() => attemptAccent(attempt + 1), 1500 * attempt);
                 return;
               }
               officePropsDone += 1;
@@ -1876,7 +1134,7 @@ export default function GameScene({
             if (disposed) return;
             const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
             if (!isOffline && attempt < maxPropAttempts) {
-              window.setTimeout(() => attemptAccent(attempt + 1), 1500 * attempt);
+              scheduleAssetRetry(() => attemptAccent(attempt + 1), 1500 * attempt);
               return;
             }
             officePropsDone += 1;
@@ -2022,7 +1280,6 @@ export default function GameScene({
       ...floor3.medkitStations,
       ...floor2.medkitStations,
       ...floor1.medkitStations,
-      ...school.medkitStations,
     ]) {
       swapGroupWithModel(ms.target, 'medical_box', 0.42, 0.28, 0.32, 0);
     }
@@ -2114,62 +1371,20 @@ export default function GameScene({
     }
     };
 
-    if (challengeModeRef.current === 'student') {
-      ensureStudentCharsLoaded();
-    } else {
-      ensureAdultCharsLoaded();
-    }
+    ensureAdultCharsLoaded();
     loadInitComplete = true;
     scheduleAssetProgress();
 
-    // Floating Dust Particle System (follows active playerY elevation)
-    const DUST_COUNT = isMobile ? 76 : 185;
-    const dustPositions = new Float32Array(DUST_COUNT * 3);
-    const dustSpeeds = new Float32Array(DUST_COUNT * 3);
-    for (let i = 0; i < DUST_COUNT; i++) {
-      dustPositions[i * 3] = (Math.random() - 0.5) * 10 - 0.2;
-      dustPositions[i * 3 + 1] = FLOOR_ELEVATION.floor5 + Math.random() * ROOM_HEIGHT;
-      dustPositions[i * 3 + 2] = -3.6 + Math.random() * 11.2;
-      dustSpeeds[i * 3] = (Math.random() - 0.5) * 0.48;
-      dustSpeeds[i * 3 + 1] = 0.28 + Math.random() * 0.65;
-      dustSpeeds[i * 3 + 2] = (Math.random() - 0.5) * 0.48;
-    }
-    const dustGeo = new THREE.BufferGeometry();
-    dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPositions, 3));
-    const dustMat = new THREE.PointsMaterial({
-      color: 0xd9d1c5,
-      size: 0.06,
-      map: particleTex,
-      transparent: true,
-      opacity: 0.09,
-      depthWrite: false,
-      sizeAttenuation: true,
-    });
-    scene.add(new THREE.Points(dustGeo, dustMat));
+    // Floating Dust & Door Breach Particle System (pooled across floors)
+    const ambientDust = createAmbientAndBreachDust(
+      scene,
+      particleTex,
+      isMobile,
+      FLOOR_ELEVATION.floor5,
+      ROOM_HEIGHT,
+    );
 
-    // Door Breach & Rubble Crack Dust Burst Pool (reused with zero extra draw calls)
-    const BREACH_DUST_COUNT = isMobile ? 28 : 56;
-    const breachDustPos = new Float32Array(BREACH_DUST_COUNT * 3);
-    const breachDustVel = new Float32Array(BREACH_DUST_COUNT * 3);
-    const breachDustLife = new Float32Array(BREACH_DUST_COUNT);
-    for (let i = 0; i < BREACH_DUST_COUNT; i++) {
-      breachDustPos[i * 3 + 1] = -20;
-      breachDustLife[i] = 0;
-    }
-    const breachDustGeo = new THREE.BufferGeometry();
-    breachDustGeo.setAttribute('position', new THREE.BufferAttribute(breachDustPos, 3));
-    const breachDustMat = new THREE.PointsMaterial({
-      color: 0xd9cfc1,
-      size: 0.16,
-      map: particleTex,
-      transparent: true,
-      opacity: 0.72,
-      depthWrite: false,
-      sizeAttenuation: true,
-    });
-    scene.add(new THREE.Points(breachDustGeo, breachDustMat));
-
-    // Progressive structural wall & floor cracks (building floors + school wing)
+    // Progressive structural wall & floor cracks across 5 building floors
     const buildingCracks = createStructuralCrackSystem(
       [
         { x: -3.2, y: FLOOR_ELEVATION.floor5 + 1.55, z: -3.45, w: 1.9, h: 1.6, rotY: 0, threshold: 0.14 },
@@ -2185,18 +1400,6 @@ export default function GameScene({
       41,
     );
     scene.add(buildingCracks.group);
-
-    const schoolCracks = createStructuralCrackSystem(
-      [
-        { x: 18.0, y: 1.55, z: -5.45, w: 2.0, h: 1.6, rotY: 0, threshold: 0.14 },
-        { x: 12.2, y: 1.5, z: 1.85, w: 2.1, h: 1.6, rotY: Math.PI, threshold: 0.24 },
-        { x: 6.2, y: 1.5, z: -1.85, w: 2.0, h: 1.6, rotY: 0, threshold: 0.34 },
-        { x: 9.5, y: 0.025, z: 0.0, w: 2.5, h: 2.1, rotX: -Math.PI / 2, threshold: 0.26 },
-        { x: 2.1, y: 0.025, z: 0.0, w: 2.3, h: 1.9, rotX: -Math.PI / 2, threshold: 0.42 },
-      ],
-      59,
-    );
-    school.schoolGroup.add(schoolCracks.group);
 
     const collapseDust = createDustBurstSystem(isMobile ? 48 : 96, 0xd8cfc0, 0.16);
     scene.add(collapseDust.points);
@@ -2222,14 +1425,6 @@ export default function GameScene({
     );
     scene.add(buildingArcs.group);
 
-    const schoolArcs = createShortCircuitArcSystem(
-      [
-        { id: 'sch_power_arc', x: school.powerPanelPos.x, y: 1.45, z: school.powerPanelPos.z, radius: 5.2 },
-      ],
-      !isSoftwareGl,
-    );
-    school.schoolGroup.add(schoolArcs.group);
-
     // Dynamic corridor collapses on Floor 4 & Floor 3 with clear opposite bypass lane
     let buildingDynVisuals: Array<{
       ev: DynamicRouteEvent;
@@ -2240,26 +1435,20 @@ export default function GameScene({
       cz: number;
     }> = [];
     const bypassedBuildingDetours = new Set<string>();
-    const rebuildBuildingDynamicEvents = (seedVal: number, schoolBarricadeX = 8.5) => {
+    const rebuildBuildingDynamicEvents = (seedVal: number) => {
       for (const old of buildingDynVisuals) {
         old.vis.dispose();
         old.parentGroup.remove(old.vis.root);
       }
-      const evs: Array<{ ev: DynamicRouteEvent; parentGroup: THREE.Group }> = [
-        ...createBuildingDynamicEvents(seedVal).map((ev) => ({
-          ev,
-          parentGroup:
-            ev.floor === 'floor2'
-              ? floor2.floor2Group
-              : ev.floor === 'floor3'
-                ? floor3.floor3Group
-                : floor4.floor4Group,
-        })),
-        ...createSchoolDynamicEvents(seedVal, schoolBarricadeX).map((ev) => ({
-          ev,
-          parentGroup: school.schoolGroup,
-        })),
-      ];
+      const evs: Array<{ ev: DynamicRouteEvent; parentGroup: THREE.Group }> = createBuildingDynamicEvents(seedVal).map((ev) => ({
+        ev,
+        parentGroup:
+          ev.floor === 'floor2'
+            ? floor2.floor2Group
+            : ev.floor === 'floor3'
+              ? floor3.floor3Group
+              : floor4.floor4Group,
+      }));
       buildingDynVisuals = evs.map(({ ev, parentGroup }) => {
         const w = ev.blockerBox.maxX - ev.blockerBox.minX;
         const d = ev.blockerBox.maxZ - ev.blockerBox.minZ;
@@ -2288,92 +1477,19 @@ export default function GameScene({
         return { ev, vis, parentGroup, cx, cy, cz };
       });
     };
-    rebuildBuildingDynamicEvents(1, 8.5);
+    rebuildBuildingDynamicEvents(1);
     let structuralStress = 0;
 
     const doorCenterX = (office.doorBreachZone.minX + office.doorBreachZone.maxX) * 0.5;
-    let breachDustCursor = 0;
     const emitBreachDust = (count: number, speedScale: number) => {
-      const baseElev = FLOOR_ELEVATION.floor5;
-      for (let k = 0; k < count; k++) {
-        const i = breachDustCursor;
-        breachDustCursor = (breachDustCursor + 1) % BREACH_DUST_COUNT;
-        const i3 = i * 3;
-        breachDustPos[i3] = doorCenterX + (Math.random() - 0.5) * 1.1;
-        breachDustPos[i3 + 1] = baseElev + 0.4 + Math.random() * 1.9;
-        breachDustPos[i3 + 2] = ROOM_HALF_D + (Math.random() - 0.5) * 0.28;
-        breachDustVel[i3] = (Math.random() - 0.5) * 1.8 * speedScale;
-        breachDustVel[i3 + 1] = (0.4 + Math.random() * 1.2) * speedScale;
-        breachDustVel[i3 + 2] = (Math.random() > 0.35 ? -1 : 1) * (0.6 + Math.random() * 1.5) * speedScale;
-        breachDustLife[i] = 0.55 + Math.random() * 0.65;
-      }
-      breachDustGeo.attributes.position.needsUpdate = true;
+      ambientDust.emitDoorDust(doorCenterX, FLOOR_ELEVATION.floor5, ROOM_HALF_D, count, speedScale);
     };
     const spawnRubbleDustBurst = (x: number, y: number, z: number, count: number, spread = 1.2) => {
-      for (let k = 0; k < count; k++) {
-        const i = breachDustCursor;
-        breachDustCursor = (breachDustCursor + 1) % BREACH_DUST_COUNT;
-        const i3 = i * 3;
-        breachDustPos[i3] = x + (Math.random() - 0.5) * spread;
-        breachDustPos[i3 + 1] = y + (Math.random() - 0.35) * 0.55;
-        breachDustPos[i3 + 2] = z + (Math.random() - 0.5) * spread;
-        breachDustVel[i3] = (Math.random() - 0.5) * 1.9;
-        breachDustVel[i3 + 1] = -0.35 - Math.random() * 0.9;
-        breachDustVel[i3 + 2] = (Math.random() - 0.5) * 1.9;
-        breachDustLife[i] = 0.8 + Math.random() * 0.85;
-      }
-      breachDustGeo.attributes.position.needsUpdate = true;
+      ambientDust.spawnRubbleBurst(x, y, z, count, spread);
     };
 
     // Falling Debris Pool (world coordinates relative to current floor)
-    const DEBRIS_COUNT = 10;
-    const debrisGeo = new THREE.DodecahedronGeometry(0.15, 0);
-    const debrisMat = new THREE.MeshStandardMaterial({
-      color: 0x9f998f,
-      roughness: 0.94,
-      metalness: 0.04,
-    });
-    const ringGeo = new THREE.RingGeometry(0.24, 0.42, 24);
-    const debrisPool: DebrisSlot[] = [];
-
-    for (let i = 0; i < DEBRIS_COUNT; i++) {
-      const mesh = new THREE.Mesh(debrisGeo, debrisMat);
-      mesh.scale.set(1.1 + (i % 3) * 0.22, 0.48 + (i % 2) * 0.2, 0.95);
-      mesh.visible = false;
-      mesh.castShadow = allowShadows;
-      scene.add(mesh);
-
-      const ringMat = new THREE.MeshBasicMaterial({
-        color: 0xf5a623,
-        transparent: true,
-        opacity: 0.0,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-        polygonOffset: true,
-        polygonOffsetFactor: -1,
-        polygonOffsetUnits: -1,
-      });
-      const ring = new THREE.Mesh(ringGeo, ringMat);
-      ring.rotation.x = -Math.PI / 2;
-      ring.position.y = 0.028;
-      ring.visible = false;
-      scene.add(ring);
-
-      debrisPool.push({
-        active: false,
-        telegraph: 0,
-        x: 0,
-        z: 0,
-        floorY: FLOOR_ELEVATION.floor5,
-        y: FLOOR_ELEVATION.floor5 + ROOM_HEIGHT,
-        vy: 0,
-        rotSpeedX: 2.8,
-        rotSpeedZ: 2.1,
-        damage: 15,
-        mesh,
-        ring,
-      });
-    }
+    const debrisPool = createDebrisPool(scene, allowShadows, FLOOR_ELEVATION.floor5, ROOM_HEIGHT, 10);
 
     const audio = new EarthquakeAudioEngine();
     audio.setMuted(mutedRef.current);
@@ -2550,37 +1666,6 @@ export default function GameScene({
       });
     };
     preloadNpcDialogCueMp3s();
-    const getNpcVoiceProfile = (
-      npcId: string,
-      studentMode: boolean,
-    ): { gender: 'male' | 'female' | 'child'; voiceSeed: number } => {
-      if (studentMode) {
-        const childSeeds: Record<string, number> = {
-          'npc-1': -0.7, // Dimas (boy)
-          'npc-2': 0.35, // Siti (girl)
-          'npc-3': -0.35, // Budi (boy)
-          'npc-4': 0.6, // Ayu (girl)
-          'npc-5': -0.1, // Raka (boy)
-          'npc-6': 0.85, // Putri (girl)
-        };
-        return { gender: 'child', voiceSeed: childSeeds[npcId] ?? 0 };
-      }
-      const adultSeeds: Record<string, { gender: 'male' | 'female'; seed: number }> = {
-        'npc-1': { gender: 'male', seed: -0.8 },
-        'npc-2': { gender: 'male', seed: 0.55 },
-        'npc-3': { gender: 'male', seed: -0.3 },
-        'npc-4': { gender: 'male', seed: 0.2 },
-        'npc-5': { gender: 'male', seed: -0.55 },
-        'npc-6': { gender: 'male', seed: 0.75 },
-        'npc-7': { gender: 'female', seed: -0.4 },
-        'npc-8': { gender: 'female', seed: 0.35 },
-        'npc-9': { gender: 'male', seed: -0.15 },
-        'npc-10': { gender: 'female', seed: 0.65 },
-        'npc-11': { gender: 'female', seed: 0.1 },
-      };
-      const profile = adultSeeds[npcId];
-      return { gender: profile?.gender ?? 'male', voiceSeed: profile?.seed ?? 0 };
-    };
     let dangerTickTimer = 0;
     let ended = false;
     let hudEmitTimer = 0;
@@ -2602,8 +1687,6 @@ export default function GameScene({
     let camCoverBlend = 0;
     let camLowCeilingBlend = 0;
     const _camCrouchParams = createSmoothCameraCrouchParams();
-    let isStudentSession = challengeModeRef.current === 'student';
-    let lastTitleStudentMode: boolean = challengeModeRef.current === 'student';
 
     let flags: PuzzleFlags = {
       evacuationOpen: false,
@@ -2627,10 +1710,7 @@ export default function GameScene({
     };
 
     let npcs: NpcCompanion[] = [];
-    const npcVisualStates = new Map<
-      string,
-      { x: number; y: number; z: number; yaw: number; speed: number; moveHold: number }
-    >();
+    const npcVisualStates = new Map<string, NpcVisualMotionState>();
     let interactables: InteractableNode[] = [];
 
     const createInteractables = (scenId: ScenarioId, startFloor: FloorId): InteractableNode[] => {
@@ -3206,336 +2286,70 @@ export default function GameScene({
       return nodes;
     };
 
-    const createSchoolInteractables = (): InteractableNode[] => [
-      {
-        id: 'hazard-sch-bookshelf',
-        floor: 'floor1',
-        type: 'hazard_spot',
-        label: 'Amankan Rak Buku Kelas',
-        hint: 'Rapikan & tahan kait rak sudut sebelum gempa datang',
-        x: 16.55,
-        y: 0,
-        z: -2.45,
-        radius: 1.75,
-        holdDuration: 0.65,
-        progress: 0,
-        status: 'ready',
-      },
-      {
-        id: 'hazard-sch-window',
-        floor: 'floor1',
-        type: 'hazard_spot',
-        label: 'Tutup Kait Jendela Kaca',
-        hint: 'Kunci kait jendela & tirai agar pecahan kaca tertahan',
-        x: 19.0,
-        y: 0,
-        z: -8.65,
-        radius: 1.8,
-        holdDuration: 0.65,
-        progress: 0,
-        status: 'ready',
-      },
-      {
-        id: 'hazard-sch-bag',
-        floor: 'floor1',
-        type: 'hazard_spot',
-        label: 'Rapikan Tas di Lorong Meja',
-        hint: 'Singkirkan penghalang lorong agar evakuasi cepat',
-        x: 17.85,
-        y: 0,
-        z: -4.35,
-        radius: 1.75,
-        holdDuration: 0.65,
-        progress: 0,
-        status: 'ready',
-      },
-      {
-        id: 'npc-assist-active',
-        floor: 'floor1',
-        type: 'npc_assist',
-        label: 'Stabilkan Teman Cedera',
-        hint: 'Bantu teman yang terluka sebelum lanjut ke lapangan',
-        x: 18,
-        y: 0,
-        z: -4,
-        radius: 2.1,
-        holdDuration: 0.85,
-        progress: 0,
-        status: 'completed',
-      },
-      {
-        id: 'door-breach-f5',
-        floor: 'floor1',
-        type: 'door_breach',
-        label: 'Buka Pintu Kelas 1',
-        hint: 'Tahan untuk membuka pintu kelas ke koridor sekolah',
-        x: school.doorBreachPos.x,
-        y: 0,
-        z: school.doorBreachPos.z,
-        radius: 1.35,
-        holdDuration: 0.9,
-        progress: 0,
-        status: 'ready',
-        requiresFlag: 'evacuationOpen',
-        missingHint: 'Merunduk di bawah meja sampai guncangan reda',
-      },
-      {
-        id: 'power-panel-school',
-        floor: 'floor1',
-        type: 'power_panel_f5',
-        label: 'Matikan Listrik Koridor',
-        hint: 'Putuskan sakelar listrik koridor agar bebas korsleting',
-        x: school.powerPanelPos.x,
-        y: 0,
-        z: school.powerPanelPos.z,
-        radius: 1.65,
-        holdDuration: 0.85,
-        progress: 0,
-        status: 'ready',
-      },
-      {
-        id: 'uks-bag-school',
-        floor: 'floor1',
-        type: 'go_bag',
-        label: 'Ambil Tas P3K UKS',
-        hint: 'Ambil kotak P3K dari ruang Kelas 6 · UKS',
-        x: school.uksBagPos.x,
-        y: 0,
-        z: school.uksBagPos.z,
-        radius: 1.75,
-        holdDuration: 0.6,
-        progress: 0,
-        status: 'ready',
-      },
-      {
-        id: 'alarm-school',
-        floor: 'floor1',
-        type: 'alarm_pull_f4',
-        label: 'Tekan Alarm Sekolah',
-        hint: 'Bunyikan bel evakuasi sekolah sebelum keluar ke lapangan',
-        x: school.alarmPos.x,
-        y: 0,
-        z: school.alarmPos.z,
-        radius: 1.65,
-        holdDuration: 0.75,
-        progress: 0,
-        status: 'ready',
-      },
-      {
-        id: 'main-exit-school',
-        floor: 'floor1',
-        type: 'main_exit_door',
-        label: 'Buka Pintu Keluar Sekolah',
-        hint: 'Dorong pintu kaca menuju lapangan Titik Kumpul',
-        x: school.mainExitPos.x,
-        y: 0,
-        z: school.mainExitPos.z,
-        radius: 1.85,
-        holdDuration: 0.9,
-        progress: 0,
-        status: 'ready',
-      },
-      {
-        id: 'npc-1-sch',
-        floor: 'floor1',
-        type: 'npc_rescue',
-        label: 'Ajak Dimas (Kelas 1)',
-        hint: 'Ajak teman sekelas ikut evakuasi keluar',
-        x: school.classmateSpawns.npc1.x,
-        y: 0,
-        z: school.classmateSpawns.npc1.z,
-        radius: 2.0,
-        holdDuration: 0.45,
-        progress: 0,
-        status: 'ready',
-        npcId: 'npc-1',
-      },
-      {
-        id: 'npc-2-sch',
-        floor: 'floor1',
-        type: 'npc_rescue',
-        label: 'Ajak Siti (Kelas 3)',
-        hint: 'Ajak Siti bergabung dengan rombongan',
-        x: school.classmateSpawns.npc2.x,
-        y: 0,
-        z: school.classmateSpawns.npc2.z,
-        radius: 2.0,
-        holdDuration: 0.45,
-        progress: 0,
-        status: 'ready',
-        npcId: 'npc-2',
-      },
-      {
-        id: 'npc-3-sch',
-        floor: 'floor1',
-        type: 'npc_rescue',
-        label: 'Ajak Budi (Kelas 4)',
-        hint: 'Ajak Budi keluar dari ruang Lab Kelas 4',
-        x: school.classmateSpawns.npc3.x,
-        y: 0,
-        z: school.classmateSpawns.npc3.z,
-        radius: 2.0,
-        holdDuration: 0.45,
-        progress: 0,
-        status: 'ready',
-        npcId: 'npc-3',
-      },
-      {
-        id: 'npc-4-sch',
-        floor: 'floor1',
-        type: 'npc_rescue',
-        label: 'Ajak Ayu (Kelas 6 · UKS)',
-        hint: 'Ajak Ayu dari ruang UKS menuju lapangan',
-        x: school.classmateSpawns.npc4.x,
-        y: 0,
-        z: school.classmateSpawns.npc4.z,
-        radius: 2.0,
-        holdDuration: 0.45,
-        progress: 0,
-        status: 'ready',
-        npcId: 'npc-4',
-      },
-      {
-        id: 'npc-5-sch',
-        floor: 'floor1',
-        type: 'npc_rescue',
-        label: 'Ajak Raka (Kelas 7)',
-        hint: 'Ajak Raka di Kelas 7 ikut ke Titik Kumpul',
-        x: school.classmateSpawns.npc5.x,
-        y: 0,
-        z: school.classmateSpawns.npc5.z,
-        radius: 2.0,
-        holdDuration: 0.45,
-        progress: 0,
-        status: 'ready',
-        npcId: 'npc-5',
-      },
-      {
-        id: 'npc-6-sch',
-        floor: 'floor1',
-        type: 'npc_rescue',
-        label: 'Ajak Putri (Kelas 2)',
-        hint: 'Ajak Putri di Kelas 2 ikut ke Titik Kumpul',
-        x: school.classmateSpawns.npc6.x,
-        y: 0,
-        z: school.classmateSpawns.npc6.z,
-        radius: 2.0,
-        holdDuration: 0.45,
-        progress: 0,
-        status: 'ready',
-        npcId: 'npc-6',
-      },
-      ...school.medkitStations
-        .filter((ms) => ms.minMedkitCount <= getMagnitudePreset(targetMagnitudeRef.current).medkitCount)
-        .map((ms) => ({
-          id: ms.id,
-          floor: 'floor1' as FloorId,
-          type: 'medkit' as const,
-          label: ms.label,
-          hint: 'Pulihkan +30 HP selama evakuasi sekolah',
-          x: ms.x,
-          y: 0,
-          z: ms.z,
-          radius: 1.5,
-          holdDuration: 0.6,
-          progress: 0,
-          status: 'ready' as const,
-        })),
-    ];
-
-    const ensureSchoolAssetsQueued = () => {
-      if (disposed) return;
-      schoolPropsQueued = true;
-      school.loadSchoolAssets(
-        allowShadows,
-        () => disposed,
-        enqueueObjectTextures,
-        () => {
-          schoolPropsTotal += 1;
-        },
-        () => {
-          schoolPropsDone += 1;
-          scheduleAssetProgress();
-        },
-      );
-    };
-
     onAdultCharSettled = () => {
       adultCharsDone += 1;
       adultCharsRemaining = Math.max(0, adultCharsRemaining - 1);
       if (adultCharsRemaining === 0 && waitingSecondaryForAdultChars) {
         waitingSecondaryForAdultChars = false;
-        kickOffEnvironmentAssets();
+        matKit.kickOffEnvironmentAssets();
         ensureOfficeAssetsQueued();
       }
       scheduleAssetProgress();
     };
-    onStudentCharSettled = () => {
-      studentCharsDone += 1;
-      studentCharsRemaining = Math.max(0, studentCharsRemaining - 1);
-      if (studentCharsRemaining === 0 && waitingSecondaryForStudentChars) {
-        waitingSecondaryForStudentChars = false;
-        kickOffEnvironmentAssets();
-        ensureSchoolAssetsQueued();
-      }
-      scheduleAssetProgress();
+
+    const setBuildingHierarchyVisible = (cullRankVal = 0) => {
+      office.stairW54.group.visible = true;
+      floor4.stairE43.group.visible = true;
+      floor3.stairW32.group.visible = true;
+      floor2.stairE21.group.visible = true;
+      const showF5 = Math.abs(FLOOR_RANK.floor5 - cullRankVal) <= 1;
+      const showF4 = Math.abs(FLOOR_RANK.floor4 - cullRankVal) <= 1;
+      const showF3 = Math.abs(FLOOR_RANK.floor3 - cullRankVal) <= 1;
+      const showF2 = Math.abs(FLOOR_RANK.floor2 - cullRankVal) <= 1;
+      const showF1 = Math.abs(FLOOR_RANK.floor1 - cullRankVal) <= 1;
+      office.floor5Group.visible = showF5;
+      annexRooms.floor5.group.visible = showF5;
+      floor4.floor4Group.visible = showF4;
+      annexRooms.floor4.group.visible = showF4;
+      floor3.floor3Group.visible = showF3;
+      annexRooms.floor3.group.visible = showF3;
+      floor2.floor2Group.visible = showF2;
+      annexRooms.floor2.group.visible = showF2;
+      floor1.floor1Group.visible = showF1;
+      annexRooms.floor1.group.visible = showF1;
     };
 
-    const setBuildingHierarchyVisible = (showBuilding: boolean, cullRankVal = 0) => {
-      if (!showBuilding) {
-        office.floor5Group.visible = false;
-        annexRooms.floor5.group.visible = false;
-        floor4.floor4Group.visible = false;
-        annexRooms.floor4.group.visible = false;
-        floor3.floor3Group.visible = false;
-        annexRooms.floor3.group.visible = false;
-        floor2.floor2Group.visible = false;
-        annexRooms.floor2.group.visible = false;
-        floor1.floor1Group.visible = false;
-        annexRooms.floor1.group.visible = false;
-        office.stairW54.group.visible = false;
-        floor4.stairE43.group.visible = false;
-        floor3.stairW32.group.visible = false;
-        floor2.stairE21.group.visible = false;
-        school.schoolGroup.visible = true;
-      } else {
-        school.schoolGroup.visible = false;
-        office.stairW54.group.visible = true;
-        floor4.stairE43.group.visible = true;
-        floor3.stairW32.group.visible = true;
-        floor2.stairE21.group.visible = true;
-        const showF5 = Math.abs(FLOOR_RANK.floor5 - cullRankVal) <= 1;
-        const showF4 = Math.abs(FLOOR_RANK.floor4 - cullRankVal) <= 1;
-        const showF3 = Math.abs(FLOOR_RANK.floor3 - cullRankVal) <= 1;
-        const showF2 = Math.abs(FLOOR_RANK.floor2 - cullRankVal) <= 1;
-        const showF1 = Math.abs(FLOOR_RANK.floor1 - cullRankVal) <= 1;
-        office.floor5Group.visible = showF5;
-        annexRooms.floor5.group.visible = showF5;
-        floor4.floor4Group.visible = showF4;
-        annexRooms.floor4.group.visible = showF4;
-        floor3.floor3Group.visible = showF3;
-        annexRooms.floor3.group.visible = showF3;
-        floor2.floor2Group.visible = showF2;
-        annexRooms.floor2.group.visible = showF2;
-        floor1.floor1Group.visible = showF1;
-        annexRooms.floor1.group.visible = showF1;
-      }
+    let targetCamZoom = 1.12;
+    let camZoom = 1.12;
+    const pendingQuizTimers = new Set<number>();
+    const clearPendingQuizTimers = () => {
+      for (const tid of pendingQuizTimers) window.clearTimeout(tid);
+      pendingQuizTimers.clear();
+    };
+    const scheduleQuizTrigger = (floorId: FloorId) => {
+      const tid = window.setTimeout(() => {
+        pendingQuizTimers.delete(tid);
+        if (!disposed && !ended && modeRef.current === 'playing' && !briefingPausedRef.current) {
+          callbacksRef.current.onQuizTrigger?.(floorId);
+        }
+      }, 340);
+      pendingQuizTimers.add(tid);
     };
 
     const resetSimulation = () => {
+      clearPendingQuizTimers();
+      targetCamZoom = 1.12;
+      camZoom = 1.12;
       const scenId = scenarioIdRef.current;
       const cfg = getScenarioConfig(scenId);
       const activeChallenge = challengeModeRef.current;
-      isStudentSession = activeChallenge === 'student';
-      const gradeCfg = getStudentGradeConfig(studentGradeRef.current);
 
       const randomFloorPool: FloorId[] = ['floor5', 'floor4', 'floor3', 'floor2'];
-      const startFloor: FloorId = isStudentSession
-        ? 'floor1'
-        : startFloorOverrideRef.current ??
-          (activeChallenge === 'random_start'
-            ? randomFloorPool[Math.floor(Math.random() * randomFloorPool.length)]
-            : cfg.startFloor);
+      const startFloor: FloorId =
+        startFloorOverrideRef.current ??
+        (activeChallenge === 'random_start'
+          ? randomFloorPool[Math.floor(Math.random() * randomFloorPool.length)]
+          : cfg.startFloor);
 
       activeFloor = startFloor;
       cullFloor = startFloor;
@@ -3558,7 +2372,7 @@ export default function GameScene({
       footstepAccum = 0;
 
       elapsed = 0;
-      workActive = !isStudentSession && startFloor === 'floor5';
+      workActive = startFloor === 'floor5';
       workElapsed = 0;
       workTasks = [false, false, false];
       workPreTremorFired = false;
@@ -3567,9 +2381,9 @@ export default function GameScene({
       minFocus = 100;
       focusBonusAwarded = false;
       prolog = {
-        inspectedDesk: !isStudentSession && startFloor !== 'floor5',
-        inspectedWindow: !isStudentSession && startFloor !== 'floor5',
-        inspectedDoor: !isStudentSession && startFloor !== 'floor5',
+        inspectedDesk: startFloor !== 'floor5',
+        inspectedWindow: startFloor !== 'floor5',
+        inspectedDoor: startFloor !== 'floor5',
       };
       damageTaken = 0;
       hitsTaken = 0;
@@ -3589,9 +2403,7 @@ export default function GameScene({
       elevatorSparkTimer = 0;
       elevatorDingTimer = 3.2;
       const magDiff = getMagnitudeTaskDifficulty(targetMagnitudeRef.current);
-      doorBreached = isStudentSession
-        ? !magDiff.schoolDoorJammed
-        : startFloor !== 'floor5';
+      doorBreached = startFloor !== 'floor5';
       doorBreachProgress = doorBreached ? 1 : 0;
       doorCreakTimer = 0;
       doorDustTimer = 0;
@@ -3603,8 +2415,8 @@ export default function GameScene({
       camLookSnapped = true;
       camSnapped = true;
       hapticCooldown = 0;
-      pWaveHapticFired = !isStudentSession && startFloor !== 'floor5';
-      sWaveHapticFired = !isStudentSession && startFloor !== 'floor5';
+      pWaveHapticFired = startFloor !== 'floor5';
+      sWaveHapticFired = startFloor !== 'floor5';
       velSlideX = 0;
       velSlideZ = 0;
       glassTickTimer = 0;
@@ -3621,7 +2433,7 @@ export default function GameScene({
       dropCoverRecorded = false;
       bookshelfSecured = false;
       hazardsSpotted = 0;
-      hazardsSpotTotal = !isStudentSession && startFloor !== 'floor5' ? 0 : 3;
+      hazardsSpotTotal = startFloor !== 'floor5' ? 0 : 3;
       timelineEvents = [];
       corridorAftershockTriggered = false;
       floor4AftershockTriggered = false;
@@ -3649,149 +2461,95 @@ export default function GameScene({
       zoneLessonTimer = 0;
       camPullDist = 2.95;
 
-      // Generate fresh per-run randomized task/prop slots and NPC spawns (never repeating previous run)
+      // Generate fresh per-run randomized task/prop slots and NPC spawns
       activeRunLayout = generateRunLayout(undefined, activeRunLayout);
       structuralStress = 0;
       buildingCracks.reset();
-      schoolCracks.reset();
-      rebuildBuildingDynamicEvents(
-        activeRunLayout.seed,
-        activeRunLayout.microEvents.schoolBarricadeX,
-      );
+      rebuildBuildingDynamicEvents(activeRunLayout.seed);
       office.applyTaskLayout(activeRunLayout.buildingTasks);
       floor4.applyTaskLayout(activeRunLayout.buildingTasks);
       floor3.applyTaskLayout(activeRunLayout.buildingTasks);
       floor2.applyTaskLayout(activeRunLayout.buildingTasks);
       floor1.applyTaskLayout(activeRunLayout.buildingTasks);
-      school.applyTaskLayout(activeRunLayout.schoolTasks);
-      schoolObjectivePositions.uksBagLabel = activeRunLayout.schoolTasks.uksBag.label;
 
-      if (isStudentSession) {
-        ensureStudentCharsLoaded();
-        if (!waitingSecondaryForStudentChars) {
-          kickOffEnvironmentAssets();
-          ensureSchoolAssetsQueued();
+      ensureAdultCharsLoaded();
+      if (!waitingSecondaryForAdultChars) {
+        matKit.kickOffEnvironmentAssets();
+        ensureOfficeAssetsQueued();
+      }
+      flags = {
+        evacuationOpen: startFloor !== 'floor5',
+        gasValveClosed: startFloor !== 'floor5',
+        powerF5Off: startFloor !== 'floor5',
+        liftLockF5: startFloor !== 'floor5' || !magDiff.buildingLiftLockActive,
+        breakerF4Off: FLOOR_RANK[startFloor] > FLOOR_RANK.floor4,
+        upsF4Off: FLOOR_RANK[startFloor] > FLOOR_RANK.floor4 || !magDiff.buildingUpsTaskActive,
+        alarmF4Pulled: FLOOR_RANK[startFloor] > FLOOR_RANK.floor4,
+        stoveF3Off: FLOOR_RANK[startFloor] > FLOOR_RANK.floor3,
+        valveF3Closed: FLOOR_RANK[startFloor] > FLOOR_RANK.floor3,
+        spillMarkF3: FLOOR_RANK[startFloor] > FLOOR_RANK.floor3 || !magDiff.buildingSpillMarkActive,
+        hasExtinguisher: startFloor === 'floor1',
+        fireExtinguished: startFloor === 'floor1',
+        mcbShutOff: startFloor === 'floor1',
+        doorLatchF2Opened: startFloor === 'floor1' || !magDiff.buildingDoorLatchActive,
+        doorReleased: false,
+        hasGoBag: false,
+        mainDoorOpened: false,
+        wireBarrierF1: !magDiff.buildingWireBarrierActive,
+      };
+
+      interactables = createInteractables(scenId, startFloor);
+      for (const node of interactables) {
+        if (node.holdDuration > 0.35) {
+          node.holdDuration = Math.max(
+            0.45,
+            Number((node.holdDuration * magDiff.holdDurationScale).toFixed(2)),
+          );
         }
-        flags = {
-          evacuationOpen: false,
-          gasValveClosed: true,
-          powerF5Off: !magDiff.schoolPowerTaskActive,
-          liftLockF5: true,
-          breakerF4Off: true,
-          upsF4Off: true,
-          alarmF4Pulled: false,
-          stoveF3Off: true,
-          valveF3Closed: true,
-          spillMarkF3: true,
-          hasExtinguisher: true,
-          fireExtinguished: true,
-          mcbShutOff: true,
-          doorLatchF2Opened: true,
-          doorReleased: true,
-          hasGoBag: false,
-          mainDoorOpened: false,
-          wireBarrierF1: true,
-        };
-        interactables = createSchoolInteractables();
-        for (const node of interactables) {
-          if (node.holdDuration > 0.35) {
-            node.holdDuration = Math.max(
-              0.45,
-              Number((node.holdDuration * magDiff.holdDurationScale).toFixed(2)),
-            );
-          }
-          if (node.id === 'door-breach-f5' && !magDiff.schoolDoorJammed) {
-            node.status = 'completed';
-          }
-          if (node.id === 'power-panel-school' && !magDiff.schoolPowerTaskActive) {
-            node.status = 'completed';
-          }
+        if (node.type === 'lift_lock_f5' && !magDiff.buildingLiftLockActive) node.status = 'completed';
+        if (node.type === 'ups_f4' && !magDiff.buildingUpsTaskActive) node.status = 'completed';
+        if (node.type === 'spill_mark_f3' && !magDiff.buildingSpillMarkActive) node.status = 'completed';
+        if (node.type === 'door_latch_f2' && !magDiff.buildingDoorLatchActive) node.status = 'completed';
+        if (node.type === 'wire_barrier_f1' && !magDiff.buildingWireBarrierActive) node.status = 'completed';
+      }
+
+      if (startFloor === 'floor5') {
+        if (workActive) {
+          playerX = -1.52;
+          playerZ = 0.82;
+          yaw = 0.04;
+          pitch = -0.02;
+        } else {
+          playerX = SPAWN_POS.x;
+          playerZ = SPAWN_POS.z;
+          yaw = SPAWN_YAW;
+          pitch = SPAWN_PITCH;
         }
-        playerX = school.spawnPos.x;
-        playerZ = school.spawnPos.z;
-        yaw = school.spawnPos.yaw;
+      } else if (startFloor === 'floor4') {
+        playerX = floor4.spawnPos.x;
+        playerZ = floor4.spawnPos.z;
+        yaw = floor4.spawnPos.yaw;
+        pitch = -0.04;
+      } else if (startFloor === 'floor3') {
+        playerX = floor3.spawnPos.x;
+        playerZ = floor3.spawnPos.z;
+        yaw = floor3.spawnPos.yaw;
+        pitch = -0.04;
+      } else if (startFloor === 'floor2') {
+        playerX = floor2.spawnPos.x;
+        playerZ = floor2.spawnPos.z;
+        yaw = floor2.spawnPos.yaw;
         pitch = -0.04;
       } else {
-        ensureAdultCharsLoaded();
-        if (!waitingSecondaryForAdultChars) {
-          kickOffEnvironmentAssets();
-          ensureOfficeAssetsQueued();
-        }
-        flags = {
-          evacuationOpen: startFloor !== 'floor5',
-          gasValveClosed: startFloor !== 'floor5',
-          powerF5Off: startFloor !== 'floor5',
-          liftLockF5: startFloor !== 'floor5' || !magDiff.buildingLiftLockActive,
-          breakerF4Off: FLOOR_RANK[startFloor] > FLOOR_RANK.floor4,
-          upsF4Off: FLOOR_RANK[startFloor] > FLOOR_RANK.floor4 || !magDiff.buildingUpsTaskActive,
-          alarmF4Pulled: FLOOR_RANK[startFloor] > FLOOR_RANK.floor4,
-          stoveF3Off: FLOOR_RANK[startFloor] > FLOOR_RANK.floor3,
-          valveF3Closed: FLOOR_RANK[startFloor] > FLOOR_RANK.floor3,
-          spillMarkF3: FLOOR_RANK[startFloor] > FLOOR_RANK.floor3 || !magDiff.buildingSpillMarkActive,
-          hasExtinguisher: startFloor === 'floor1',
-          fireExtinguished: startFloor === 'floor1',
-          mcbShutOff: startFloor === 'floor1',
-          doorLatchF2Opened: startFloor === 'floor1' || !magDiff.buildingDoorLatchActive,
-          doorReleased: false,
-          hasGoBag: false,
-          mainDoorOpened: false,
-          wireBarrierF1: !magDiff.buildingWireBarrierActive,
-        };
-
-        interactables = createInteractables(scenId, startFloor);
-        for (const node of interactables) {
-          if (node.holdDuration > 0.35) {
-            node.holdDuration = Math.max(
-              0.45,
-              Number((node.holdDuration * magDiff.holdDurationScale).toFixed(2)),
-            );
-          }
-          if (node.type === 'lift_lock_f5' && !magDiff.buildingLiftLockActive) node.status = 'completed';
-          if (node.type === 'ups_f4' && !magDiff.buildingUpsTaskActive) node.status = 'completed';
-          if (node.type === 'spill_mark_f3' && !magDiff.buildingSpillMarkActive) node.status = 'completed';
-          if (node.type === 'door_latch_f2' && !magDiff.buildingDoorLatchActive) node.status = 'completed';
-          if (node.type === 'wire_barrier_f1' && !magDiff.buildingWireBarrierActive) node.status = 'completed';
-        }
-
-        if (startFloor === 'floor5') {
-          if (workActive) {
-            playerX = -1.52;
-            playerZ = 0.82;
-            yaw = 0.04;
-            pitch = -0.02;
-          } else {
-            playerX = SPAWN_POS.x;
-            playerZ = SPAWN_POS.z;
-            yaw = SPAWN_YAW;
-            pitch = SPAWN_PITCH;
-          }
-        } else if (startFloor === 'floor4') {
-          playerX = floor4.spawnPos.x;
-          playerZ = floor4.spawnPos.z;
-          yaw = floor4.spawnPos.yaw;
-          pitch = -0.04;
-        } else if (startFloor === 'floor3') {
-          playerX = floor3.spawnPos.x;
-          playerZ = floor3.spawnPos.z;
-          yaw = floor3.spawnPos.yaw;
-          pitch = -0.04;
-        } else if (startFloor === 'floor2') {
-          playerX = floor2.spawnPos.x;
-          playerZ = floor2.spawnPos.z;
-          yaw = floor2.spawnPos.yaw;
-          pitch = -0.04;
-        } else {
-          playerX = floor1.spawnPos.x;
-          playerZ = floor1.spawnPos.z;
-          yaw = floor1.spawnPos.yaw;
-          pitch = -0.04;
-        }
+        playerX = floor1.spawnPos.x;
+        playerZ = floor1.spawnPos.z;
+        yaw = floor1.spawnPos.yaw;
+        pitch = -0.04;
       }
       charYaw = yaw;
       visualGroundY = groundY;
       playerTrail = [{ x: playerX, y: groundY, z: playerZ }];
 
-      // Configure NPCs with distinct roles based on scenario & starting floor
       const makeNpc = (
         id: string,
         name: string,
@@ -3822,18 +2580,8 @@ export default function GameScene({
         roleSpeedMult,
       });
 
-      if (isStudentSession) {
-        const sN = activeRunLayout.schoolNpcs;
-        npcs = [
-          makeNpc('npc-1', 'Dimas', 'floor1', sN['npc-1'].x, sN['npc-1'].z, sN['npc-1'].yaw, 0, 'worker', sN['npc-1'].areaLabel ?? 'Kelas 1', 1.04),
-          makeNpc('npc-2', 'Siti', 'floor1', sN['npc-2'].x, sN['npc-2'].z, sN['npc-2'].yaw, 1, 'support', sN['npc-2'].areaLabel ?? 'Kelas 3', 1.02),
-          makeNpc('npc-3', 'Budi', 'floor1', sN['npc-3'].x, sN['npc-3'].z, sN['npc-3'].yaw, 2, 'worker', sN['npc-3'].areaLabel ?? 'Kelas 4', 1.0),
-          makeNpc('npc-4', 'Ayu', 'floor1', sN['npc-4'].x, sN['npc-4'].z, sN['npc-4'].yaw, 3, 'support', sN['npc-4'].areaLabel ?? 'Kelas 6 · UKS', 1.02),
-          makeNpc('npc-5', 'Raka', 'floor1', sN['npc-5'].x, sN['npc-5'].z, sN['npc-5'].yaw, 4, 'worker', sN['npc-5'].areaLabel ?? 'Kelas 7', 1.04),
-          makeNpc('npc-6', 'Putri', 'floor1', sN['npc-6'].x, sN['npc-6'].z, sN['npc-6'].yaw, 5, 'support', sN['npc-6'].areaLabel ?? 'Kelas 2', 1.02),
-        ];
-      } else if (scenId === 'chapter1') {
-        const bN = activeRunLayout.buildingNpcs;
+      const bN = activeRunLayout.buildingNpcs;
+      if (scenId === 'chapter1') {
         npcs = [
           makeNpc('npc-1', 'Rekan Kerja (Lt. 5)', 'floor5', bN['npc-1'].x, bN['npc-1'].z, bN['npc-1'].yaw, 0, 'worker', 'Sigap', 1.06),
           makeNpc('npc-7', 'Manajer (R. Rapat Timur)', 'floor5', annexRooms.floor5.npcSpawn.x, annexRooms.floor5.npcSpawn.z, annexRooms.floor5.npcSpawn.yaw, 1, 'support', 'Koordinator', 1.0),
@@ -3841,7 +2589,6 @@ export default function GameScene({
           makeNpc('npc-8', 'Analis NOC (Lt. 4)', 'floor4', annexRooms.floor4.npcSpawn.x, annexRooms.floor4.npcSpawn.z, annexRooms.floor4.npcSpawn.yaw, 3, 'technician', 'Sigap', 1.02),
         ];
       } else if (scenId === 'chapter2') {
-        const bN = activeRunLayout.buildingNpcs;
         npcs = [
           makeNpc('npc-3', 'Staf Klinik', 'floor3', bN['npc-3'].x, bN['npc-3'].z, bN['npc-3'].yaw, 0, 'injured', 'Cedera Ringan', 0.84),
           makeNpc('npc-9', 'Pasien (R. Rawat)', 'floor3', annexRooms.floor3.npcSpawn.x, annexRooms.floor3.npcSpawn.z, annexRooms.floor3.npcSpawn.yaw, 1, 'senior', 'Pendampingan', 0.8),
@@ -3850,13 +2597,11 @@ export default function GameScene({
           makeNpc('npc-10', 'Staf Dokumentasi', 'floor2', annexRooms.floor2.npcSpawn.x, annexRooms.floor2.npcSpawn.z, annexRooms.floor2.npcSpawn.yaw, 4, 'worker', 'Sigap', 1.0),
         ];
       } else if (scenId === 'chapter3') {
-        const bN = activeRunLayout.buildingNpcs;
         npcs = [
           makeNpc('npc-5', 'Pengunjung Lobby', 'floor1', bN['npc-5'].x, bN['npc-5'].z, bN['npc-5'].yaw, 0, 'senior', 'Pendampingan', 0.8),
           makeNpc('npc-11', 'Tamu (R. Tunggu)', 'floor1', annexRooms.floor1.npcSpawn.x, annexRooms.floor1.npcSpawn.z, annexRooms.floor1.npcSpawn.yaw, 1, 'panicked', 'Panik', 0.94),
         ];
       } else {
-        const bN = activeRunLayout.buildingNpcs;
         npcs = [
           makeNpc('npc-1', 'Rekan Kerja (Lt. 5)', 'floor5', bN['npc-1'].x, bN['npc-1'].z, bN['npc-1'].yaw, 0, 'worker', 'Sigap', 1.06, FLOOR_RANK[startFloor] > FLOOR_RANK.floor5),
           makeNpc('npc-7', 'Manajer (R. Rapat Timur)', 'floor5', annexRooms.floor5.npcSpawn.x, annexRooms.floor5.npcSpawn.z, annexRooms.floor5.npcSpawn.yaw, 1, 'support', 'Koordinator', 1.0, FLOOR_RANK[startFloor] > FLOOR_RANK.floor5),
@@ -3872,54 +2617,32 @@ export default function GameScene({
         ];
       }
 
-      // Sync NPC rescue interactable positions & dynamic classroom labels strictly to activeRunLayout
       for (const node of interactables) {
         if (node.type === 'npc_rescue' && node.npcId) {
           const matchedNpc = npcs.find((n) => n.id === node.npcId);
           if (matchedNpc) {
             node.x = matchedNpc.x;
             node.z = matchedNpc.z;
-            if (isStudentSession && matchedNpc.roleLabel) {
-              node.label = `Ajak ${matchedNpc.name} (${matchedNpc.roleLabel})`;
-              node.hint = `Ajak ${matchedNpc.name} di ${matchedNpc.roleLabel} ikut ke Titik Kumpul`;
-            }
           }
-        } else if (isStudentSession && node.id === 'uks-bag-school') {
-          const uksRoom = activeRunLayout.schoolTasks.uksBag.label;
-          node.label = `Ambil Tas P3K (${uksRoom})`;
-          node.hint = `Bawa perlengkapan P3K dari ${uksRoom}`;
         }
       }
 
       if (import.meta.env.DEV) {
         (window as unknown as Record<string, unknown>).__SGK_LAYOUT__ = {
           seed: activeRunLayout.seed,
-          mode: isStudentSession ? 'student' : 'building',
-          tasks: isStudentSession ? activeRunLayout.schoolTasks : activeRunLayout.buildingTasks,
+          mode: 'building',
+          tasks: activeRunLayout.buildingTasks,
           npcs: npcs.map((n) => ({ id: n.id, name: n.name, floor: n.floor, x: n.x, z: n.z, roleLabel: n.roleLabel })),
         };
       }
 
-      for (let i = 0; i < BREACH_DUST_COUNT; i++) {
-        breachDustPos[i * 3 + 1] = -20;
-        breachDustLife[i] = 0;
-      }
-      breachDustGeo.attributes.position.needsUpdate = true;
+      ambientDust.resetBreach();
+      ambientDust.setAmbientOpacity(0.09);
 
       character.reset();
       character.root.position.set(playerX, groundY, playerZ);
       character.root.rotation.y = charYaw;
       character.root.scale.setScalar(1);
-
-      studentCharacter.reset();
-      studentCharacter.root.position.set(playerX, groundY, playerZ);
-      studentCharacter.root.rotation.y = charYaw;
-      studentCharacter.root.scale.setScalar(gradeCfg.characterScale);
-      if (isStudentSession) {
-        character.setVisible(false);
-      } else {
-        studentCharacter.setVisible(false);
-      }
 
       npcVisualStates.clear();
       for (const { rig, marker } of npcRigs.values()) {
@@ -3927,13 +2650,8 @@ export default function GameScene({
         rig.setVisible(false);
         marker.visible = false;
       }
-      for (const sRig of studentNpcRigs.values()) {
-        sRig.reset();
-        sRig.setVisible(false);
-        sRig.root.scale.setScalar(gradeCfg.characterScale);
-      }
 
-      setBuildingHierarchyVisible(!isStudentSession, FLOOR_RANK[startFloor]);
+      setBuildingHierarchyVisible(FLOOR_RANK[startFloor]);
 
       radio.reset();
       audio.updateSteamHiss(0);
@@ -3956,23 +2674,9 @@ export default function GameScene({
       npcDialogueGlobalLastAt = -999;
       activeNpcBubble = null;
 
-      // Reset School 1-story objects
-      school.doorPivot.rotation.y = isStudentSession && doorBreached ? -Math.PI * 0.68 : 0;
-      school.powerHandle.rotation.x = isStudentSession && flags.powerF5Off ? -0.9 : 0;
-      school.powerLedMat.color.setHex(isStudentSession && flags.powerF5Off ? 0x16a34a : 0xd92d20);
-      school.powerLedMat.emissive.setHex(isStudentSession && flags.powerF5Off ? 0x16a34a : 0xd92d20);
-      school.alarmHandle.rotation.z = 0;
-      school.alarmLedMat.color.setHex(0xf5a623);
-      school.alarmLedMat.emissive.setHex(0xf5a623);
-      school.uksBagGroup.visible = true;
-      school.mainExitLeftPivot.rotation.y = 0;
-      school.mainExitRightPivot.rotation.y = 0;
       const resetPreset = getMagnitudePreset(targetMagnitudeRef.current);
       activeRunVariant = generateRunVariation(runVariantCounter++, targetMagnitudeRef.current);
-      activeRunVariant.schoolBarricadeX = activeRunLayout.microEvents.schoolBarricadeX;
-      activeRunVariant.schoolGlassSide = activeRunLayout.microEvents.schoolGlassSide;
       arcBurstTimer = activeRunVariant.arcIntervalSec;
-      school.applyRunVariant(activeRunVariant);
       floor4.variantRubbleGroup.visible = magDiff.corridorRubbleActive;
       floor3.variantRubbleGroup.visible = magDiff.corridorRubbleActive;
       floor2.variantRubbleGroup.visible = magDiff.corridorRubbleActive;
@@ -3982,7 +2686,6 @@ export default function GameScene({
       floor2.variantRubbleGroup.position.z = Math.max(4.8, activeRunVariant.buildingRubbleZ - 0.6);
       floor1.variantRubbleGroup.position.z = activeRunVariant.buildingRubbleZ;
       for (const ct of [
-        ...school.ceilingTiles,
         ...floor4.ceilingTiles,
         ...floor3.ceilingTiles,
         ...floor2.ceilingTiles,
@@ -3993,37 +2696,10 @@ export default function GameScene({
         ct.fallen = false;
         ct.velY = 0;
       }
-      school.damageLayer.reset();
       prevActiveWallTier = 0;
       prevActiveGlassTier = 0;
-      plasterDustPoints.visible = false;
-      plasterDustMat.opacity = 0;
+      plasterDust.reset();
       radio.setMagnitudeSeverity(targetMagnitudeRef.current);
-      for (const lamp of school.swayingLamps) {
-        lamp.angleX = 0;
-        lamp.angleZ = 0;
-        lamp.velX = 0;
-        lamp.velZ = 0;
-        lamp.pivot.rotation.set(0, 0, 0);
-      }
-      for (const board of school.tiltingWalls) {
-        board.rotation.z = 0;
-      }
-      school.yardLampPivot.rotation.set(0, 0, 0);
-      for (const sp of school.dynamicProps) {
-        sp.mesh.position.copy(sp.homePos);
-        sp.mesh.rotation.copy(sp.homeRot);
-        sp.velX = 0;
-        sp.velY = 0;
-        sp.velZ = 0;
-        sp.angVelX = 0;
-        sp.angVelZ = 0;
-        sp.thrown = false;
-        sp.settled = false;
-      }
-      for (const ms of school.medkitStations) {
-        ms.group.visible = isStudentSession && ms.minMedkitCount <= resetPreset.medkitCount;
-      }
 
       // Reset Floor 5 objects
       office.officeDoorPivot.rotation.y = doorOpenAngle;
@@ -4033,7 +2709,7 @@ export default function GameScene({
       office.officeWindowShards.visible = false;
       office.damageLayer.reset();
       for (const ms of office.medkitStations) {
-        ms.group.visible = !isStudentSession && startFloor === 'floor5' && ms.minMedkitCount <= resetPreset.medkitCount;
+        ms.group.visible = startFloor === 'floor5' && ms.minMedkitCount <= resetPreset.medkitCount;
       }
       for (const dp of office.dynamicProps) {
         dp.mesh.position.copy(dp.homePos);
@@ -4053,7 +2729,7 @@ export default function GameScene({
       office.liftLockHandle.rotation.set(0, 0, 0);
       office.liftLockLedMat.color.setHex(0xd92d20);
       office.liftLockLedMat.emissive.setHex(0xd92d20);
-      office.steamEmitter.points.visible = !isStudentSession && startFloor === 'floor5';
+      office.steamEmitter.points.visible = startFloor === 'floor5';
       for (const p of office.movableProps) {
         p.mesh.position.copy(p.homePos);
         p.mesh.rotation.copy(p.homeRot);
@@ -4083,9 +2759,9 @@ export default function GameScene({
       office.elevatorDoorRight.position.z = 5.8 + 0.4;
       (office.elevatorSparkEmitter.points.material as THREE.PointsMaterial).opacity = 0;
       office.mainLight.position.set(
-        isStudentSession ? school.spawnPos.x : 0,
+        0,
         FLOOR_ELEVATION[startFloor] + 2.75,
-        isStudentSession ? school.spawnPos.z : startFloor === 'floor5' ? 0.4 : 2.2,
+        startFloor === 'floor5' ? 0.4 : 2.2,
       );
       office.mainLight.intensity = 16;
       office.emergencyLight.position.set(2.05, FLOOR_ELEVATION[startFloor] + 2.75, startFloor === 'floor5' ? 3.05 : 5.2);
@@ -4097,7 +2773,7 @@ export default function GameScene({
       floor4.breakerHandle.rotation.x = 0;
       floor4.breakerLedMat.color.setHex(0xd92d20);
       floor4.breakerLedMat.emissive.setHex(0xd92d20);
-      floor4.breakerSparkEmitter.points.visible = !isStudentSession && FLOOR_RANK[startFloor] <= FLOOR_RANK.floor4;
+      floor4.breakerSparkEmitter.points.visible = FLOOR_RANK[startFloor] <= FLOOR_RANK.floor4;
       floor4.upsHandle.rotation.z = 0;
       floor4.upsLedMat.color.setHex(0xd92d20);
       floor4.upsLedMat.emissive.setHex(0xd92d20);
@@ -4105,39 +2781,39 @@ export default function GameScene({
       floor4.alarmLedMat.color.setHex(0xf5a623);
       floor4.alarmLedMat.emissive.setHex(0xf5a623);
       for (const ms of floor4.medkitStations) {
-        ms.group.visible = !isStudentSession && FLOOR_RANK[startFloor] <= FLOOR_RANK.floor4 && ms.minMedkitCount <= resetPreset.medkitCount;
+        ms.group.visible = FLOOR_RANK[startFloor] <= FLOOR_RANK.floor4 && ms.minMedkitCount <= resetPreset.medkitCount;
       }
       floor4.damageLayer.reset();
 
       // Reset Floor 3 objects
-      floor3.stoveFlameGroup.visible = !isStudentSession && FLOOR_RANK[startFloor] <= FLOOR_RANK.floor3;
-      floor3.stoveFireLight.intensity = !isStudentSession && FLOOR_RANK[startFloor] <= FLOOR_RANK.floor3 ? 2.8 : 0;
+      floor3.stoveFlameGroup.visible = FLOOR_RANK[startFloor] <= FLOOR_RANK.floor3;
+      floor3.stoveFireLight.intensity = FLOOR_RANK[startFloor] <= FLOOR_RANK.floor3 ? 2.8 : 0;
       floor3.stoveLedMat.color.setHex(0xd92d20);
       floor3.stoveLedMat.emissive.setHex(0xd92d20);
       floor3.valveWheel.rotation.z = 0;
-      floor3.steamEmitter.points.visible = !isStudentSession && FLOOR_RANK[startFloor] <= FLOOR_RANK.floor3;
+      floor3.steamEmitter.points.visible = FLOOR_RANK[startFloor] <= FLOOR_RANK.floor3;
       floor3.spillMarkGroup.visible = false;
-      floor3.spillGuideRing.visible = !isStudentSession && FLOOR_RANK[startFloor] <= FLOOR_RANK.floor3;
+      floor3.spillGuideRing.visible = FLOOR_RANK[startFloor] <= FLOOR_RANK.floor3;
       for (const ms of floor3.medkitStations) {
-        ms.group.visible = !isStudentSession && FLOOR_RANK[startFloor] <= FLOOR_RANK.floor3 && ms.minMedkitCount <= resetPreset.medkitCount;
+        ms.group.visible = FLOOR_RANK[startFloor] <= FLOOR_RANK.floor3 && ms.minMedkitCount <= resetPreset.medkitCount;
       }
       floor3.damageLayer.reset();
 
       // Reset Floor 2 objects
-      floor2.extinguisherMeshGroup.visible = !isStudentSession && FLOOR_RANK[startFloor] <= FLOOR_RANK.floor2;
-      floor2.fireGroup.visible = !isStudentSession && FLOOR_RANK[startFloor] <= FLOOR_RANK.floor2;
-      floor2.fireLight.intensity = !isStudentSession && FLOOR_RANK[startFloor] <= FLOOR_RANK.floor2 ? 5.2 : 0;
+      floor2.extinguisherMeshGroup.visible = FLOOR_RANK[startFloor] <= FLOOR_RANK.floor2;
+      floor2.fireGroup.visible = FLOOR_RANK[startFloor] <= FLOOR_RANK.floor2;
+      floor2.fireLight.intensity = FLOOR_RANK[startFloor] <= FLOOR_RANK.floor2 ? 5.2 : 0;
       floor2.mcbHandle.rotation.x = 0;
       floor2.mcbLedMat.color.setHex(0xd92d20);
       floor2.mcbLedMat.emissive.setHex(0xd92d20);
       floor2.latchHandle.rotation.z = 0;
       floor2.latchLedMat.color.setHex(0xd92d20);
       floor2.latchLedMat.emissive.setHex(0xd92d20);
-      floor2.lobbySparkLight.intensity = !isStudentSession && FLOOR_RANK[startFloor] <= FLOOR_RANK.floor2 ? 5.0 : 0;
+      floor2.lobbySparkLight.intensity = FLOOR_RANK[startFloor] <= FLOOR_RANK.floor2 ? 5.0 : 0;
       (floor2.lobbySparkEmitter.points.material as THREE.PointsMaterial).opacity =
-        !isStudentSession && FLOOR_RANK[startFloor] <= FLOOR_RANK.floor2 ? 0.9 : 0;
+        FLOOR_RANK[startFloor] <= FLOOR_RANK.floor2 ? 0.9 : 0;
       for (const ms of floor2.medkitStations) {
-        ms.group.visible = !isStudentSession && FLOOR_RANK[startFloor] <= FLOOR_RANK.floor2 && ms.minMedkitCount <= resetPreset.medkitCount;
+        ms.group.visible = FLOOR_RANK[startFloor] <= FLOOR_RANK.floor2 && ms.minMedkitCount <= resetPreset.medkitCount;
       }
       floor2.damageLayer.reset();
 
@@ -4149,28 +2825,22 @@ export default function GameScene({
       floor1.mainExitLeftPivot.rotation.y = 0;
       floor1.mainExitRightPivot.rotation.y = 0;
       for (const ms of floor1.medkitStations) {
-        ms.group.visible = !isStudentSession && ms.minMedkitCount <= resetPreset.medkitCount;
+        ms.group.visible = ms.minMedkitCount <= resetPreset.medkitCount;
       }
       floor1.damageLayer.reset();
       floor1.wireBarrierGroup.visible = false;
       floor1.wireBarrierGuideRing.visible = true;
 
-      for (const d of debrisPool) {
-        d.active = false;
-        d.mesh.visible = false;
-        d.ring.visible = false;
-      }
+      debrisPool.resetAll();
 
-      fog.density = isStudentSession ? 0.012 : 0.024;
-      fog.color.setHex(isStudentSession ? 0x1e2c3e : 0x161d28);
-      hemiLight.intensity = isStudentSession ? 0.88 : 0.62;
+      fog.density = 0.024;
+      fog.color.setHex(0x161d28);
+      hemiLight.intensity = 0.62;
       if (healthBarRef.current) healthBarRef.current.style.transform = 'scaleX(1)';
       if (damageVignetteRef.current) damageVignetteRef.current.style.opacity = '0';
 
       if (modeRef.current === 'playing' && !briefingPausedRef.current) {
-        if (isStudentSession) {
-          radio.broadcast(RADIO_MESSAGES.schoolStart, 'info', 'chime', 7000);
-        } else if (startFloor === 'floor3') {
+        if (startFloor === 'floor3') {
           radio.broadcast(RADIO_MESSAGES.floor3Entry, 'info', 'chime', 7000);
         } else if (startFloor === 'floor1') {
           radio.broadcast(RADIO_MESSAGES.floor1Entry, 'info', 'chime', 7000);
@@ -4256,11 +2926,6 @@ export default function GameScene({
     }
 
     const getPlayerArea = (floor: FloorId, x: number, z: number): PlayerArea => {
-      if (isStudentSession) {
-        if (x < school.mainExitDoorLineX) return 'courtyard';
-        if (Math.abs(z) <= 1.8) return 'corridor';
-        return 'office';
-      }
       if (floor === 'floor1') {
         return x < floor1.mainExitDoorLineX ? 'courtyard' : 'lobby';
       }
@@ -4277,8 +2942,6 @@ export default function GameScene({
 
     const spawnDebris = (quakeIntensity: number, floor: FloorId, area: PlayerArea, allowFacade = false) => {
       if (area === 'courtyard' && !allowFacade) return;
-      const slot = debrisPool.find((d) => !d.active);
-      if (!slot) return;
 
       const elev = FLOOR_ELEVATION[floor];
       let sx = playerX + (Math.random() - 0.5) * 2.2;
@@ -4310,39 +2973,17 @@ export default function GameScene({
         }
       }
 
-      slot.active = true;
-      slot.telegraph = 0.78;
-      slot.x = sx;
-      slot.z = sz;
-      slot.floorY = elev;
-      slot.y = elev + spawnRelY;
-      slot.vy = 0;
-      slot.rotSpeedX = (Math.random() - 0.5) * 6;
-      slot.rotSpeedZ = (Math.random() - 0.5) * 6;
       const preset = getMagnitudePreset(targetMagnitudeRef.current);
       const baseDmg = floor === 'floor5' && area === 'office' ? 14 + Math.round(quakeIntensity * 12) : 12;
-      slot.damage = Math.max(4, Math.round(baseDmg * preset.damageScale));
+      const damage = Math.max(4, Math.round(baseDmg * preset.damageScale));
 
-      slot.mesh.position.set(sx, slot.y, sz);
-      slot.mesh.visible = false;
-      slot.ring.position.set(sx, elev + 0.028, sz);
-      slot.ring.visible = true;
-      (slot.ring.material as THREE.MeshBasicMaterial).opacity = 0.55;
-      audio.playConcreteCrack();
+      if (debrisPool.spawnAt(sx, sz, elev, spawnRelY, damage)) {
+        audio.playConcreteCrack();
+      }
     };
 
     const countHazards = (scenId: ScenarioId) => {
       const magDiff = getMagnitudeTaskDifficulty(targetMagnitudeRef.current);
-      if (isStudentSession) {
-        const powerActive = magDiff.schoolPowerTaskActive;
-        return {
-          cleared:
-            (powerActive && flags.powerF5Off ? 1 : 0) +
-            (flags.hasGoBag ? 1 : 0) +
-            (flags.alarmF4Pulled ? 1 : 0),
-          total: 2 + (powerActive ? 1 : 0),
-        };
-      }
       if (scenId === 'chapter1') {
         const liftActive = magDiff.buildingLiftLockActive;
         const upsActive = magDiff.buildingUpsTaskActive;
@@ -4417,17 +3058,6 @@ export default function GameScene({
       const scenId = scenarioIdRef.current;
       const hz = countHazards(scenId);
       const savedCount = npcs.filter((n) => n.status !== 'trapped' && n.hp > 0).length;
-      if (isStudentSession) {
-        return {
-          dropCoverHold: holdCoverTime >= 0.8 || coveredHazardTime >= 1.8 || flags.evacuationOpen,
-          stayedInsideDuringPeak: !exitedDuringPeak,
-          protectedDuringAftershock: true,
-          avoidedElevator: true,
-          neutralizedHazards: hz.cleared >= Math.min(2, hz.total),
-          rescuedSurvivors: npcs.length === 0 || savedCount >= 1,
-          reachedAssemblyPoint: completed,
-        };
-      }
       const dropOk =
         scenId === 'chapter2' || scenId === 'chapter3'
           ? aftershockProtectTime >= 0.6 || holdCoverTime >= 0.6 || coveredHazardTime >= 1.2
@@ -4457,7 +3087,6 @@ export default function GameScene({
           }
         }
       }
-      // Immediately silence all game SFX, loops, radio queue, and Web Speech when run ends
       audio.stopAll(true);
       radio.setActive(false);
       const checklist = buildChecklist(completed);
@@ -4466,19 +3095,11 @@ export default function GameScene({
       const hz = countHazards(scenId);
       const npcsSaved = npcs.filter((n) => n.status !== 'trapped' && n.hp > 0).length;
 
-      const { score, grade, rank } = isStudentSession
-        ? computeStudentSafetyScore(checklist, {
-            completed,
-            npcsSaved,
-            npcsTotal: npcs.length,
-            quizCorrect,
-            quizTotal,
-          })
-        : computeSafetyScore(checklist, {
-            completed,
-            finalHealth: finalHp,
-            finalFocus: finalFocusVal,
-          });
+      const { score, grade, rank } = computeSafetyScore(checklist, {
+        completed,
+        finalHealth: finalHp,
+        finalFocus: finalFocusVal,
+      });
 
       const npc1Entry = npcs.find((n) => n.id === 'npc-1');
       const npc1Saved = npc1Entry
@@ -4501,9 +3122,7 @@ export default function GameScene({
         npcsTotal: npcs.length,
         completed,
       };
-      const decisionLog = isStudentSession
-        ? buildStudentDecisionLog(decisionInput)
-        : buildDecisionLog(decisionInput);
+      const decisionLog = buildDecisionLog(decisionInput);
 
       const timeAttackLimitSec =
         getChallengeModeConfig('time_attack').timeLimitSec ?? 420;
@@ -4512,9 +3131,10 @@ export default function GameScene({
           ? Math.round(Math.min(15, (timeRemaining / timeAttackLimitSec) * 15))
           : 0;
       const quizBonus = Math.min(10, quizCorrect * 2);
-      const totalScore = isStudentSession
-        ? score
-        : Math.min(100, Math.max(score, Math.min(100, score + Math.min(12, roleBonus + timeBonus + quizBonus))));
+      const totalScore = Math.min(
+        100,
+        Math.max(score, Math.min(100, score + Math.min(12, roleBonus + timeBonus + quizBonus))),
+      );
 
       const stats: RunStats = {
         scenarioId: scenId,
@@ -4523,9 +3143,9 @@ export default function GameScene({
         shelterAccuracy: calculateShelterAccuracy(coveredHazardTime, totalHazardTime),
         damageTaken,
         hitsTaken,
-        finalHealth: isStudentSession ? 100 : finalHp,
-        finalFocus: isStudentSession ? 100 : finalFocusVal,
-        minFocus: isStudentSession ? 100 : Math.round(minFocus),
+        finalHealth: finalHp,
+        finalFocus: finalFocusVal,
+        minFocus: Math.round(minFocus),
         completed,
         safetyScore: totalScore,
         safetyRank: rank,
@@ -4539,7 +3159,7 @@ export default function GameScene({
         checklist,
         decisionLog,
         challengeMode: challengeModeRef.current,
-        studentGrade: isStudentSession ? studentGradeRef.current : undefined,
+        studentGrade: undefined,
         quizCorrect,
         quizTotal,
         roleBonus,
@@ -4549,10 +3169,9 @@ export default function GameScene({
         timeline: timelineEvents,
         splitTimes,
         distanceTraveled: Math.round(distanceTraveled),
-        hazardMap: buildBuildingHazardMap(flags, isStudentSession),
+        hazardMap: buildBuildingHazardMap(flags, false),
         routeReplay: (() => {
-          const replayMode = isStudentSession ? 'student' : 'building';
-          const fin = projectWorldToMapNorm(replayMode, playerX, playerZ, activeFloor);
+          const fin = projectWorldToMapNorm('building', playerX, playerZ, activeFloor);
           const simDur = Math.max(1, Math.round(elapsed));
           const finalPts = recordRoutePoint(routePoints, {
             t: simDur,
@@ -4561,13 +3180,11 @@ export default function GameScene({
             floor: activeFloor,
             kind: 'finish',
           });
-          const relevantDyn = buildingDynVisuals.filter((it) =>
-            isStudentSession ? it.ev.scene === 'school' : it.ev.scene === 'building',
-          );
+          const relevantDyn = buildingDynVisuals.filter((it) => it.ev.scene === 'building');
           const detours: RouteDetourSummary[] = relevantDyn.map((item) => {
-            const bn = projectWorldToMapNorm(replayMode, item.cx, item.cz, item.ev.floor);
+            const bn = projectWorldToMapNorm('building', item.cx, item.cz, item.ev.floor);
             const dn = projectWorldToMapNorm(
-              replayMode,
+              'building',
               item.ev.detourWaypoint.x,
               item.ev.detourWaypoint.z,
               item.ev.floor,
@@ -4579,9 +3196,7 @@ export default function GameScene({
               normY: bn.normY,
               detourNormX: dn.normX,
               detourNormY: dn.normY,
-              floorLabel: isStudentSession
-                ? 'Koridor Sekolah'
-                : FLOOR_LABELS[item.ev.floor ?? 'floor4'],
+              floorLabel: FLOOR_LABELS[item.ev.floor ?? 'floor4'],
               triggered: item.ev.state !== 'armed',
               bypassedCleanly:
                 bypassedBuildingDetours.has(item.ev.id) || Boolean(item.ev.valveCleared),
@@ -4590,7 +3205,7 @@ export default function GameScene({
             };
           });
           return {
-            mode: replayMode,
+            mode: 'building',
             durationSec: simDur,
             points: finalPts,
             mistakes: routeMistakes,
@@ -4620,8 +3235,7 @@ export default function GameScene({
         dedupeWindowSec,
       );
       if (kind === 'mistake') {
-        const replayMode = isStudentSession ? 'student' : 'building';
-        const mp = projectWorldToMapNorm(replayMode, playerX, playerZ, activeFloor);
+        const mp = projectWorldToMapNorm('building', playerX, playerZ, activeFloor);
         const resM = recordRouteMistakeWithTrail(
           routeMistakes,
           routePoints,
@@ -4630,7 +3244,7 @@ export default function GameScene({
             t: elapsed,
             normX: mp.normX,
             normY: mp.normY,
-            floorLabel: isStudentSession ? 'Sekolah' : FLOOR_LABELS[activeFloor],
+            floorLabel: FLOOR_LABELS[activeFloor],
             kind: title.toLowerCase().includes('lift')
               ? 'hazard'
               : title.toLowerCase().includes('api') || title.toLowerCase().includes('listrik')
@@ -4649,17 +3263,12 @@ export default function GameScene({
     };
 
     const addFocus = (delta: number) => {
-      if (isStudentSession) return;
       focus = THREE.MathUtils.clamp(focus + delta, 0, 100);
       if (focus < minFocus) minFocus = focus;
     };
 
     const applyDamage = (amount: number, strong = true) => {
       if (amount <= 0 || ended) return;
-      if (isStudentSession) {
-        trauma = Math.min(0.32, trauma + (strong ? 0.16 : 0.08));
-        return;
-      }
       health = Math.max(0, health - amount);
       damageTaken += amount;
       hitsTaken += 1;
@@ -4691,9 +3300,7 @@ export default function GameScene({
         return;
       }
       if (code === 'KeyV' && !e.repeat && activePlay) {
-        if (!workActive) {
-          callbacksRef.current.onToggleCameraMode();
-        }
+        callbacksRef.current.onToggleCameraMode();
         return;
       }
       if (activePlay && (code === 'Equal' || code === 'NumpadAdd')) {
@@ -4712,6 +3319,9 @@ export default function GameScene({
         return;
       }
       if ((code === 'Escape' || code === 'KeyP') && !e.repeat) {
+        if (hasBlockingOverlayModal() || isInteractiveFormElement(e.target)) {
+          return;
+        }
         if (
           (modeRef.current === 'playing' && !briefingPausedRef.current) ||
           modeRef.current === 'paused'
@@ -4720,7 +3330,14 @@ export default function GameScene({
         }
         return;
       }
-      if (code === 'KeyR' && !e.repeat && modeRef.current !== 'title' && !briefingPausedRef.current) {
+      if (
+        code === 'KeyR' &&
+        !e.repeat &&
+        modeRef.current !== 'title' &&
+        !briefingPausedRef.current &&
+        !hasBlockingOverlayModal() &&
+        !isInteractiveFormElement(e.target)
+      ) {
         callbacksRef.current.onRequestRestart();
         return;
       }
@@ -4826,8 +3443,6 @@ export default function GameScene({
       camSnapped = true;
     };
 
-    let targetCamZoom = 1.12;
-    let camZoom = 1.12;
     let isPinchingZoom = false;
     let pinchLastDist = 0;
 
@@ -4911,35 +3526,12 @@ export default function GameScene({
 
     let lastTime = performance.now();
     let rafId = 0;
-    let timerId = 0;
     let softwareStaticRendered = false;
     let softwareTitleStaticKey = '';
 
-    function afterDraw(cb: () => void) {
-      const gl = renderer.getContext() as WebGL2RenderingContext;
-      if (gl && typeof gl.fenceSync === 'function') {
-        const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-        gl.flush();
-        let polls = 0;
-        const poll = () => {
-          if (disposed) {
-            if (sync) gl.deleteSync(sync);
-            return;
-          }
-          polls += 1;
-          const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
-          if (state === gl.UNSIGNALED && polls < 25) {
-            timerId = window.setTimeout(poll, 25);
-          } else {
-            if (sync) gl.deleteSync(sync);
-            timerId = window.setTimeout(cb, 200);
-          }
-        };
-        timerId = window.setTimeout(poll, 25);
-      } else {
-        timerId = window.setTimeout(cb, 200);
-      }
-    }
+    const afterDrawPacer = createAfterDrawPacer(renderer, () => disposed);
+
+    let lastAudioShouldPause: boolean | null = null;
 
     const tick = () => {
       if (disposed) return;
@@ -4950,21 +3542,7 @@ export default function GameScene({
       const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
       totalTime += dt;
 
-      if (!isSoftwareGl && rawDt > 0.001 && rawDt < 0.12) {
-        ewmaFrameMs = ewmaFrameMs * 0.94 + rawDt * 1000 * 0.06;
-        dprAdjustCooldown -= dt;
-        if (dprAdjustCooldown <= 0) {
-          if (ewmaFrameMs > 28 && currentDpr > minAdaptiveDpr) {
-            currentDpr = Math.max(minAdaptiveDpr, Number((currentDpr - 0.15).toFixed(2)));
-            renderer.setPixelRatio(currentDpr);
-            dprAdjustCooldown = 4.0;
-          } else if (ewmaFrameMs < 18 && currentDpr < baseMaxDpr) {
-            currentDpr = Math.min(baseMaxDpr, Number((currentDpr + 0.1).toFixed(2)));
-            renderer.setPixelRatio(currentDpr);
-            dprAdjustCooldown = 6.0;
-          }
-        }
-      }
+      dprCtrl.step(rawDt, dt, renderer);
 
       const currentMode = modeRef.current;
       const isBriefing = currentMode === 'playing' && briefingPausedRef.current;
@@ -4975,70 +3553,44 @@ export default function GameScene({
         currentMode === 'gameover' ||
         ended ||
         isBriefing;
-      audio.setPaused(audioShouldPause);
-
-      // Incrementally pre-upload queued GLB/PBR textures so newly revealed floors never hitch
-      if (pendingGpuTextures.length > 0 && !isSoftwareGl) {
-        const uploadBudget = currentMode === 'title' || isBriefing ? 8 : 4;
-        for (let u = 0; u < uploadBudget && pendingGpuTextures.length > 0; u++) {
-          const tex = pendingGpuTextures.shift()!;
-          try {
-            renderer.initTexture(tex);
-          } catch {
-            // Ignore disposed or unsupported texture uploads
-          }
-        }
+      if (audioShouldPause !== lastAudioShouldPause) {
+        lastAudioShouldPause = audioShouldPause;
+        audio.setPaused(audioShouldPause);
       }
 
-      // Progressive time-sliced shader warmup (mode-aware so both Mode Anak and 5-floor building pre-compile cleanly)
-      const isTitleStudentView = currentMode === 'title' && challengeModeRef.current === 'student';
-      const activeStudentFlag = currentMode === 'title' ? isTitleStudentView : isStudentSession;
-      const activePropsQueued = activeStudentFlag ? schoolPropsQueued : officePropsQueued;
-      const activePropsDone = activeStudentFlag ? schoolPropsDone : officePropsDone;
-      const activePropsTotal = activeStudentFlag ? schoolPropsTotal : officePropsTotal;
-      const waitingSecondaryWarmup = activeStudentFlag
-        ? waitingSecondaryForStudentChars
-        : waitingSecondaryForAdultChars;
+      // Incrementally pre-upload queued GLB/PBR textures so newly revealed floors never hitch
+      if (!isSoftwareGl) {
+        texWarmup.flushBatch(renderer, currentMode === 'title' || isBriefing ? 8 : 4);
+      }
+
+      // Progressive time-sliced shader warmup across the 5-story building
       if (
         !fullSceneCompiled &&
         !isSoftwareGl &&
         loadInitComplete &&
-        !waitingSecondaryWarmup &&
-        envQueued &&
-        envDone >= envTotal &&
-        activePropsQueued &&
-        activePropsDone >= activePropsTotal &&
-        pendingGpuTextures.length === 0 &&
+        !waitingSecondaryForAdultChars &&
+        matKit.isEnvQueued() &&
+        matKit.getEnvDone() >= envTotal &&
+        officePropsQueued &&
+        officePropsDone >= officePropsTotal &&
+        texWarmup.pendingCount() === 0 &&
         (currentMode === 'title' || isBriefing)
       ) {
-        if (activeStudentFlag) {
-          const prevVisible = school.schoolGroup.visible;
-          school.schoolGroup.visible = true;
+        if (warmupFloorCursor < floorGroupList.length) {
+          const targetGroup = floorGroupList[warmupFloorCursor];
+          const prevVisible = targetGroup.visible;
+          targetGroup.visible = true;
           try {
             renderer.compile(scene, camera);
           } catch {
             // Safe fallback if driver rejects compile pass
           }
-          school.schoolGroup.visible = prevVisible;
+          targetGroup.visible = prevVisible;
+          warmupFloorCursor += 1;
+        }
+        if (warmupFloorCursor >= floorGroupList.length) {
           fullSceneCompiled = true;
           lastCullRank = -1;
-        } else {
-          if (warmupFloorCursor < floorGroupList.length) {
-            const targetGroup = floorGroupList[warmupFloorCursor];
-            const prevVisible = targetGroup.visible;
-            targetGroup.visible = true;
-            try {
-              renderer.compile(scene, camera);
-            } catch {
-              // Safe fallback if driver rejects compile pass
-            }
-            targetGroup.visible = prevVisible;
-            warmupFloorCursor += 1;
-          }
-          if (warmupFloorCursor >= floorGroupList.length) {
-            fullSceneCompiled = true;
-            lastCullRank = -1;
-          }
         }
       }
 
@@ -5053,107 +3605,59 @@ export default function GameScene({
         cullFloor = activeFloor;
       }
 
-      // Cull non-adjacent floors (only distant 2+ floors away) WITHOUT toggling PointLight.visible!
-      // Toggling PointLight.visible changes NUM_POINT_LIGHTS and forces a full WebGL shader recompile hitch on floor change.
-      if (activeStudentFlag !== lastTitleStudentMode) {
-        lastTitleStudentMode = activeStudentFlag;
-        lastCullRank = -1;
-        warmupFloorCursor = 0;
-        fullSceneCompiled = false;
-        if (activeStudentFlag) {
-          ensureStudentCharsLoaded();
-          if (!waitingSecondaryForStudentChars) {
-            kickOffEnvironmentAssets();
-            ensureSchoolAssetsQueued();
-          }
-        } else {
-          ensureAdultCharsLoaded();
-          if (!waitingSecondaryForAdultChars) {
-            kickOffEnvironmentAssets();
-            ensureOfficeAssetsQueued();
-          }
-        }
-        scheduleAssetProgress();
-      }
+      // Cull non-adjacent floors (only distant 2+ floors away) WITHOUT toggling PointLight.visible
       const cullRank = currentMode === 'title' ? FLOOR_RANK.floor5 : FLOOR_RANK[cullFloor];
       if (cullRank !== lastCullRank) {
         lastCullRank = cullRank;
-        setBuildingHierarchyVisible(!activeStudentFlag, cullRank);
+        setBuildingHierarchyVisible(cullRank);
       }
-      // Control distant point lights via intensity = 0 (already handled below) so shaders never recompile
-      if (currentMode === 'title' || activeStudentFlag || activeFloor !== 'floor3' || flags.stoveF3Off) floor3.stoveFireLight.intensity = 0;
-      if (currentMode === 'title' || activeStudentFlag || activeFloor !== 'floor2' || flags.fireExtinguished) floor2.fireLight.intensity = 0;
-      if (currentMode === 'title' || activeStudentFlag || activeFloor !== 'floor2' || flags.mcbShutOff) floor2.lobbySparkLight.intensity = 0;
-      if (currentMode === 'title' || activeStudentFlag || activeFloor !== 'floor1') floor1.wireSparkLight.intensity = 0;
+      // Control distant point lights via intensity = 0 so shaders never recompile
+      if (currentMode === 'title' || activeFloor !== 'floor3' || flags.stoveF3Off) floor3.stoveFireLight.intensity = 0;
+      if (currentMode === 'title' || activeFloor !== 'floor2' || flags.fireExtinguished) floor2.fireLight.intensity = 0;
+      if (currentMode === 'title' || activeFloor !== 'floor2' || flags.mcbShutOff) floor2.lobbySparkLight.intensity = 0;
+      if (currentMode === 'title' || activeFloor !== 'floor1') floor1.wireSparkLight.intensity = 0;
 
-      if (!activeStudentFlag) {
-        office.clockMinuteHand.rotation.z = -totalTime * 0.04;
-        office.clockHourHand.rotation.z = -totalTime * 0.004 - 1.2;
-      }
+      office.clockMinuteHand.rotation.z = -totalTime * 0.04;
+      office.clockHourHand.rotation.z = -totalTime * 0.004 - 1.2;
 
       if (currentMode === 'title') {
         const sway = Math.sin(totalTime * 0.24);
-        if (isTitleStudentView) {
-          camera.position.set(
-            16.35 + sway * 0.24,
-            1.54 + Math.cos(totalTime * 0.31) * 0.04,
-            -3.55 + Math.cos(totalTime * 0.19) * 0.16,
-          );
-          _lookTarget.set(19.6, 1.15, -5.4 + sway * 0.16);
-          hemiLight.intensity = 0.96;
-          office.mainLight.position.set(19.0, 2.42, -5.8);
-          office.mainLight.intensity = 7.5;
-          school.shelterDecalMats.forEach((m) => {
-            m.opacity = 0.25;
-          });
-        } else {
-          const f5Y = FLOOR_ELEVATION.floor5;
-          const isTitleNightAftershock = challengeModeRef.current === 'night_aftershock';
-          camera.position.set(
-            1.35 + sway * 0.55,
-            f5Y + 1.62 + Math.cos(totalTime * 0.31) * 0.06,
-            2.15 + Math.cos(totalTime * 0.19) * 0.25,
-          );
-          _lookTarget.set(-0.95, f5Y + 1.05, -0.75 + sway * 0.25);
-          office.mainLight.position.set(0, f5Y + 2.75, 0.4);
-          office.mainLight.intensity = isTitleNightAftershock ? 0 : 16;
-          office.emergencyLight.position.set(2.05, f5Y + 2.75, 3.05);
-          office.emergencyLight.intensity = isTitleNightAftershock
-            ? 2.25 + Math.sin(totalTime * 2.4) * 0.35
-            : 0;
-          office.emergencyGlowMat.emissiveIntensity = isTitleNightAftershock ? 1.65 : 0.12;
-          hemiLight.intensity = isTitleNightAftershock ? 0.18 : 0.6;
-          windowRimLight.intensity = isTitleNightAftershock ? 0.14 : 0.95;
-          flashlight.intensity = 0;
-          fog.color.setHex(isTitleNightAftershock ? 0x090f1a : 0x161d28);
-        }
+        const f5Y = FLOOR_ELEVATION.floor5;
+        const isTitleNightAftershock = challengeModeRef.current === 'night_aftershock';
+        camera.position.set(
+          1.35 + sway * 0.55,
+          f5Y + 1.62 + Math.cos(totalTime * 0.31) * 0.06,
+          2.15 + Math.cos(totalTime * 0.19) * 0.25,
+        );
+        _lookTarget.set(-0.95, f5Y + 1.05, -0.75 + sway * 0.25);
+        office.mainLight.position.set(0, f5Y + 2.75, 0.4);
+        office.mainLight.intensity = isTitleNightAftershock ? 0 : 16;
+        office.emergencyLight.position.set(2.05, f5Y + 2.75, 3.05);
+        office.emergencyLight.intensity = isTitleNightAftershock
+          ? 2.25 + Math.sin(totalTime * 2.4) * 0.35
+          : 0;
+        office.emergencyGlowMat.emissiveIntensity = isTitleNightAftershock ? 1.65 : 0.12;
+        hemiLight.intensity = isTitleNightAftershock ? 0.18 : 0.6;
+        windowRimLight.intensity = isTitleNightAftershock ? 0.14 : 0.95;
+        flashlight.intensity = 0;
+        fog.color.setHex(isTitleNightAftershock ? 0x090f1a : 0x161d28);
         camera.lookAt(_lookTarget);
         audio.setPaused(true);
-        beaconGroup.visible = false;
-        interactFocusGroup.visible = false;
-        for (const c of chevronMeshes) {
-          c.mesh.visible = false;
-          c.halo.visible = false;
-        }
-        for (const r of trailRibbons) r.mesh.visible = false;
+        navVisuals.hideAll();
         office.shelterDecalMats.forEach((m) => {
           m.opacity = 0;
         });
 
-        dustMat.opacity = 0.09;
+        ambientDust.setAmbientOpacity(0.09);
         character.setVisible(false);
-        studentCharacter.setVisible(false);
         for (const { rig, marker } of npcRigs.values()) {
           rig.setVisible(false);
           marker.visible = false;
         }
-        for (const sRig of studentNpcRigs.values()) {
-          sRig.setVisible(false);
-        }
 
-        const titleKey = `${activeStudentFlag}:${challengeModeRef.current}`;
+        const titleKey = `${challengeModeRef.current}`;
         if (isSoftwareGl && softwareTitleStaticKey === titleKey && firstFrameRendered) {
-          timerId = window.setTimeout(tick, 180);
+          afterDrawPacer.scheduleDelay(tick, 180);
           return;
         }
         if (!contextLost) {
@@ -5164,7 +3668,7 @@ export default function GameScene({
           firstFrameRendered = true;
           scheduleAssetProgress();
         }
-        if (isSoftwareGl) afterDraw(tick);
+        if (isSoftwareGl) afterDrawPacer.schedule(tick);
         else rafId = requestAnimationFrame(tick);
         return;
       }
@@ -5196,24 +3700,21 @@ export default function GameScene({
       }
 
       const preset = getMagnitudePreset(targetMagnitudeRef.current);
-      const isNightAftershockMode =
-        !isStudentSession && challengeModeRef.current === 'night_aftershock';
+      const isNightAftershockMode = challengeModeRef.current === 'night_aftershock';
       const quake = evaluateScenarioQuake(
         elapsed,
-        isStudentSession ? 'campaign' : scenId,
+        scenId,
         preset.value,
         challengeModeRef.current,
       );
       const activePhase: QuakePhase = workActive ? 'seated_work' : quake.phase;
-      const activePowerState = isStudentSession
-        ? 'on'
-        : isNightAftershockMode
-          ? 'emergency'
-          : workActive
-            ? workPreTremorFired
-              ? 'flicker'
-              : 'on'
-            : quake.powerState;
+      const activePowerState = isNightAftershockMode
+        ? 'emergency'
+        : workActive
+          ? workPreTremorFired
+            ? 'flicker'
+            : 'on'
+          : quake.powerState;
       const preTremorRatio =
         workActive && workPreTremorFired
           ? THREE.MathUtils.clamp((workElapsed - 50) / 10, 0, 1)
@@ -5228,27 +3729,13 @@ export default function GameScene({
       if (quake.evacuationOpen) flags.evacuationOpen = true;
       if (baseMagnitude > peakMagnitude) peakMagnitude = baseMagnitude;
 
-      if (isPlayingActive && isStudentSession) {
-        if (quake.phase === 'p_wave') {
-          radio.triggerOnce('sch_p_wave', RADIO_MESSAGES.schoolPWave, 'warning', 'chime', 7000);
-          if (!pWaveHapticFired) {
-            pWaveHapticFired = true;
-            triggerHaptic([70, 50, 70]);
-          }
-        } else if (quake.phase === 's_wave') {
-          radio.triggerOnce('sch_s_wave', RADIO_MESSAGES.schoolSWave, 'warning', 'squelch', 7500);
-          if (!sWaveHapticFired) {
-            sWaveHapticFired = true;
-            triggerHaptic([120, 50, 150]);
-          }
-        } else if (quake.evacuationOpen) {
-          radio.triggerOnce('sch_evac', RADIO_MESSAGES.schoolEvacOpen, 'safe', 'chime', 8000);
-        }
-      } else if (isPlayingActive && activeFloor === 'floor5' && !workActive) {
+      if (isPlayingActive && activeFloor === 'floor5' && !workActive) {
         if (quake.phase === 'calm') {
           radio.triggerOnce('prolog_f5', RADIO_MESSAGES.prolog, 'info', 'chime', 6500);
         } else if (quake.phase === 'p_wave') {
-          radio.triggerOnce('p_wave', formatPWaveMessage(preset.value), 'warning', 'chime', 8000);
+          const magAlert = resolveMagnitudeRadioAlert('building', preset.value);
+          radio.setMagnitudeSeverity(magAlert.tier);
+          radio.triggerOnce('p_wave', magAlert.text, 'warning', 'chime', 8000, magAlert.messageKey);
           if (!pWaveHapticFired) {
             pWaveHapticFired = true;
             triggerHaptic([80, 60, 80]);
@@ -5265,8 +3752,8 @@ export default function GameScene({
       }
 
       const touch = touchInputRef.current;
-      if (isPlayingActive && (Math.abs(touch.lookDeltaX) > 0 || Math.abs(touch.lookDeltaY) > 0)) {
-        if (!isPinchingZoom) {
+      if (Math.abs(touch.lookDeltaX) > 0 || Math.abs(touch.lookDeltaY) > 0) {
+        if (isPlayingActive && !isPinchingZoom) {
           yaw -= touch.lookDeltaX * 0.0045;
           pitch = THREE.MathUtils.clamp(pitch - touch.lookDeltaY * 0.0045, -1.12, 1.05);
           if (workActive) {
@@ -5324,10 +3811,9 @@ export default function GameScene({
       }
 
       const area = getPlayerArea(activeFloor, playerX, playerZ);
-      const inShelter = isStudentSession
-        ? isPointUnderShelter(playerX, playerZ, isCrouching, school.shelters, 0.12, groundY)
-        : activeFloor === 'floor5' &&
-          isPointUnderShelter(playerX, playerZ, isCrouching, office.shelters, 0.12, groundY);
+      const inShelter =
+        activeFloor === 'floor5' &&
+        isPointUnderShelter(playerX, playerZ, isCrouching, office.shelters, 0.12, groundY);
       const isHoldingOn = inShelter && holdKeyPressed;
       const isProtectingHead = holdKeyPressed && !inShelter && area !== 'courtyard';
 
@@ -5408,8 +3894,7 @@ export default function GameScene({
               valveSpinAngle += dt * 7.5;
               floor3.valveWheel.rotation.z = valveSpinAngle;
             } else if (node.type === 'power_panel_f5') {
-              if (isStudentSession) school.powerHandle.rotation.x = -0.95 * node.progress;
-              else office.powerPanelHandle.rotation.x = -0.95 * node.progress;
+              office.powerPanelHandle.rotation.x = -0.95 * node.progress;
             } else if (node.type === 'lift_lock_f5') {
               office.liftLockHandle.rotation.x = -0.85 * node.progress;
             } else if (node.type === 'breaker_f4') {
@@ -5417,8 +3902,7 @@ export default function GameScene({
             } else if (node.type === 'ups_f4') {
               floor4.upsHandle.rotation.z = -0.85 * node.progress;
             } else if (node.type === 'alarm_pull_f4') {
-              if (isStudentSession) school.alarmHandle.rotation.z = -0.65 * node.progress;
-              else floor4.alarmHandle.rotation.z = -0.65 * node.progress;
+              floor4.alarmHandle.rotation.z = -0.65 * node.progress;
             } else if (node.type === 'mcb_breaker') {
               floor2.mcbHandle.rotation.x = 0.85 * node.progress;
             } else if (node.type === 'door_latch_f2') {
@@ -5447,19 +3931,13 @@ export default function GameScene({
                   }
                 }
               }
-              if (node.progress < 0.14) {
-                medkitStepPlayed.delete(`${node.id}:0`);
-                medkitStepPlayed.delete(`${node.id}:1`);
-              } else {
-                if (node.progress >= 0.28 && !medkitStepPlayed.has(`${node.id}:0`)) {
-                  medkitStepPlayed.add(`${node.id}:0`);
-                  audio.playMedkitApplyStep(0, medPan);
-                }
-                if (node.progress >= 0.72 && !medkitStepPlayed.has(`${node.id}:1`)) {
-                  medkitStepPlayed.add(`${node.id}:1`);
-                  audio.playMedkitApplyStep(1, medPan);
-                }
-              }
+              stepMedkitHoldAudioState({
+                progress: node.progress,
+                nodeId: node.id,
+                playedSteps: medkitStepPlayed,
+                pan: medPan,
+                playStep: (stepIdx, pan) => audio.playMedkitApplyStep(stepIdx, pan),
+              });
             } else if ((node.type === 'npc_assist' || node.type === 'npc_rescue') && node.npcId) {
               const curP = npcPanicLevels.get(node.npcId) ?? 65;
               npcPanicLevels.set(node.npcId, Math.max(12, curP - 28 * dt));
@@ -5468,19 +3946,13 @@ export default function GameScene({
                 const assistPan = assistTarget
                   ? computeSpatialAudioPan(playerX, playerZ, charYaw, assistTarget.x, assistTarget.z)
                   : 0;
-                if (node.progress < 0.14) {
-                  medkitStepPlayed.delete(`${node.id}:0`);
-                  medkitStepPlayed.delete(`${node.id}:1`);
-                } else {
-                  if (node.progress >= 0.28 && !medkitStepPlayed.has(`${node.id}:0`)) {
-                    medkitStepPlayed.add(`${node.id}:0`);
-                    audio.playMedkitApplyStep(0, assistPan);
-                  }
-                  if (node.progress >= 0.72 && !medkitStepPlayed.has(`${node.id}:1`)) {
-                    medkitStepPlayed.add(`${node.id}:1`);
-                    audio.playMedkitApplyStep(1, assistPan);
-                  }
-                }
+                stepMedkitHoldAudioState({
+                  progress: node.progress,
+                  nodeId: node.id,
+                  playedSteps: medkitStepPlayed,
+                  pan: assistPan,
+                  playStep: (stepIdx, pan) => audio.playMedkitApplyStep(stepIdx, pan),
+                });
               }
             }
           }
@@ -5492,17 +3964,13 @@ export default function GameScene({
               doorBreached = true;
               if (callbacksRef.current.onQuizTrigger && !quizzedFloors.has('floor5')) {
                 quizzedFloors.add('floor5');
-                window.setTimeout(() => {
-                  if (!disposed && !ended && modeRef.current === 'playing') {
-                    callbacksRef.current.onQuizTrigger?.('floor5');
-                  }
-                }, 340);
+                scheduleQuizTrigger('floor5');
               }
               doorBreachProgress = 1;
               audio.playDoorSlam();
               audio.playLightRubbleScatter(0.8, 0, 'gravel');
-              trauma = Math.min(1, trauma + (isStudentSession ? 0.25 : 0.72));
-              if (!isStudentSession) emitBreachDust(isMobile ? 24 : 48, 1.85);
+              trauma = Math.min(1, trauma + 0.72);
+              emitBreachDust(isMobile ? 24 : 48, 1.85);
               triggerHaptic([140, 45, 110]);
               recordTimeline('milestone', node.label, 'Pintu darurat dibuka setelah guncangan mereda', 2);
             } else if (node.type === 'hazard_spot') {
@@ -5528,17 +3996,10 @@ export default function GameScene({
             } else if (node.type === 'power_panel_f5') {
               flags.powerF5Off = true;
               addFocus(6);
-              if (isStudentSession) {
-                school.powerHandle.rotation.x = -0.95;
-                school.powerLedMat.color.setHex(0x009b4d);
-                school.powerLedMat.emissive.setHex(0x009b4d);
-                radio.broadcast(RADIO_MESSAGES.schoolPowerOff, 'safe', 'chime', 5500);
-              } else {
-                office.powerPanelHandle.rotation.x = -0.95;
-                office.powerPanelLedMat.color.setHex(0x009b4d);
-                office.powerPanelLedMat.emissive.setHex(0x009b4d);
-                radio.broadcast(RADIO_MESSAGES.powerF5Off, 'safe', 'chime', 5500);
-              }
+              office.powerPanelHandle.rotation.x = -0.95;
+              office.powerPanelLedMat.color.setHex(0x009b4d);
+              office.powerPanelLedMat.emissive.setHex(0x009b4d);
+              radio.broadcast(RADIO_MESSAGES.powerF5Off, 'safe', 'chime', 5500);
               audio.playBreakerClunk();
               triggerHaptic(85);
               recordTimeline('milestone', node.label, 'Arus listrik koridor diputus untuk cegah korsleting', 2);
@@ -5577,22 +4038,11 @@ export default function GameScene({
             } else if (node.type === 'alarm_pull_f4') {
               flags.alarmF4Pulled = true;
               addFocus(6);
-              if (isStudentSession) {
-                school.alarmHandle.rotation.z = -0.65;
-                school.alarmLedMat.color.setHex(0x009b4d);
-                school.alarmLedMat.emissive.setHex(0x009b4d);
-                radio.broadcast(RADIO_MESSAGES.schoolAlarmDone, 'safe', 'chime', 5500);
-              } else {
-                floor4.alarmHandle.rotation.z = -0.65;
-                floor4.alarmLedMat.color.setHex(0x009b4d);
-                floor4.alarmLedMat.emissive.setHex(0x009b4d);
-                radio.broadcast(RADIO_MESSAGES.alarmF4Pulled, 'safe', 'chime', 5500);
-              }
-              audio.playEvacuationSirenBurst(
-                4.5,
-                0,
-                isStudentSession ? 'school_bell' : 'klaxon_pulse',
-              );
+              floor4.alarmHandle.rotation.z = -0.65;
+              floor4.alarmLedMat.color.setHex(0x009b4d);
+              floor4.alarmLedMat.emissive.setHex(0x009b4d);
+              radio.broadcast(RADIO_MESSAGES.alarmF4Pulled, 'safe', 'chime', 5500);
+              audio.playEvacuationSirenBurst(4.5, 0, 'klaxon_pulse');
               triggerHaptic([80, 40, 80]);
               recordTimeline('milestone', node.label, 'Bel evakuasi dibunyikan untuk seluruh area', 2);
             } else if (node.type === 'stove_f3') {
@@ -5671,30 +4121,17 @@ export default function GameScene({
             } else if (node.type === 'go_bag') {
               flags.hasGoBag = true;
               addFocus(8);
-              if (isStudentSession) {
-                school.uksBagGroup.visible = false;
-                radio.broadcast(RADIO_MESSAGES.schoolUksPicked, 'safe', 'chime', 5500);
-              } else {
-                floor1.goBagGroup.visible = false;
-                radio.broadcast(RADIO_MESSAGES.goBagPicked, 'safe', 'chime', 5500);
-              }
+              floor1.goBagGroup.visible = false;
+              radio.broadcast(RADIO_MESSAGES.goBagPicked, 'safe', 'chime', 5500);
               audio.playNpcRescueChime();
               triggerHaptic(65);
               recordTimeline('prep', node.label, 'Perlengkapan darurat & P3K dibawa saat evakuasi', 2);
             } else if (node.type === 'main_exit_door') {
               flags.mainDoorOpened = true;
               audio.playDoorSlam();
-              trauma = Math.min(1, trauma + (isStudentSession ? 0.12 : 0.35));
+              trauma = Math.min(1, trauma + 0.35);
               triggerHaptic([100, 40, 80]);
               recordTimeline('milestone', node.label, 'Berhasil keluar dari gedung menuju area halaman', 2);
-              if (isStudentSession && callbacksRef.current.onQuizTrigger && !quizzedFloors.has('floor1')) {
-                quizzedFloors.add('floor1');
-                window.setTimeout(() => {
-                  if (!disposed && !ended && modeRef.current === 'playing') {
-                    callbacksRef.current.onQuizTrigger?.('floor1');
-                  }
-                }, 340);
-              }
             } else if (node.type === 'wire_barrier_f1') {
               flags.wireBarrierF1 = true;
               addFocus(8);
@@ -5745,23 +4182,18 @@ export default function GameScene({
               if (healthBarRef.current) {
                 healthBarRef.current.style.transform = `scaleX(${Math.max(0, health / 100)})`;
               }
-              if (isStudentSession) {
-                const ms = school.medkitStations.find((s) => s.id === node.id);
-                if (ms) ms.group.visible = false;
-              } else {
-                const bStations =
-                  node.floor === 'floor5'
-                    ? office.medkitStations
-                    : node.floor === 'floor4'
-                      ? floor4.medkitStations
-                      : node.floor === 'floor3'
-                        ? floor3.medkitStations
-                        : node.floor === 'floor2'
-                          ? floor2.medkitStations
-                          : floor1.medkitStations;
-                const ms = bStations.find((s) => s.id === node.id);
-                if (ms) ms.group.visible = false;
-              }
+              const bStations =
+                node.floor === 'floor5'
+                  ? office.medkitStations
+                  : node.floor === 'floor4'
+                    ? floor4.medkitStations
+                    : node.floor === 'floor3'
+                      ? floor3.medkitStations
+                      : node.floor === 'floor2'
+                        ? floor2.medkitStations
+                        : floor1.medkitStations;
+              const ms = bStations.find((s) => s.id === node.id);
+              if (ms) ms.group.visible = false;
               const medPan = relievedSpeaker
                 ? computeSpatialAudioPan(playerX, playerZ, charYaw, relievedSpeaker.x, relievedSpeaker.z)
                 : 0;
@@ -5853,7 +4285,7 @@ export default function GameScene({
                 actionPulseDur = 0.95;
                 actionPulseTimer = 0.95;
                 radio.broadcast(
-                  isStudentSession ? RADIO_MESSAGES.schoolNpcJoined : RADIO_MESSAGES.npcJoined,
+                  RADIO_MESSAGES.npcJoined,
                   'safe',
                   'chime',
                   5000,
@@ -5874,26 +4306,17 @@ export default function GameScene({
         }
       }
 
-      // Smoothly animate jammed classroom/office door & main exit double doors
+      // Smoothly animate jammed office door & main exit double doors
       const targetDoorAngle = doorBreached ? -Math.PI * 0.68 : -doorBreachProgress * 0.14;
       doorOpenAngle = THREE.MathUtils.damp(doorOpenAngle, targetDoorAngle, 4.5, dt);
-      if (isStudentSession) {
-        school.doorPivot.rotation.y = doorOpenAngle;
-      } else {
-        office.officeDoorPivot.rotation.y = doorOpenAngle;
-      }
+      office.officeDoorPivot.rotation.y = doorOpenAngle;
 
       const targetMainAngle = flags.mainDoorOpened ? Math.PI * 0.52 : 0;
       mainDoorAngle = THREE.MathUtils.damp(mainDoorAngle, targetMainAngle, 4.5, dt);
-      if (isStudentSession) {
-        school.mainExitLeftPivot.rotation.y = mainDoorAngle;
-        school.mainExitRightPivot.rotation.y = -mainDoorAngle;
-      } else {
-        floor1.mainExitLeftPivot.rotation.y = mainDoorAngle;
-        floor1.mainExitRightPivot.rotation.y = -mainDoorAngle;
-      }
+      floor1.mainExitLeftPivot.rotation.y = mainDoorAngle;
+      floor1.mainExitRightPivot.rotation.y = -mainDoorAngle;
 
-      if (!isStudentSession && activeFloor === 'floor5') {
+      if (activeFloor === 'floor5') {
         const frameSkewTarget = quake.phase === 'calm' || quake.phase === 'p_wave' ? 0 : -0.048;
         office.doorFrameGroup.rotation.z = THREE.MathUtils.damp(
           office.doorFrameGroup.rotation.z,
@@ -5972,7 +4395,7 @@ export default function GameScene({
         isPlayingActive && !workActive && !ended && area !== 'courtyard' && !aftershockActive
           ? computeAftershockEarlyWarning(
               elapsed,
-              isStudentSession ? 'campaign' : scenId,
+              scenId,
               preset.value,
               challengeModeRef.current,
             )
@@ -6063,10 +4486,9 @@ export default function GameScene({
       const stumbling =
         isPlayingActive &&
         !workActive &&
-        !isStudentSession &&
         ((activeFloor === 'floor5' && quake.phase === 's_wave' && area !== 'office') ||
           (aftershockActive && area !== 'courtyard' && moveLen > 0.35 && !isCrouching));
-      if (!workActive && quake.phase === 's_wave' && area !== 'office' && (isStudentSession || activeFloor === 'floor5')) {
+      if (!workActive && quake.phase === 's_wave' && area !== 'office' && activeFloor === 'floor5') {
         exitedDuringPeak = true;
         recordTimeline(
           'mistake',
@@ -6077,7 +4499,7 @@ export default function GameScene({
       }
 
       // =====================================================================
-      // FLOOR-SPECIFIC HAZARDS (Across Building Floors or 1-Story School)
+      // FLOOR-SPECIFIC HAZARDS (Across 5-Floor Building)
       // =====================================================================
       let inGlass = false;
       let inSteam = false;
@@ -6088,31 +4510,7 @@ export default function GameScene({
       let inFireBurn = false;
       let inWire = false;
 
-      if (isStudentSession) {
-        audio.updateSteamHiss(0);
-        steamBlur = 0;
-        underLowObstacle = isPointInBox(playerX, playerZ, school.lowCeilingZone);
-        inGlass = isPlayingActive && isPointInBox(playerX, playerZ, school.glassZone);
-        if (inGlass && moveLen > 0.25) {
-          glassTickTimer -= dt;
-          if (glassTickTimer <= 0) {
-            glassTickTimer = 1.65;
-            audio.playGlassCrunch();
-            radio.triggerOnce('sch_glass_step', RADIO_MESSAGES.schoolGlassHint, 'warning', 'chime', 5500);
-          }
-        } else {
-          glassTickTimer = Math.max(0, glassTickTimer - dt * 0.5);
-        }
-        if (isPlayingActive && Math.abs(playerZ) < 1.75 && playerX < 10.5 && playerX > 6.5) {
-          radio.triggerOnce('sch_detour', RADIO_MESSAGES.schoolDetourHint, 'info', 'chime', 6500);
-        }
-        if (isPlayingActive && Math.abs(playerZ) < 1.75 && playerX < 0.2 && playerX > -2.2) {
-          radio.triggerOnce('sch_crawl', RADIO_MESSAGES.schoolCrawlHint, 'info', 'chime', 6000);
-        }
-        if (isPlayingActive && playerX < -5.6) {
-          radio.triggerOnce('sch_yard', RADIO_MESSAGES.schoolYardHint, 'safe', 'chime', 6000);
-        }
-      } else if (activeFloor === 'floor5') {
+      if (activeFloor === 'floor5') {
         inGlass =
           isPlayingActive &&
           area === 'corridor' &&
@@ -6295,9 +4693,8 @@ export default function GameScene({
       }
 
       // Interactive indoor smoke & ceiling plaster haze hazard (merunduk mengurangi paparan)
-      const smokeSourceDist = isStudentSession
-        ? Math.hypot(playerX - -0.9, playerZ)
-        : activeFloor === 'floor5'
+      const smokeSourceDist =
+        activeFloor === 'floor5'
           ? Math.hypot(playerX - office.steamOrigin.x, playerZ - office.steamOrigin.z)
           : activeFloor === 'floor3'
             ? Math.hypot(playerX - floor3.steamOrigin.x, playerZ - floor3.steamOrigin.z)
@@ -6426,12 +4823,8 @@ export default function GameScene({
       if (isPlayingActive && effectiveIntensity > 0.05) {
         structuralStress = Math.min(1, structuralStress + effectiveIntensity * dt * 0.12);
       }
-      buildingCracks.group.visible = !isStudentSession;
-      if (isStudentSession) {
-        schoolCracks.update(structuralStress, dt);
-      } else {
-        buildingCracks.update(structuralStress, dt);
-      }
+      buildingCracks.group.visible = true;
+      buildingCracks.update(structuralStress, dt);
       collapseDust.updateAmbient(
         playerX,
         groundY,
@@ -6441,21 +4834,17 @@ export default function GameScene({
         dt,
       );
 
-      // Step cascading smoke plumes & short-circuit electric arcs across building/school
+      // Step cascading smoke plumes & short-circuit electric arcs across building
       const activeBuildingSmoke = new Set<string>();
       const activeBuildingArcs = new Set<string>();
-      const activeSchoolArcs = new Set<string>();
-      if (!isStudentSession && flags.evacuationOpen) {
+      if (flags.evacuationOpen) {
         if (!flags.stoveF3Off) activeBuildingSmoke.add('f3_stove_smoke');
         if (!flags.fireExtinguished) activeBuildingSmoke.add('f2_fire_smoke');
         if (!flags.breakerF4Off) activeBuildingArcs.add('f4_breaker_arc');
         if (!flags.mcbShutOff) activeBuildingArcs.add('f2_mcb_arc');
-      } else if (isStudentSession && flags.evacuationOpen && !flags.powerF5Off) {
-        activeSchoolArcs.add('sch_power_arc');
       }
       buildingSmoke.update(activeBuildingSmoke, totalTime, dt);
       buildingArcs.update(activeBuildingArcs, totalTime);
-      schoolArcs.update(activeSchoolArcs, totalTime);
 
       dynSteamWarningCooldown = Math.max(0, dynSteamWarningCooldown - dt);
       dynGypsumBumpCooldown = Math.max(0, dynGypsumBumpCooldown - dt);
@@ -6466,14 +4855,9 @@ export default function GameScene({
 
       const dynamicSolidBoxes: AxisBox[] = [];
       for (const item of buildingDynVisuals) {
-        const matchesScene = isStudentSession
-          ? item.ev.scene === 'school'
-          : item.ev.scene === 'building';
-        if (!matchesScene) continue;
-        const sameFloor = isStudentSession ? true : activeFloor === item.ev.floor;
-        const phaseReady = isStudentSession
-          ? isPlayingActive && doorBreached
-          : isPlayingActive && sameFloor && flags.evacuationOpen;
+        if (item.ev.scene !== 'building') continue;
+        const sameFloor = activeFloor === item.ev.floor;
+        const phaseReady = isPlayingActive && sameFloor && flags.evacuationOpen;
         const stepRes = stepDynamicCollapseEvent(
           item.ev,
           playerX,
@@ -6497,7 +4881,7 @@ export default function GameScene({
             'danger',
             'danger',
             4400,
-            isStudentSession ? 'schoolDetourHint' : 'aftershock',
+            'aftershock',
           );
         }
         if (stepRes.justLanded && item.ev.kind !== 'steam_pipe') {
@@ -6527,8 +4911,7 @@ export default function GameScene({
           ) {
             if (!bypassedBuildingDetours.has(item.ev.id)) {
               bypassedBuildingDetours.add(item.ev.id);
-              const replayMode = isStudentSession ? 'student' : 'building';
-              const dp = projectWorldToMapNorm(replayMode, playerX, playerZ, activeFloor);
+              const dp = projectWorldToMapNorm('building', playerX, playerZ, activeFloor);
               routePoints = recordRoutePoint(routePoints, {
                 t: elapsed,
                 normX: dp.normX,
@@ -6552,7 +4935,7 @@ export default function GameScene({
               health = Math.max(5, health - 3);
               damageFlash = Math.min(0.65, damageFlash + 0.35);
               audio.playDebrisImpact(0.5);
-              const mp = projectWorldToMapNorm(isStudentSession ? 'student' : 'building', playerX, playerZ, activeFloor);
+              const mp = projectWorldToMapNorm('building', playerX, playerZ, activeFloor);
               const gypRes = recordRouteMistakeWithTrail(
                 routeMistakes,
                 routePoints,
@@ -6591,7 +4974,7 @@ export default function GameScene({
               steamBlur = Math.min(0.65, steamBlur + dt * 1.15);
               if (dynSteamWarningCooldown <= 0 && !ended) {
                 dynSteamWarningCooldown = 3.2;
-                const mp = projectWorldToMapNorm(isStudentSession ? 'student' : 'building', playerX, playerZ, activeFloor);
+                const mp = projectWorldToMapNorm('building', playerX, playerZ, activeFloor);
                 const stmRes = recordRouteMistakeWithTrail(
                   routeMistakes,
                   routePoints,
@@ -6652,7 +5035,7 @@ export default function GameScene({
             audio.playValveTurn();
             triggerHaptic(75);
             radio.broadcast('Katup tekanan darurat ditutup! Jalur uap kini aman.', 'safe', 'chime', 4200);
-            const vp = projectWorldToMapNorm(isStudentSession ? 'student' : 'building', playerX, playerZ, activeFloor);
+            const vp = projectWorldToMapNorm('building', playerX, playerZ, activeFloor);
             routePoints = recordRoutePoint(routePoints, {
               t: elapsed,
               normX: vp.normX,
@@ -6671,8 +5054,7 @@ export default function GameScene({
       }
 
       if (isPlayingActive && !ended) {
-        const replayMode = isStudentSession ? 'student' : 'building';
-        const rp = projectWorldToMapNorm(replayMode, playerX, playerZ, activeFloor);
+        const rp = projectWorldToMapNorm('building', playerX, playerZ, activeFloor);
         const pointKind =
           routePoints.length === 0
             ? 'start'
@@ -6691,12 +5073,9 @@ export default function GameScene({
         });
       }
 
-      const activeWalkableZones = isStudentSession ? school.walkableZones : allWalkableZones;
-      const activeSolidObstacles = isStudentSession
-        ? dynamicSolidBoxes.length > 0
-          ? [...school.solidObstacles, ...dynamicSolidBoxes]
-          : school.solidObstacles
-        : dynamicSolidBoxes.length > 0
+      const activeWalkableZones = allWalkableZones;
+      const activeSolidObstacles =
+        dynamicSolidBoxes.length > 0
           ? [...allSolidObstacles, ...dynamicSolidBoxes]
           : allSolidObstacles;
 
@@ -6704,116 +5083,57 @@ export default function GameScene({
         let nextX = playerX + dx;
         let nextZ = playerZ + dz;
 
-        if (isStudentSession) {
-          // Keep student inside Kelas 1 until guncangan stops & door is opened
-          if (!doorBreached && playerX > 18.2 && playerX < 19.8 && playerZ <= -1.65 && nextZ > -1.98) {
-            nextZ = -1.98;
-          }
-          if (!doorBreached && playerX >= 15.5 && nextX < 15.7) {
-            nextX = 15.7;
-          }
-          if (!isCrouching && !underLowObstacle && isPointInBox(nextX, nextZ, school.lowCeilingZone)) {
-            if (!isPointInBox(nextX, playerZ, school.lowCeilingZone)) nextZ = playerZ;
-            else if (!isPointInBox(playerX, nextZ, school.lowCeilingZone)) nextX = playerX;
-            else {
-              nextX = playerX;
-              nextZ = playerZ;
-            }
-          }
-          if (
-            !flags.mainDoorOpened &&
-            playerX >= school.mainExitDoorLineX &&
-            nextX < school.mainExitDoorLineX + 0.25
-          ) {
-            nextX = Math.max(nextX, school.mainExitDoorLineX + 0.25);
-          }
-          if (!isCrouching) {
-            const deskPad = PLAYER_RADIUS * 0.72;
-            for (const shelter of school.shelters) {
-              const padded: AxisBox = {
-                id: shelter.id,
-                minX: shelter.minX - deskPad,
-                maxX: shelter.maxX + deskPad,
-                minZ: shelter.minZ - deskPad,
-                maxZ: shelter.maxZ + deskPad,
-              };
-              const wasInside = isPointInBox(playerX, playerZ, padded);
-              if (!wasInside && isPointInBox(nextX, nextZ, padded)) {
-                const cx = (padded.minX + padded.maxX) * 0.5;
-                const cz = (padded.minZ + padded.maxZ) * 0.5;
-                const tryX = !isPointInBox(nextX, playerZ, padded);
-                const tryZ = !isPointInBox(playerX, nextZ, padded);
-                if (tryX && !tryZ) {
-                  nextZ = playerZ;
-                } else if (tryZ && !tryX) {
-                  nextX = playerX;
-                } else {
-                  const dxS = Math.abs(playerX - cx) / Math.max(0.01, padded.maxX - padded.minX);
-                  const dzS = Math.abs(playerZ - cz) / Math.max(0.01, padded.maxZ - padded.minZ);
-                  if (dxS > dzS) nextX = playerX;
-                  else nextZ = playerZ;
-                }
-              }
-            }
-          }
-        } else if (activeFloor === 'floor5') {
+        if (activeFloor === 'floor5') {
           if (!doorBreached && playerZ <= ROOM_HALF_D + 0.05 && nextZ > ROOM_HALF_D - 0.16) {
             nextZ = ROOM_HALF_D - 0.16;
           }
-          if (!isCrouching && !underLowObstacle && isPointInBox(nextX, nextZ, office.lowBeamZone)) {
-            if (!isPointInBox(nextX, playerZ, office.lowBeamZone)) nextZ = playerZ;
-            else if (!isPointInBox(playerX, nextZ, office.lowBeamZone)) nextX = playerX;
-            else {
-              nextX = playerX;
-              nextZ = playerZ;
-            }
+          if (!isCrouching && !underLowObstacle) {
+            const slide = resolveLowObstacleAxisSlide({
+              playerX,
+              playerZ,
+              nextX,
+              nextZ,
+              zone: office.lowBeamZone,
+            });
+            nextX = slide.x;
+            nextZ = slide.z;
           }
           if (!isCrouching) {
-            const deskPad = PLAYER_RADIUS * 0.8;
-            for (const shelter of office.shelters) {
-              const padded: AxisBox = {
-                id: shelter.id,
-                minX: shelter.minX - deskPad,
-                maxX: shelter.maxX + deskPad,
-                minZ: shelter.minZ - deskPad,
-                maxZ: shelter.maxZ + deskPad,
-              };
-              const wasInside = isPointInBox(playerX, playerZ, padded);
-              if (!wasInside && isPointInBox(nextX, nextZ, padded)) {
-                const cx = (padded.minX + padded.maxX) * 0.5;
-                const cz = (padded.minZ + padded.maxZ) * 0.5;
-                const tryX = !isPointInBox(nextX, playerZ, padded);
-                const tryZ = !isPointInBox(playerX, nextZ, padded);
-                if (tryX && !tryZ) {
-                  nextZ = playerZ;
-                } else if (tryZ && !tryX) {
-                  nextX = playerX;
-                } else {
-                  const dxS = Math.abs(playerX - cx) / Math.max(0.01, padded.maxX - padded.minX);
-                  const dzS = Math.abs(playerZ - cz) / Math.max(0.01, padded.maxZ - padded.minZ);
-                  if (dxS > dzS) nextX = playerX;
-                  else nextZ = playerZ;
-                }
-              }
-            }
+            const deskRes = resolveShelterDeskCollision({
+              playerX,
+              playerZ,
+              nextX,
+              nextZ,
+              shelters: office.shelters,
+              playerRadius: PLAYER_RADIUS,
+              padRatio: 0.8,
+            });
+            nextX = deskRes.x;
+            nextZ = deskRes.z;
           }
         } else if (activeFloor === 'floor4') {
-          if (!isCrouching && !underLowObstacle && isPointInBox(nextX, nextZ, floor4.lowDuctZone)) {
-            if (!isPointInBox(nextX, playerZ, floor4.lowDuctZone)) nextZ = playerZ;
-            else if (!isPointInBox(playerX, nextZ, floor4.lowDuctZone)) nextX = playerX;
-            else {
-              nextX = playerX;
-              nextZ = playerZ;
-            }
+          if (!isCrouching && !underLowObstacle) {
+            const slide = resolveLowObstacleAxisSlide({
+              playerX,
+              playerZ,
+              nextX,
+              nextZ,
+              zone: floor4.lowDuctZone,
+            });
+            nextX = slide.x;
+            nextZ = slide.z;
           }
         } else if (activeFloor === 'floor3') {
-          if (!isCrouching && !underLowObstacle && isPointInBox(nextX, nextZ, floor3.crawlTableZone)) {
-            if (!isPointInBox(nextX, playerZ, floor3.crawlTableZone)) nextZ = playerZ;
-            else if (!isPointInBox(playerX, nextZ, floor3.crawlTableZone)) nextX = playerX;
-            else {
-              nextX = playerX;
-              nextZ = playerZ;
-            }
+          if (!isCrouching && !underLowObstacle) {
+            const slide = resolveLowObstacleAxisSlide({
+              playerX,
+              playerZ,
+              nextX,
+              nextZ,
+              zone: floor3.crawlTableZone,
+            });
+            nextX = slide.x;
+            nextZ = slide.z;
           }
         } else if (activeFloor === 'floor2') {
           // Block crossing partition fire doorway until extinguished with APAR
@@ -6848,7 +5168,7 @@ export default function GameScene({
         let resolvedZ = resolved.z;
         let resolvedGroundY = resolved.y;
 
-        if (!isStudentSession && activeFloor === 'floor5' && !isCrouching) {
+        if (activeFloor === 'floor5' && !isCrouching) {
           const chX = office.chairGroup.position.x;
           const chZ = office.chairGroup.position.z;
           const cdx = resolvedX - chX;
@@ -6889,27 +5209,12 @@ export default function GameScene({
         groundY = resolvedGroundY;
 
         const prevFloor = activeFloor;
-        activeFloor = isStudentSession ? 'floor1' : getFloorFromY(groundY);
+        activeFloor = getFloorFromY(groundY);
         if (FLOOR_RANK[activeFloor] > FLOOR_RANK[highestFloorReached]) {
           highestFloorReached = activeFloor;
         }
 
-        if (isStudentSession) {
-          // Trigger Corridor & Hazard Quiz cleanly when crossing into West School Wing
-          if (
-            playerX < 6.0 &&
-            Math.abs(playerZ) < 1.75 &&
-            callbacksRef.current.onQuizTrigger &&
-            !quizzedFloors.has('floor3')
-          ) {
-            quizzedFloors.add('floor3');
-            window.setTimeout(() => {
-              if (!disposed && !ended && modeRef.current === 'playing') {
-                callbacksRef.current.onQuizTrigger?.('floor3');
-              }
-            }, 340);
-          }
-        } else if (activeFloor !== prevFloor && !visitedFloors.has(activeFloor)) {
+        if (activeFloor !== prevFloor && !visitedFloors.has(activeFloor)) {
           visitedFloors.add(activeFloor);
           const toast = getFloorLessonToast(activeFloor);
           if (toast) {
@@ -6956,11 +5261,7 @@ export default function GameScene({
           if (callbacksRef.current.onQuizTrigger && !quizzedFloors.has(activeFloor)) {
             const arrivedFloorForQuiz = activeFloor;
             quizzedFloors.add(arrivedFloorForQuiz);
-            window.setTimeout(() => {
-              if (!disposed && !ended && modeRef.current === 'playing') {
-                callbacksRef.current.onQuizTrigger?.(arrivedFloorForQuiz);
-              }
-            }, 340);
+            scheduleQuizTrigger(arrivedFloorForQuiz);
           }
         }
         if (zoneLessonTimer > 0 && isPlayingActive) {
@@ -6991,7 +5292,7 @@ export default function GameScene({
             groundY,
             playerZ,
             activeWalkableZones,
-            isStudentSession,
+            false,
           );
           const strideThreshold =
             stepSurface === 'stairs' ? (isCrouching ? 0.72 : 0.6) : isCrouching ? 0.85 : 0.72;
@@ -7014,32 +5315,26 @@ export default function GameScene({
         }
       }
 
-      const activeAssembly = isStudentSession ? school.assemblyZone : floor1.assemblyZone;
       const distToAssembly =
-        isStudentSession || activeFloor === 'floor1'
-          ? Math.hypot(playerX - activeAssembly.x, playerZ - activeAssembly.z)
+        activeFloor === 'floor1'
+          ? Math.hypot(playerX - floor1.assemblyZone.x, playerZ - floor1.assemblyZone.z)
           : (4 - FLOOR_RANK[activeFloor]) * 18 + Math.hypot(playerX - floor1.assemblyZone.x, playerZ - floor1.assemblyZone.z);
 
       if (
         isPlayingActive &&
-        (isStudentSession || activeFloor === 'floor1') &&
+        activeFloor === 'floor1' &&
         flags.mainDoorOpened &&
-        distToAssembly <= activeAssembly.radius
+        distToAssembly <= floor1.assemblyZone.radius
       ) {
         finishRun(true);
       }
 
       // Prolog 3-point orientation detection (non-blocking during initial calm phase)
-      if (isPlayingActive && !workActive && quake.phase === 'calm' && (isStudentSession || activeFloor === 'floor5')) {
-        const prologShelters = isStudentSession ? school.shelters : office.shelters;
-        const winLimitCheck = isStudentSession ? playerZ < -8.5 && playerX > 15.5 : playerZ < -1.85;
-        const doorTargetX = isStudentSession ? school.doorBreachPos.x : 2.05;
-        const doorTargetZ = isStudentSession ? school.doorBreachPos.z : 3.55;
-
+      if (isPlayingActive && !workActive && quake.phase === 'calm' && activeFloor === 'floor5') {
         if (
           !prolog.inspectedDesk &&
           (inShelter ||
-            prologShelters.some(
+            office.shelters.some(
               (s) =>
                 Math.hypot(
                   playerX - (s.minX + s.maxX) * 0.5,
@@ -7050,11 +5345,11 @@ export default function GameScene({
           prolog.inspectedDesk = true;
           audio.playNpcRescueChime();
         }
-        if (!prolog.inspectedWindow && winLimitCheck) {
+        if (!prolog.inspectedWindow && playerZ < -1.85) {
           prolog.inspectedWindow = true;
           audio.playNpcRescueChime();
         }
-        if (!prolog.inspectedDoor && Math.hypot(playerX - doorTargetX, playerZ - doorTargetZ) < 1.65) {
+        if (!prolog.inspectedDoor && Math.hypot(playerX - 2.05, playerZ - 3.55) < 1.65) {
           prolog.inspectedDoor = true;
           audio.playNpcRescueChime();
         }
@@ -7070,7 +5365,7 @@ export default function GameScene({
       }
 
       // =====================================================================
-      // STEP NPC COMPANIONS & VISUAL RIGS (Building Adults OR School Classmates)
+      // STEP NPC COMPANIONS & VISUAL RIGS (Building Adults)
       // =====================================================================
       npcPanicGlobalCooldown = Math.max(0, npcPanicGlobalCooldown - dt);
       if (activeNpcBubble) {
@@ -7100,15 +5395,8 @@ export default function GameScene({
         npcLoopIdx += 1;
         const entry = npcRigs.get(npc.id);
         if (!entry) continue;
-        const childRig = isStudentSession ? studentNpcRigs.get(npc.id) : undefined;
-        const activeNpcRig = childRig ?? entry.rig;
-        if (isStudentSession) {
-          entry.rig.setVisible(false);
-        } else {
-          studentNpcRigs.get(npc.id)?.setVisible(false);
-        }
+        const activeNpcRig = entry.rig;
         const npcNearFloor =
-          isStudentSession ||
           npc.status !== 'trapped' ||
           Math.abs(FLOOR_RANK[npc.floor] - FLOOR_RANK[cullFloor]) <= 1;
         const visible = npc.status !== 'safe' && npcNearFloor;
@@ -7118,8 +5406,9 @@ export default function GameScene({
         if (!visible) continue;
 
         let moved = false;
+        let actualMovedDist = 0;
         let coworkerTrappedPose: 'none' | 'crouch_cover' | 'point_lift' | undefined;
-        if (!isStudentSession && npc.id === 'npc-1' && npc.status === 'trapped') {
+        if (npc.id === 'npc-1' && npc.status === 'trapped') {
           // Keep npc-1 at its randomized spawn coordinate (Ruang Rapat / Kantor Timur / Dekat Jendela Utara)
           // instead of snapping back to a hardcoded desk coordinate.
           const homeNpc1 = activeRunLayout.buildingNpcs['npc-1'];
@@ -7151,7 +5440,8 @@ export default function GameScene({
                 activeWalkableZones,
                 activeSolidObstacles,
               );
-              moved = Math.hypot(safeNpc1.x - npc.x, safeNpc1.z - npc.z) > 0.002;
+              actualMovedDist = Math.hypot(safeNpc1.x - npc.x, safeNpc1.z - npc.z);
+              moved = actualMovedDist > 0.002;
               npc.x = safeNpc1.x;
               npc.y = safeNpc1.y;
               npc.z = safeNpc1.z;
@@ -7177,16 +5467,17 @@ export default function GameScene({
             groundY,
             playerZ,
             charYaw,
-            !isStudentSession && aftershockActive && area !== 'courtyard',
+            aftershockActive && area !== 'courtyard',
             isProtectingHead || isCrouching,
             dt,
             activeWalkableZones,
             activeSolidObstacles,
             playerTrail,
+            floor1.assemblyZone,
           );
           if (prevNpcStatus !== 'injured' && npc.status === 'injured') {
             const pan = computeSpatialAudioPan(playerX, playerZ, charYaw, npc.x, npc.z);
-            const voice = getNpcVoiceProfile(npc.id, isStudentSession);
+            const voice = getNpcVoiceProfile(npc.id, false);
             audio.playNpcPanicReaction(voice.gender, 'shout', pan, voice.voiceSeed);
             npcPanicGlobalCooldown = Math.max(npcPanicGlobalCooldown, 1.4);
             recordTimeline(
@@ -7199,59 +5490,51 @@ export default function GameScene({
             );
           }
           moved = stepRes.moved;
+          actualMovedDist = stepRes.movedDist;
         }
 
         const npcOnStairwell =
-          !isStudentSession &&
-          ((Math.abs(npc.x) > 4.55 && npc.z >= 3.6 && npc.z <= 8.5) ||
-            allWalkableZones.some(
-              (wz) =>
-                Boolean(wz.rampAxis) &&
-                npc.x >= wz.minX - 0.35 &&
-                npc.x <= wz.maxX + 0.35 &&
-                npc.z >= wz.minZ - 0.35 &&
-                npc.z <= wz.maxZ + 0.35,
-            ));
-        const npcUnderLow = isStudentSession
-          ? isPointUnderLowHazard(npc.x, npc.z, [school.lowCeilingZone], 0.45)
-          : !npcOnStairwell &&
-            Math.abs(npc.x) < 4.5 &&
-            ((npc.floor === 'floor5' && isPointUnderLowHazard(npc.x, npc.z, [office.lowBeamZone], 0.45)) ||
-              (npc.floor === 'floor4' && isPointUnderLowHazard(npc.x, npc.z, [floor4.lowDuctZone], 0.45)) ||
-              (npc.floor === 'floor3' && isPointUnderLowHazard(npc.x, npc.z, [floor3.crawlTableZone], 0.45)));
+          (Math.abs(npc.x) > 4.55 && npc.z >= 3.6 && npc.z <= 8.5) ||
+          allWalkableZones.some(
+            (wz) =>
+              Boolean(wz.rampAxis) &&
+              npc.x >= wz.minX - 0.35 &&
+              npc.x <= wz.maxX + 0.35 &&
+              npc.z >= wz.minZ - 0.35 &&
+              npc.z <= wz.maxZ + 0.35,
+          );
+        const npcUnderLow =
+          !npcOnStairwell &&
+          Math.abs(npc.x) < 4.5 &&
+          ((npc.floor === 'floor5' && isPointUnderLowHazard(npc.x, npc.z, [office.lowBeamZone], 0.45)) ||
+            (npc.floor === 'floor4' && isPointUnderLowHazard(npc.x, npc.z, [floor4.lowDuctZone], 0.45)) ||
+            (npc.floor === 'floor3' && isPointUnderLowHazard(npc.x, npc.z, [floor3.crawlTableZone], 0.45)));
 
         const victimPose =
           npc.status === 'trapped'
-            ? isStudentSession
-              ? quake.isShakingHazard
-                ? 'crouch_cover'
-                : 'none'
-              : npc.id === 'npc-1'
-                ? moved
-                  ? 'none'
-                  : coworkerTrappedPose ?? 'crouch_cover'
-                : npc.id === 'npc-2'
-                  ? 'injured_sit'
-                  : npc.id === 'npc-3' || npc.id === 'npc-7' || npc.id === 'npc-8' || npc.id === 'npc-10'
-                    ? 'crouch_cover'
-                    : npc.id === 'npc-4'
-                      ? 'crawl_injured'
-                      : 'injured_sit'
+            ? npc.id === 'npc-1'
+              ? moved
+                ? 'none'
+                : coworkerTrappedPose ?? 'crouch_cover'
+              : npc.id === 'npc-2'
+                ? 'injured_sit'
+                : npc.id === 'npc-3' || npc.id === 'npc-7' || npc.id === 'npc-8' || npc.id === 'npc-10'
+                  ? 'crouch_cover'
+                  : npc.id === 'npc-4'
+                    ? 'crawl_injured'
+                    : 'injured_sit'
             : 'none';
 
         const npcIsInjured =
           npc.status === 'injured' ||
           npc.hp < 70 ||
-          (!isStudentSession &&
-            (npc.id === 'npc-2' ||
-              npc.id === 'npc-3' ||
-              npc.id === 'npc-4' ||
-              npc.id === 'npc-5' ||
-              npc.id === 'npc-6' ||
-              npc.id === 'npc-9'));
-        const npcInCourtyard = isStudentSession
-          ? npc.x < -5.2
-          : npc.floor === 'floor1' && npc.x < -4.8;
+          npc.id === 'npc-2' ||
+          npc.id === 'npc-3' ||
+          npc.id === 'npc-4' ||
+          npc.id === 'npc-5' ||
+          npc.id === 'npc-6' ||
+          npc.id === 'npc-9';
+        const npcInCourtyard = npc.floor === 'floor1' && npc.x < -4.8;
         const distToPlayerForPanic = Math.hypot(playerX - npc.x, playerZ - npc.z);
         const curPanic = npcPanicLevels.get(npc.id) ?? (npc.role === 'panicked' ? 76 : npc.status === 'trapped' ? 58 : 28);
         const nextPanic = computeNpcPanicStep({
@@ -7267,44 +5550,39 @@ export default function GameScene({
         });
         npcPanicLevels.set(npc.id, nextPanic);
         const npcPanic = !npcInCourtyard && (effectiveIntensity > 0.32 || aftershockActive || nextPanic >= 68);
-        const visKey = `${isStudentSession ? 's' : 'b'}:${npc.id}`;
-        let vis = npcVisualStates.get(visKey);
-        const jumpDist = vis
-          ? Math.hypot(npc.x - vis.x, npc.z - vis.z) + Math.abs(npc.y - vis.y)
-          : 999;
-        if (!vis || jumpDist > 4.2) {
-          vis = {
-            x: npc.x,
-            y: npc.y,
-            z: npc.z,
-            yaw: npc.yaw,
-            speed: 0,
-            moveHold: moved ? 0.14 : 0,
-          };
+        const visKey = `b:${npc.id}`;
+        const prevVis = npcVisualStates.get(visKey);
+        const distToPlayer = Math.hypot(playerX - npc.x, playerZ - npc.z);
+        const targetAnimSpeed = computeNpcTargetSpeed({
+          moved,
+          isInjured: npcIsInjured,
+          aftershockActive,
+          inCourtyard: npcInCourtyard,
+          distToTarget: distToPlayer,
+          roleSpeedMult: npc.roleSpeedMult,
+        });
+        const motion = stepNpcVisualMotion(prevVis, {
+          rawX: npc.x,
+          rawY: npc.y,
+          rawZ: npc.z,
+          rawYaw: npc.yaw,
+          dt,
+          moved,
+          actualMovedDist,
+          targetSpeed: targetAnimSpeed,
+          panicLevel: nextPanic,
+          isEvacuating: npc.status !== 'trapped' && npc.status !== 'safe',
+          isInjured: npcIsInjured,
+          inSafeZone: npcInCourtyard && Math.hypot(npc.x - floor1.assemblyZone.x, npc.z - floor1.assemblyZone.z) <= floor1.assemblyZone.radius + 0.6,
+          posLambda: 14.0,
+          yawLambda: 11.5,
+        });
+        const vis = motion.state;
+        if (!prevVis) {
           npcVisualStates.set(visKey, vis);
-        } else {
-          vis.x = THREE.MathUtils.damp(vis.x, npc.x, 12.5, dt);
-          vis.y = THREE.MathUtils.damp(vis.y, npc.y, 14.0, dt);
-          vis.z = THREE.MathUtils.damp(vis.z, npc.z, 12.5, dt);
-          vis.yaw = dampAngleRad(vis.yaw, npc.yaw, 9.5, dt);
-          if (moved) {
-            vis.moveHold = 0.14;
-          } else {
-            vis.moveHold = Math.max(0, vis.moveHold - dt);
-          }
-          const distToPlayer = Math.hypot(playerX - npc.x, playerZ - npc.z);
-          const targetAnimSpeed = computeNpcTargetSpeed({
-            moved: moved || vis.moveHold > 0.02,
-            isInjured: npcIsInjured,
-            aftershockActive,
-            inCourtyard: npcInCourtyard,
-            distToTarget: distToPlayer,
-            roleSpeedMult: npc.roleSpeedMult,
-          });
-          vis.speed = THREE.MathUtils.damp(vis.speed, targetAnimSpeed, 8.5, dt);
         }
 
-        const smoothMoving = moved || vis.moveHold > 0.02 || vis.speed > 0.32;
+        const smoothMoving = motion.isMoving;
         activeNpcRig.root.position.set(vis.x, vis.y, vis.z);
         activeNpcRig.root.rotation.y = vis.yaw;
         activeNpcRig.update({
@@ -7326,20 +5604,18 @@ export default function GameScene({
           breachPulse: totalTime * (npcPanic ? 3.2 : 2.1),
           shakeIntensity: npcInCourtyard ? effectiveIntensity * 0.35 : effectiveIntensity,
           trappedPose: victimPose,
+          urgency: motion.urgency,
+          turnRate: motion.turnRate,
+          slopeGrade: npcOnStairwell ? -0.18 : 0,
         });
 
         if (entry.marker.visible) {
           entry.marker.position.set(vis.x, vis.y + 0.03, vis.z);
           const pulse = 1 + Math.sin(totalTime * (npcIsInjured ? 6.5 : 4.5)) * (npcIsInjured ? 0.18 : 0.12);
           entry.marker.scale.setScalar(pulse);
-          const mMat = entry.marker.material as THREE.MeshBasicMaterial;
-          if (mMat && mMat.color) {
-            mMat.color.setHex(
-              npcIsInjured
-                ? colorblindModeRef.current ? 0xe69f00 : 0xf97316
-                : colorblindModeRef.current ? 0x56b4e9 : 0x38bdf8,
-            );
-          }
+          npcMarkerMatInjured.color.setHex(colorblindModeRef.current ? 0xe69f00 : 0xf97316);
+          npcMarkerMatReady.color.setHex(colorblindModeRef.current ? 0x56b4e9 : 0x38bdf8);
+          entry.marker.material = npcIsInjured ? npcMarkerMatInjured : npcMarkerMatReady;
         }
 
         // Periodic acoustic panic vocalization / distress call (staggered to avoid simultaneous screaming)
@@ -7358,7 +5634,7 @@ export default function GameScene({
               const dist = Math.hypot(playerX - npc.x, playerZ - npc.z);
               if (dist < 15.0) {
                 const pan = computeSpatialAudioPan(playerX, playerZ, charYaw, npc.x, npc.z);
-                const voice = getNpcVoiceProfile(npc.id, isStudentSession);
+                const voice = getNpcVoiceProfile(npc.id, false);
                 const type: NpcPanicType =
                   npc.status === 'trapped'
                     ? 'call'
@@ -7441,9 +5717,8 @@ export default function GameScene({
         }
       }
 
-      const activeDanger = isStudentSession
-        ? getDangerZoneAt(playerX, playerZ, school.dangerZones)
-        : activeFloor === 'floor5' && area === 'office'
+      const activeDanger =
+        activeFloor === 'floor5' && area === 'office'
           ? getDangerZoneAt(playerX, playerZ, office.dangerZones)
           : null;
 
@@ -7478,7 +5753,6 @@ export default function GameScene({
       );
       let mainPowerMult = 1.0;
       const isMicroFlickerFloor =
-        !isStudentSession &&
         activeFloor === activeRunLayout.microEvents.earlyFlickerFloor &&
         elapsed >= 45.0 &&
         activePowerState !== 'emergency';
@@ -7493,9 +5767,9 @@ export default function GameScene({
 
       const lightBaseY = groundY;
       office.mainLight.position.set(
-        isStudentSession ? playerX : 0,
-        isStudentSession ? lightBaseY + 2.42 : lightBaseY + 2.75,
-        isStudentSession ? playerZ : activeFloor === 'floor5' ? 0.4 : 2.0,
+        0,
+        lightBaseY + 2.75,
+        activeFloor === 'floor5' ? 0.4 : 2.0,
       );
       office.emergencyLight.position.set(
         activeFloor === 'floor5' ? 2.05 : 0,
@@ -7503,19 +5777,14 @@ export default function GameScene({
         activeFloor === 'floor5' ? 3.05 : 4.8,
       );
 
-      const isBlackoutMode = !isStudentSession && challengeModeRef.current === 'blackout';
-      if (isStudentSession) {
-        hemiLight.intensity = THREE.MathUtils.damp(hemiLight.intensity, 0.96, 8, dt);
-      }
+      const isBlackoutMode = challengeModeRef.current === 'blackout';
       office.mainLight.intensity = THREE.MathUtils.damp(
         office.mainLight.intensity,
         area === 'courtyard'
           ? 0
-          : isStudentSession
-            ? 7.5
-            : isNightAftershockMode
-              ? 0
-              : (isBlackoutMode ? 1.5 : 15) * (activeFloor === 'floor5' ? mainPowerMult : 0.72),
+          : isNightAftershockMode
+            ? 0
+            : (isBlackoutMode ? 1.5 : 15) * (activeFloor === 'floor5' ? mainPowerMult : 0.72),
         18,
         dt,
       );
@@ -7523,15 +5792,13 @@ export default function GameScene({
         isNightAftershockMode && aftershockActive
           ? 0.42 * Math.abs(Math.sin(totalTime * 19.5))
           : 0;
-      const emergencyTarget = isStudentSession
-        ? 0
-        : isNightAftershockMode
-          ? Math.max(1.25, 2.35 + Math.sin(totalTime * 2.4) * 0.35 - nightFlickerDip)
-          : activePowerState === 'emergency'
-            ? (isBlackoutMode ? 3.8 : 7.2) + Math.sin(totalTime * 2.2) * 0.5
-            : activePowerState === 'flicker'
-              ? isBlackoutMode ? 2.0 : 1.5
-              : isBlackoutMode ? 2.4 : 0.0;
+      const emergencyTarget = isNightAftershockMode
+        ? Math.max(1.25, 2.35 + Math.sin(totalTime * 2.4) * 0.35 - nightFlickerDip)
+        : activePowerState === 'emergency'
+          ? (isBlackoutMode ? 3.8 : 7.2) + Math.sin(totalTime * 2.2) * 0.5
+          : activePowerState === 'flicker'
+            ? isBlackoutMode ? 2.0 : 1.5
+            : isBlackoutMode ? 2.4 : 0.0;
       office.emergencyLight.intensity = THREE.MathUtils.damp(
         office.emergencyLight.intensity,
         emergencyTarget,
@@ -7554,7 +5821,7 @@ export default function GameScene({
           : 0.12;
 
       const decalTargetOpacity =
-        !isStudentSession && activeFloor === 'floor5' && !workActive
+        activeFloor === 'floor5' && !workActive
           ? inShelter
             ? 0.82
             : quake.phase === 'p_wave' || quake.isShakingHazard
@@ -7562,37 +5829,18 @@ export default function GameScene({
               : 0.28
           : 0;
       const shelterHex = colorblindModeRef.current ? 0x56b4e9 : 0x22c55e;
-      const chevronHex = colorblindModeRef.current ? 0xf0e442 : 0x34d399;
       office.shelterDecalMats.forEach((m) => {
         m.color.setHex(shelterHex);
         m.opacity = THREE.MathUtils.damp(m.opacity, decalTargetOpacity, 5, dt);
       });
 
-      const schoolDecalOpacity =
-        isStudentSession && !doorBreached
-          ? inShelter
-            ? 0.82
-            : quake.phase === 'p_wave' || quake.isShakingHazard
-              ? 0.6
-              : 0.28
-          : 0;
-      school.shelterDecalMats.forEach((m) => {
-        m.color.setHex(shelterHex);
-        m.opacity = THREE.MathUtils.damp(m.opacity, schoolDecalOpacity, 5, dt);
-      });
-      for (const ch of chevronMeshes) {
-        ch.mat.color.setHex(chevronHex);
-      }
-
       hemiLight.intensity = THREE.MathUtils.damp(
         hemiLight.intensity,
-        isStudentSession
-          ? area === 'courtyard' ? 1.05 : 0.88
-          : isNightAftershockMode
-            ? area === 'courtyard' ? 0.22 : 0.18
-            : isBlackoutMode
-              ? area === 'courtyard' ? 0.32 : 0.17
-              : area === 'courtyard' ? 0.96 : activePowerState === 'emergency' ? 0.42 : 0.62,
+        isNightAftershockMode
+          ? area === 'courtyard' ? 0.22 : 0.18
+          : isBlackoutMode
+            ? area === 'courtyard' ? 0.32 : 0.17
+            : area === 'courtyard' ? 0.96 : activePowerState === 'emergency' ? 0.42 : 0.62,
         3.5,
         dt,
       );
@@ -7657,131 +5905,32 @@ export default function GameScene({
 
         // R1 + Facade Dust: Indoor ceiling plaster dust & stronger aftershock courtyard facade plume
         const yardDustActive = area === 'courtyard' && (aftershockActive || quake.intensity > 0.25);
-        const showDust = (area !== 'courtyard' && dmgProfile.dustOpacity > 0.03) || yardDustActive;
-        plasterDustPoints.visible = showDust;
-        if (showDust) {
-          const targetDustAlpha = yardDustActive
-            ? Math.min(0.62, 0.26 + quake.intensity * 0.42 + (aftershockActive ? 0.16 : 0))
-            : Math.min(0.46, dmgProfile.dustOpacity * 0.44);
-          plasterDustMat.opacity = targetDustAlpha;
-          const dAttr = plasterDustGeo.attributes.position as THREE.BufferAttribute;
-          const dArr = dAttr.array as Float32Array;
-          const swayX = yardDustActive ? -1.45 - quake.intensity * 2.2 : noise.x * 3.5;
-          const swayZ = noise.z * (yardDustActive ? 2.4 : 3.5);
-          for (let i = 0; i < PLASTER_DUST_COUNT; i++) {
-            const idx = i * 3;
-            dArr[idx] += swayX * dt;
-            dArr[idx + 1] -= plasterDustSpeeds[i] * (yardDustActive ? 0.55 : 0.65 + dmgProfile.dustOpacity * 1.1) * dt;
-            dArr[idx + 2] += swayZ * dt;
-            if (yardDustActive) {
-              if (dArr[idx + 1] < 0.08 || dArr[idx] < -14.5) {
-                dArr[idx] = -5.15 - Math.random() * 1.1;
-                dArr[idx + 1] = 1.6 + Math.random() * 4.2;
-                dArr[idx + 2] = (Math.random() - 0.5) * 10.5;
-              }
-            } else if (dArr[idx + 1] < groundY + 0.1 || dArr[idx + 1] > groundY + 3.25) {
-              dArr[idx] = playerX + (Math.random() - 0.5) * 11;
-              dArr[idx + 1] = groundY + 2.65 + Math.random() * 0.55;
-              dArr[idx + 2] = playerZ + (Math.random() - 0.5) * 11;
-            }
-          }
-          dAttr.needsUpdate = true;
-        }
+        plasterDust.update({
+          yardDustActive,
+          isCourtyard: area === 'courtyard',
+          dustOpacity: dmgProfile.dustOpacity,
+          quakeIntensity: quake.intensity,
+          aftershockActive,
+          noiseX: noise.x,
+          noiseZ: noise.z,
+          playerX,
+          groundY,
+          playerZ,
+          dt,
+        });
 
-        if (isStudentSession) {
-          // R3: Swaying School Hanging Fluorescent Lamps
-          for (const lamp of school.swayingLamps) {
-            const fx = noise.z * 85 + Math.sin(totalTime * 1.7) * quake.intensity * 0.38;
-            const fz = -noise.x * 85 + Math.cos(totalTime * 2.0) * quake.intensity * 0.38;
-            lamp.velX += (-12.5 * lamp.angleX - 0.65 * lamp.velX + fx) * dt;
-            lamp.velZ += (-12.5 * lamp.angleZ - 0.65 * lamp.velZ + fz) * dt;
-            lamp.angleX = THREE.MathUtils.clamp(lamp.angleX + lamp.velX * dt, -0.52, 0.52);
-            lamp.angleZ = THREE.MathUtils.clamp(lamp.angleZ + lamp.velZ * dt, -0.52, 0.52);
-            lamp.pivot.rotation.set(lamp.angleX, 0, lamp.angleZ);
+        // Floor 5 dynamic quake props
+        if (activeFloor === 'floor5' || activeFloor === 'floor4') {
+          for (const p of office.pendants) {
+            const forceX = noise.z * 92 + Math.sin(totalTime * 1.6) * quake.intensity * 0.45;
+            const forceZ = -noise.x * 92 + Math.cos(totalTime * 1.9) * quake.intensity * 0.45;
+            p.velX += (-12.5 * p.angleX - 0.65 * p.velX + forceX) * dt;
+            p.velZ += (-12.5 * p.angleZ - 0.65 * p.velZ + forceZ) * dt;
+            p.angleX = THREE.MathUtils.clamp(p.angleX + p.velX * dt, -0.58, 0.58);
+            p.angleZ = THREE.MathUtils.clamp(p.angleZ + p.velZ * dt, -0.58, 0.58);
+            p.pivot.rotation.set(p.angleX, 0, p.angleZ);
           }
-          // R4: Tilting wall notice boards / mading frames
-          if (quake.intensity > 0.18 || dmgProfile.activeWallTier >= 2) {
-            for (let wi = 0; wi < school.tiltingWalls.length; wi++) {
-              const b = school.tiltingWalls[wi];
-              const dir = wi % 2 === 0 ? 1 : -1;
-              b.rotation.z = THREE.MathUtils.damp(
-                b.rotation.z,
-                dir * (0.04 + 0.085 * dmgProfile.scatterForceScale) + noise.rotZ * 1.4,
-                2.2,
-                dt,
-              );
-            }
-          }
-          // R5: Exterior courtyard lamp post tilt
-          school.yardLampPivot.rotation.z = THREE.MathUtils.damp(
-            school.yardLampPivot.rotation.z,
-            -0.14 * dmgProfile.exteriorDamageScale,
-            1.8,
-            dt,
-          );
-          school.damageLayer.applyProfile(
-            dmgProfile.activeWallTier,
-            dmgProfile.activeGlassTier,
-            dmgProfile.showBreachHoles,
-          );
-          if (quake.intensity > 0.14 || school.dynamicProps.some((p) => p.thrown && !p.settled)) {
-            for (let pi = 0; pi < school.dynamicProps.length; pi++) {
-              const dp = school.dynamicProps[pi];
-              const ang = (pi * 2.39996) % (Math.PI * 2);
-              stepDynamicScatterProp(
-                dp,
-                dt,
-                noise.x,
-                noise.z,
-                noise.rotZ,
-                quake.intensity,
-                dmgProfile.scatterForceScale,
-                dmgProfile.propScatterFraction,
-                Math.cos(ang),
-                Math.sin(ang),
-              );
-            }
-          }
-          // Falling ceiling tiles inside School classrooms & corridor
-          if (dmgProfile.ceilingDropTarget > 0) {
-            const targetDrops = Math.min(school.ceilingTiles.length, dmgProfile.ceilingDropTarget + 2);
-            let fallenCount = 0;
-            for (const ct of school.ceilingTiles) if (ct.fallen) fallenCount++;
-            if (fallenCount < targetDrops && (quake.intensity > 0.25 || aftershockActive)) {
-              const candidate = school.ceilingTiles[(fallenCount * 5 + 1) % school.ceilingTiles.length];
-              if (candidate && !candidate.fallen) {
-                candidate.fallen = true;
-                candidate.velY = -0.38;
-              }
-            }
-          }
-          for (const t of school.ceilingTiles) {
-            if (t.fallen && t.mesh.position.y > 0.05) {
-              const prevY = t.mesh.position.y;
-              t.velY -= 9.8 * dt;
-              t.mesh.position.y = Math.max(0.04, t.mesh.position.y + t.velY * dt);
-              if (t.mesh.position.y > 0.08) {
-                t.mesh.rotation.x += t.rotSpeedX * dt;
-                t.mesh.rotation.z += t.rotSpeedZ * dt;
-              } else if (prevY > 0.05 && isPlayingActive) {
-                const pan = computeSpatialAudioPan(playerX, playerZ, charYaw, t.mesh.position.x, t.mesh.position.z);
-                audio.playCeilingTileDrop(pan, Math.max(0.45, effectiveIntensity));
-              }
-            }
-          }
-        } else {
-          // Floor 5 dynamic quake props
-          if (activeFloor === 'floor5' || activeFloor === 'floor4') {
-            for (const p of office.pendants) {
-              const forceX = noise.z * 92 + Math.sin(totalTime * 1.6) * quake.intensity * 0.45;
-              const forceZ = -noise.x * 92 + Math.cos(totalTime * 1.9) * quake.intensity * 0.45;
-              p.velX += (-12.5 * p.angleX - 0.65 * p.velX + forceX) * dt;
-              p.velZ += (-12.5 * p.angleZ - 0.65 * p.velZ + forceZ) * dt;
-              p.angleX = THREE.MathUtils.clamp(p.angleX + p.velX * dt, -0.58, 0.58);
-              p.angleZ = THREE.MathUtils.clamp(p.angleZ + p.velZ * dt, -0.58, 0.58);
-              p.pivot.rotation.set(p.angleX, 0, p.angleZ);
-            }
-          }
+        }
 
           office.damageLayer.applyProfile(
             dmgProfile.activeWallTier,
@@ -7907,7 +6056,7 @@ export default function GameScene({
             eSparkMat.opacity = 0;
           }
 
-          if (!isStudentSession && dmgProfile.ceilingDropTarget > 0) {
+          if (dmgProfile.ceilingDropTarget > 0) {
             const targetDrops = Math.min(office.ceilingTiles.length, dmgProfile.ceilingDropTarget);
             let fallenCount = 0;
             for (const ct of office.ceilingTiles) if (ct.fallen) fallenCount++;
@@ -8107,44 +6256,19 @@ export default function GameScene({
           }
         }
 
-        // Billowing falling plaster dust band anchored around current player elevation
         const dustProfile = computeDebrisDustProfile(effectiveIntensity, effectiveMagnitude);
-        dustMat.opacity = dustProfile.ambientOpacity;
-        dustMat.size = dustProfile.ambientSize;
-        for (let i = 0; i < DUST_COUNT; i++) {
-          const i3 = i * 3;
-          dustPositions[i3] += (dustSpeeds[i3] * dustProfile.turbulence + noise.x * 18) * dt;
-          dustPositions[i3 + 1] -= dustSpeeds[i3 + 1] * dustProfile.fallSpeed * dt;
-          dustPositions[i3 + 2] += (dustSpeeds[i3 + 2] * dustProfile.turbulence + noise.z * 18) * dt;
-          if (dustPositions[i3 + 1] < groundY - 0.3 || dustPositions[i3 + 1] > groundY + ROOM_HEIGHT + 0.6) {
-            dustPositions[i3 + 1] = groundY + ROOM_HEIGHT;
-            dustPositions[i3] = playerX + (Math.random() - 0.5) * 10.5;
-            dustPositions[i3 + 2] = playerZ + (Math.random() - 0.5) * 10.5;
-          }
-        }
-        dustGeo.attributes.position.needsUpdate = true;
-
-        let anyBreachDust = false;
-        for (let i = 0; i < BREACH_DUST_COUNT; i++) {
-          if (breachDustLife[i] <= 0) continue;
-          anyBreachDust = true;
-          breachDustLife[i] -= dt;
-          const i3 = i * 3;
-          if (breachDustLife[i] <= 0) {
-            breachDustPos[i3 + 1] = -20;
-          } else {
-            breachDustPos[i3] += breachDustVel[i3] * dt;
-            breachDustPos[i3 + 1] += breachDustVel[i3 + 1] * dt;
-            breachDustPos[i3 + 2] += breachDustVel[i3 + 2] * dt;
-            breachDustVel[i3 + 1] -= 1.65 * dt;
-            breachDustVel[i3] *= 0.96;
-            breachDustVel[i3 + 2] *= 0.96;
-          }
-        }
-        if (anyBreachDust) {
-          breachDustGeo.attributes.position.needsUpdate = true;
-        }
-      }
+        ambientDust.step({
+          opacity: dustProfile.ambientOpacity,
+          size: dustProfile.ambientSize,
+          turbulence: dustProfile.turbulence,
+          fallSpeed: dustProfile.fallSpeed,
+          noiseX: noise.x,
+          noiseZ: noise.z,
+          playerX,
+          groundY,
+          playerZ,
+          dt,
+        });
 
       // Debris & danger zone damage
       if (isPlayingActive && (quake.isShakingHazard || corridorAftershockTimer > 0) && area !== 'courtyard') {
@@ -8225,60 +6349,37 @@ export default function GameScene({
       }
 
       if (currentMode !== 'paused' && !isBriefing) {
-        for (const slot of debrisPool) {
-          if (!slot.active) continue;
-          if (slot.telegraph > 0) {
-            slot.telegraph -= dt;
-            const p = 1 - Math.max(0, slot.telegraph) / 0.78;
-            slot.ring.scale.setScalar(1.38 - p * 0.42);
-            (slot.ring.material as THREE.MeshBasicMaterial).opacity = 0.35 + p * 0.6;
-            if (slot.telegraph <= 0) {
-              slot.mesh.visible = true;
-              slot.vy = -1.2;
-            }
-          } else {
-            slot.vy -= 12.2 * dt;
-            slot.y += slot.vy * dt;
-            slot.mesh.position.y = Math.max(slot.floorY + 0.08, slot.y);
-            slot.mesh.rotation.x += slot.rotSpeedX * dt;
-            slot.mesh.rotation.z += slot.rotSpeedZ * dt;
+        debrisPool.stepAll(dt, (slot) => {
+          audio.playDebrisImpact(0.85);
+          trauma = Math.min(1, trauma + 0.16);
 
-            if (slot.y <= slot.floorY + 0.14) {
-              slot.active = false;
-              slot.mesh.visible = false;
-              slot.ring.visible = false;
-              audio.playDebrisImpact(0.85);
-              trauma = Math.min(1, trauma + 0.16);
-
-              const dist = Math.hypot(playerX - slot.x, playerZ - slot.z);
-              if (isPlayingActive && Math.abs(groundY - slot.floorY) < 1.2 && dist < 1.15) {
-                const dmg = calculateDamage(
-                  slot.damage,
-                  inShelter,
-                  Boolean(activeDanger),
-                  isCrouching,
-                  isHoldingOn,
-                  isProtectingHead,
-                );
-                applyDamage(dmg, true);
-              }
-            }
+          const dist = Math.hypot(playerX - slot.x, playerZ - slot.z);
+          if (isPlayingActive && Math.abs(groundY - slot.floorY) < 1.2 && dist < 1.15) {
+            const dmg = calculateDamage(
+              slot.damage,
+              inShelter,
+              Boolean(activeDanger),
+              isCrouching,
+              isHoldingOn,
+              isProtectingHead,
+            );
+            applyDamage(dmg, true);
           }
-        }
+        });
       }
 
       trauma = Math.max(0, trauma - dt * 1.45);
       damageFlash = Math.max(0, damageFlash - dt * 1.65);
-      const lowHpPulse =
-        health < 40 ? ((40 - health) / 40) * (0.24 + 0.12 * Math.sin(totalTime * 4.5)) : 0;
-      const peakMagNorm = Math.max(0, Math.min(1, (effectiveMagnitude - 5.4) / 3.7));
-      const peakIntNorm = Math.max(0, Math.min(1, (effectiveIntensity - 0.55) / 0.5));
-      const peakEdgePulse =
-        peakIntNorm * peakMagNorm * (0.14 + 0.08 * Math.abs(Math.sin(totalTime * 15.0)));
+      const postFx = computeVisualHudPostEffects({
+        health,
+        damageFlash,
+        electricFlash,
+        totalTime,
+        effectiveMagnitude,
+        effectiveIntensity,
+      });
       if (damageVignetteRef.current) {
-        damageVignetteRef.current.style.opacity = String(
-          Math.min(0.84, Math.max(peakEdgePulse, damageFlash * 0.72 + lowHpPulse)),
-        );
+        damageVignetteRef.current.style.opacity = String(postFx.vignetteOpacity);
       }
 
       const audioIntensity = Math.max(baseIntensity, warnPreTremorIntensity * 0.65);
@@ -8289,15 +6390,13 @@ export default function GameScene({
         health,
         isPlayingActive,
         area === 'courtyard' ? effectiveMagnitude * 0.45 : effectiveMagnitude,
-        isStudentSession ? 'school' : 'office',
+        'office',
       );
 
       const sirenActive = isPlayingActive && (flags.evacuationOpen || flags.alarmF4Pulled);
-      const sirenVariant: SirenVariant = isStudentSession
-        ? 'school_bell'
-        : flags.alarmF4Pulled || aftershockActive
-          ? 'klaxon_pulse'
-          : 'office_warble';
+      const sirenVariant: SirenVariant = flags.alarmF4Pulled || aftershockActive
+        ? 'klaxon_pulse'
+        : 'office_warble';
       audio.updateEvacuationSiren(sirenActive, 0.22, area === 'courtyard', sirenVariant);
 
       if (isPlayingActive && area !== 'courtyard' && effectiveIntensity > 0.35) {
@@ -8310,14 +6409,9 @@ export default function GameScene({
 
       visualGroundY = THREE.MathUtils.damp(visualGroundY, groundY, 20, dt);
 
-      // Player Character Rig & Omnidirectional Free-Look Camera (1P locked at desk during work prolog)
-      const activePlayerRig = isStudentSession ? studentCharacter : character;
-      if (isStudentSession) {
-        character.setVisible(false);
-      } else {
-        studentCharacter.setVisible(false);
-      }
-      const isThirdPerson = workActive ? false : cameraModeRef.current === 'third';
+      // Player Character Rig & Omnidirectional Free-Look Camera
+      const activePlayerRig = character;
+      const isThirdPerson = cameraModeRef.current === 'third';
       if (prevCamMode !== cameraModeRef.current) {
         prevCamMode = cameraModeRef.current;
         camLookSnapped = false;
@@ -8435,15 +6529,13 @@ export default function GameScene({
       _right.set(Math.cos(yaw), 0, -Math.sin(yaw)).normalize();
 
       // 1P eye pose
-      const activeEyeHeight = workActive
-        ? 1.18
-        : eyeHeight * (isStudentSession ? getStudentGradeConfig(studentGradeRef.current).characterScale : 1);
+      const activeEyeHeight = workActive ? 1.18 : eyeHeight;
       _g1pPos.set(playerX, playerWorldY + activeEyeHeight + walkBob, playerZ);
       _g1pLook.copy(_g1pPos).addScaledVector(_camDir, 4.5);
 
       if (blendT > 0.01) {
         const isPortrait = camera.aspect < 0.85;
-        const childCamLift = isStudentSession ? getStudentGradeConfig(studentGradeRef.current).characterScale : 1;
+        const childCamLift = 1;
         const wantCamCrouch = isCrouching || isHoldingOn;
         const wantCamCover = isHoldingOn || (isCrouching && isProtectingHead);
         if (camSnapped) {
@@ -8484,11 +6576,10 @@ export default function GameScene({
 
         let maxCamY = groundY + ROOM_HEIGHT - 0.18;
         if (area !== 'courtyard') {
-          const nearLowCeiling = isStudentSession
-            ? isPointUnderLowHazard(playerX, playerZ, [school.lowCeilingZone], 0.42)
-            : (activeFloor === 'floor5' && isPointUnderLowHazard(playerX, playerZ, [office.lowBeamZone], 0.42)) ||
-              (activeFloor === 'floor4' && isPointUnderLowHazard(playerX, playerZ, [floor4.lowDuctZone], 0.42)) ||
-              (activeFloor === 'floor3' && isPointUnderLowHazard(playerX, playerZ, [floor3.crawlTableZone], 0.42));
+          const nearLowCeiling =
+            (activeFloor === 'floor5' && isPointUnderLowHazard(playerX, playerZ, [office.lowBeamZone], 0.42)) ||
+            (activeFloor === 'floor4' && isPointUnderLowHazard(playerX, playerZ, [floor4.lowDuctZone], 0.42)) ||
+            (activeFloor === 'floor3' && isPointUnderLowHazard(playerX, playerZ, [floor3.crawlTableZone], 0.42));
           camLowCeilingBlend = camSnapped
             ? nearLowCeiling
               ? 1
@@ -8513,7 +6604,7 @@ export default function GameScene({
         if (rayDist > 0.05) {
           _rayDir.divideScalar(rayDist);
           let closestHit = rayDist;
-          const activeOccluders = isStudentSession ? school.occluders : occludersByFloor[activeFloor];
+          const activeOccluders = occludersByFloor[activeFloor];
           for (const [ox, oy] of CAM_RAY_OFFSETS) {
             _probeOrigin
               .copy(_shoulder)
@@ -8614,182 +6705,57 @@ export default function GameScene({
       }
 
       // Compute Active 3D Objective Beacon & Projected Screen Waypoint
-      const activeTarget = isStudentSession
-        ? getSchoolActiveObjectiveTarget(
-            flags,
-            doorBreached,
-            inShelter,
-            playerX,
-            playerZ,
-            npcs,
-            schoolObjectivePositions,
-            prolog,
-            activePhase,
-          )
-        : getActiveObjectiveTarget(
-            activeFloor,
-            flags,
-            doorBreached,
-            inShelter,
-            playerX,
-            playerZ,
-            npcs,
-            waypointPositions,
-            prolog,
-            activePhase,
-          );
+      const activeTarget = getActiveObjectiveTarget(
+        activeFloor,
+        flags,
+        doorBreached,
+        inShelter,
+        playerX,
+        playerZ,
+        npcs,
+        waypointPositions,
+        prolog,
+        activePhase,
+      );
       const navColors = resolveNavTargetColors(activeTarget.kind, colorblindModeRef.current);
       if (currentMode === 'playing' && !ended && !workActive) {
-        beaconGroup.visible = true;
-        beaconGroup.position.set(activeTarget.x, FLOOR_ELEVATION[activeTarget.floor] + 0.03, activeTarget.z);
-        beaconRingMat.color.setHex(navColors.beaconHex);
-        beaconBeamMat.color.setHex(navColors.beaconHex);
-        const beaconDist = Math.hypot(playerX - activeTarget.x, playerZ - activeTarget.z);
-        beaconBeamMat.opacity =
+        const waypoints =
           activeTarget.floor === activeFloor
-            ? Math.min(0.14, Math.max(0, (beaconDist - 0.9) * 0.08))
-            : 0.12;
-        beaconRingMat.opacity =
-          activeTarget.floor === activeFloor && beaconDist < 0.9 ? 0.35 : 0.78;
-        const bPulse = 1 + Math.sin(totalTime * 4.2) * 0.14;
-        beaconRing.scale.setScalar(bPulse);
-      } else {
-        beaconGroup.visible = false;
-      }
-
-      const showBeacon =
-        currentMode === 'playing' && !ended && !workActive && activeTarget.kind !== 'npc';
-      objBeaconMesh.visible = showBeacon;
-      if (showBeacon) {
-        const pulseScale = 1 + Math.sin(totalTime * 4.2) * 0.12;
-        objBeaconMesh.position.set(
-          activeTarget.x,
-          FLOOR_ELEVATION[activeTarget.floor] + 0.034,
-          activeTarget.z,
-        );
-        objBeaconMesh.scale.setScalar(pulseScale);
-        objBeaconMat.color.setHex(navColors.beaconHex);
-        objBeaconMat.opacity = 0.56 + Math.sin(totalTime * 4.2) * 0.22;
-      }
-
-      // Luminous 3D Floor Direction Chevrons + Connecting Glow Trail (boosted in dark/emergency/panic)
-      if (currentMode === 'playing' && !ended && !workActive && activeTarget.floor === activeFloor) {
-        const waypoints = isStudentSession
-          ? computeSchoolPathWaypoints(playerX, playerZ, activeTarget)
-          : computeFloorPathWaypoints(activeFloor, playerX, playerZ, activeTarget);
+            ? computeFloorPathWaypoints(activeFloor, playerX, playerZ, activeTarget)
+            : [];
         const isDarkTrail =
-          !isStudentSession &&
-          (challengeModeRef.current === 'blackout' ||
-            challengeModeRef.current === 'night_aftershock' ||
-            activePowerState === 'emergency');
+          challengeModeRef.current === 'blackout' ||
+          challengeModeRef.current === 'night_aftershock' ||
+          activePowerState === 'emergency';
         const isPanicTrail = focus < 45 || effectiveIntensity > 0.35;
-        const glowBoost = isDarkTrail ? 1.55 : isPanicTrail ? 1.32 : 1.0;
-        const pulseSpeed = isDarkTrail || isPanicTrail ? 7.4 : 5.2;
-
-        const targetHex = navColors.chevronHex;
         const chevY = FLOOR_ELEVATION[activeFloor] + 0.045;
         const ribbonY = FLOOR_ELEVATION[activeFloor] + 0.036;
-        let placed = 0;
-        let prevX = playerX;
-        let prevZ = playerZ;
-        const stepMeters = 1.1;
-        let trailCount = 1;
-        trailPointsScratch[0].x = playerX;
-        trailPointsScratch[0].z = playerZ;
 
-        for (const wp of waypoints) {
-          const segDx = wp.x - prevX;
-          const segDz = wp.z - prevZ;
-          const segLen = Math.hypot(segDx, segDz);
-          if (segLen > 0.85) {
-            const dirAngle = computeFloorChevronAngle(segDx, segDz);
-            const startD = placed === 0 ? 0.95 : 0.35;
-            for (let d = startD; d < segLen - 0.45 && placed < CHEVRON_COUNT; d += stepMeters) {
-              const t = d / segLen;
-              const cx = prevX + segDx * t;
-              const cz = prevZ + segDz * t;
-              const slot = chevronMeshes[placed];
-              const wave = 0.5 + 0.5 * Math.sin(totalTime * pulseSpeed - placed * 0.72);
-              const coreOpacity = Math.min(0.98, (0.56 + wave * 0.4) * (glowBoost > 1 ? 1.12 : 1));
-              const haloOpacity = Math.min(0.86, (0.2 + wave * 0.34) * glowBoost);
-              const haloScale = 1 + wave * (isDarkTrail || isPanicTrail ? 0.22 : 0.12);
-
-              slot.mesh.visible = true;
-              slot.mesh.position.set(cx, chevY, cz);
-              slot.mesh.rotation.y = dirAngle;
-              slot.mat.color.setHex(targetHex);
-              slot.mat.opacity = coreOpacity;
-
-              slot.halo.visible = true;
-              slot.halo.position.set(cx, chevY - 0.004, cz);
-              slot.halo.rotation.y = dirAngle;
-              slot.halo.scale.setScalar(haloScale);
-              slot.haloMat.color.setHex(targetHex);
-              slot.haloMat.opacity = haloOpacity;
-
-              const tp = trailPointsScratch[trailCount];
-              tp.x = cx;
-              tp.z = cz;
-              trailCount += 1;
-              placed += 1;
-            }
-          }
-          prevX = wp.x;
-          prevZ = wp.z;
-          if (placed >= CHEVRON_COUNT) break;
-        }
-        for (let i = placed; i < CHEVRON_COUNT; i++) {
-          chevronMeshes[i].mesh.visible = false;
-          chevronMeshes[i].halo.visible = false;
-        }
-
-        let ribbonIdx = 0;
-        for (let i = 0; i < trailCount - 1 && ribbonIdx < trailRibbons.length; i++) {
-          const a = trailPointsScratch[i];
-          const b = trailPointsScratch[i + 1];
-          const rdx = b.x - a.x;
-          const rdz = b.z - a.z;
-          const rLen = Math.hypot(rdx, rdz);
-          if (rLen < 0.2 || rLen > 4.5) continue;
-          const r = trailRibbons[ribbonIdx];
-          const rWave = 0.5 + 0.5 * Math.sin(totalTime * pulseSpeed - i * 0.72);
-          r.mesh.visible = true;
-          r.mesh.position.set((a.x + b.x) * 0.5, ribbonY, (a.z + b.z) * 0.5);
-          r.mesh.rotation.y = Math.atan2(rdx, rdz);
-          r.mesh.scale.set(isDarkTrail || isPanicTrail ? 1.35 : 1.0, 1, rLen);
-          r.mat.color.setHex(targetHex);
-          r.mat.opacity = Math.min(0.68, (0.28 + rWave * 0.24) * glowBoost);
-          ribbonIdx += 1;
-        }
-        for (let i = ribbonIdx; i < trailRibbons.length; i++) {
-          trailRibbons[i].mesh.visible = false;
-        }
+        navVisuals.updateNavigationVisuals({
+          showObjective: currentMode === 'playing' && !ended && !workActive,
+          totalTime,
+          playerX,
+          playerZ,
+          activeFloor,
+          activeFloorY: FLOOR_ELEVATION[activeFloor],
+          targetX: activeTarget.x,
+          targetZ: activeTarget.z,
+          targetFloor: activeTarget.floor,
+          targetFloorY: FLOOR_ELEVATION[activeTarget.floor],
+          targetKind: activeTarget.kind,
+          beaconHex: navColors.beaconHex,
+          chevronHex: navColors.chevronHex,
+          waypoints,
+          isDarkTrail,
+          isPanicTrail,
+          computeChevronAngle: computeFloorChevronAngle,
+          activeInteractNode: activeNode
+            ? { x: activeNode.x, y: activeNode.y ?? FLOOR_ELEVATION[activeFloor], z: activeNode.z, type: activeNode.type }
+            : null,
+          activeInteractEligible: evalCtx.eligible,
+        });
       } else {
-        for (const c of chevronMeshes) {
-          c.mesh.visible = false;
-          c.halo.visible = false;
-        }
-        for (const r of trailRibbons) r.mesh.visible = false;
-      }
-
-      // Highlight Pulse on Nearest Interactive Object
-      if (currentMode === 'playing' && !ended && !workActive && activeNode) {
-        interactFocusGroup.visible = true;
-        const nodeY = activeNode.y ?? FLOOR_ELEVATION[activeNode.floor];
-        interactFocusGroup.position.set(activeNode.x, nodeY + 0.044, activeNode.z);
-        const focusHex = !evalCtx.eligible
-          ? 0xff5a4f
-          : activeNode.type === 'npc_rescue' || activeNode.type === 'medkit'
-            ? 0x00c462
-            : 0xf5a623;
-        interactFocusRingMat.color.setHex(focusHex);
-        interactFocusHaloMat.color.setHex(focusHex);
-        const fPulse = 1 + Math.sin(totalTime * 6.0) * 0.14;
-        interactFocusRing.scale.setScalar(fPulse);
-        interactFocusRingMat.opacity = evalCtx.eligible ? 0.65 + Math.sin(totalTime * 6.0) * 0.25 : 0.72;
-        interactFocusHaloMat.opacity = evalCtx.eligible ? 0.18 + Math.sin(totalTime * 6.0) * 0.08 : 0.14;
-      } else {
-        interactFocusGroup.visible = false;
+        navVisuals.hideAll();
       }
 
       hudEmitTimer += dt;
@@ -8805,58 +6771,33 @@ export default function GameScene({
       if (hudEmitTimer >= hudInterval) {
         hudEmitTimer = 0;
 
-        const activeRoomLabel = isStudentSession ? getClassroomLabelAt(playerX, playerZ) : undefined;
         const activeMagDiff = getMagnitudeTaskDifficulty(targetMagnitudeRef.current);
-        const objectiveSteps = isStudentSession
-          ? getSchoolObjectiveSteps(
-              flags,
-              doorBreached,
-              npcs,
-              ended,
-              prolog,
-              activePhase,
-              activeRunLayout.schoolTasks.uksBag.label,
-              activeMagDiff,
-            )
-          : getFloorObjectiveSteps(
-              activeFloor,
-              scenId,
-              flags,
-              doorBreached,
-              npcs,
-              ended,
-              prolog,
-              activePhase,
-              activeMagDiff,
-            );
+        const objectiveSteps = getFloorObjectiveSteps(
+          activeFloor,
+          scenId,
+          flags,
+          doorBreached,
+          npcs,
+          ended,
+          prolog,
+          activePhase,
+          activeMagDiff,
+        );
         const activeStep = objectiveSteps.find((s) => s.status === 'active') ?? objectiveSteps[objectiveSteps.length - 1];
-        const floorNumLabel = isStudentSession
-          ? activeRoomLabel ?? 'Kelas 1'
-          : activeFloor === 'floor5'
-            ? 'Lt. 5'
-            : activeFloor === 'floor4'
-              ? 'Lt. 4'
-              : activeFloor === 'floor3'
-                ? 'Lt. 3'
-                : activeFloor === 'floor2'
-                  ? 'Lt. 2'
-                  : 'Lt. 1';
+        const floorNumLabel = resolveBuildingFloorShortLabel(activeFloor);
         const objectiveSummary = `${floorNumLabel} · ${activeStep?.label ?? activeTarget.label}`;
 
         // Compute projected 2D screen indicator from 3D objective point
         camera.updateMatrixWorld();
         _projVec.set(activeTarget.x, activeTarget.y + 0.45, activeTarget.z);
         _projVec.project(camera);
-        const inFront = _projVec.z >= -1 && _projVec.z <= 1;
-        let sx = _projVec.x * 0.5 + 0.5;
-        let sy = -_projVec.y * 0.5 + 0.5;
-        if (!inFront) {
-          sx = 1 - sx;
-          sy = 0.82;
-        }
-        const onScreen = inFront && sx >= 0.06 && sx <= 0.94 && sy >= 0.12 && sy <= 0.84;
-        const clampedX = THREE.MathUtils.clamp(sx, 0.08, 0.92);
-        const clampedY = THREE.MathUtils.clamp(sy, 0.14, 0.82);
+        const proj = computeScreenProjectionCoords({
+          ndcX: _projVec.x,
+          ndcY: _projVec.y,
+          ndcZ: _projVec.z,
+          screenWidth: 1,
+          screenHeight: 1,
+        });
         const targetDistMeters = Math.max(
           1,
           Math.round(
@@ -8871,10 +6812,10 @@ export default function GameScene({
         const waypointScreen: WaypointScreenIndicator | null =
           currentMode === 'playing' && !ended && !workActive
             ? {
-                x: clampedX,
-                y: clampedY,
+                x: proj.x,
+                y: proj.y,
                 visible: true,
-                onScreen,
+                onScreen: proj.onScreen,
                 distance: targetDistMeters,
                 label: activeTarget.label,
                 kind: activeTarget.kind,
@@ -8887,16 +6828,16 @@ export default function GameScene({
           if (speakerObj) {
             _projVec.set(speakerObj.x, speakerObj.y + 1.98, speakerObj.z);
             _projVec.project(camera);
-            const bInFront = _projVec.z >= -1 && _projVec.z <= 1;
-            const bx = _projVec.x * 0.5 + 0.5;
-            const by = -_projVec.y * 0.5 + 0.5;
+            const bProj = computeScreenProjectionCoords({
+              ndcX: _projVec.x,
+              ndcY: _projVec.y,
+              ndcZ: _projVec.z,
+              screenWidth: 1,
+              screenHeight: 1,
+            });
             const bOnScreen =
-              bInFront &&
+              bProj.onScreen &&
               speakerObj.floor === activeFloor &&
-              bx >= 0.08 &&
-              bx <= 0.92 &&
-              by >= 0.12 &&
-              by <= 0.78 &&
               Math.hypot(playerX - speakerObj.x, playerZ - speakerObj.z) < 13.0;
             npcBubble = {
               npcId: activeNpcBubble.npcId,
@@ -8904,8 +6845,8 @@ export default function GameScene({
               roleLabel: activeNpcBubble.roleLabel,
               emotion: activeNpcBubble.emotion,
               text: activeNpcBubble.text,
-              screenX: THREE.MathUtils.clamp(bx, 0.14, 0.86),
-              screenY: THREE.MathUtils.clamp(by, 0.18, 0.72),
+              screenX: bProj.x,
+              screenY: bProj.y,
               visible: true,
               onScreen: bOnScreen,
               ttl: activeNpcBubble.ttl,
@@ -8979,7 +6920,7 @@ export default function GameScene({
               }
               audio.playNpcRescueChime();
               addFocus(4);
-              const cp = projectWorldToMapNorm(isStudentSession ? 'student' : 'building', playerX, playerZ, activeFloor);
+              const cp = projectWorldToMapNorm('building', playerX, playerZ, activeFloor);
               routePoints = recordRoutePoint(routePoints, {
                 t: elapsed,
                 normX: cp.normX,
@@ -8995,19 +6936,21 @@ export default function GameScene({
           if (bestNpc && bestLevel >= 34) {
             _projVec.set(bestNpc.x, bestNpc.y + 1.68, bestNpc.z);
             _projVec.project(camera);
-            const pInFront = _projVec.z >= -1 && _projVec.z <= 1;
-            const px = _projVec.x * 0.5 + 0.5;
-            const py = -_projVec.y * 0.5 + 0.5;
-            const pOnScreen =
-              pInFront && px >= 0.08 && px <= 0.92 && py >= 0.14 && py <= 0.80;
+            const pProj = computeScreenProjectionCoords({
+              ndcX: _projVec.x,
+              ndcY: _projVec.y,
+              ndcZ: _projVec.z,
+              screenWidth: 1,
+              screenHeight: 1,
+            });
             npcPanicIndicator = {
               npcId: bestNpc.id,
               speaker: bestNpc.name,
               level: Math.round(bestLevel),
               tier: getNpcPanicTier(bestLevel),
-              screenX: THREE.MathUtils.clamp(px, 0.14, 0.86),
-              screenY: THREE.MathUtils.clamp(py, 0.18, 0.72),
-              onScreen: pOnScreen,
+              screenX: pProj.x,
+              screenY: pProj.y,
+              onScreen: pProj.onScreen,
               canCalm: bestDist <= 8.5 && elapsed - lastCalmActionAt >= 1.2,
             };
           }
@@ -9024,11 +6967,9 @@ export default function GameScene({
                 underLowObstacle ||
                 (activeFloor === 'floor5' && area === 'corridor' && playerX < 0.7 && playerX > -0.78) ||
                 (activeFloor === 'floor4' && Math.abs(playerX - 1.0) < 1.2 && playerZ > 3.8) ||
-                (activeFloor === 'floor3' && Math.abs(playerX + 0.9) < 1.2 && playerZ > 3.8) ||
-                (isStudentSession && playerX > -2.3 && playerX < 0.5 && Math.abs(playerZ) < 1.75)
+                (activeFloor === 'floor3' && Math.abs(playerX + 0.9) < 1.2 && playerZ > 3.8)
               ? 'crouch'
-              : (isStudentSession && Math.abs(playerX - 13.8) < 1.6 && Math.abs(playerZ + 0.35) < 1.5) ||
-                  (!isStudentSession && activeFloor !== 'floor5' && Math.abs(playerZ - activeRunVariant.buildingRubbleZ) < 1.25)
+              : activeFloor !== 'floor5' && Math.abs(playerZ - activeRunVariant.buildingRubbleZ) < 1.25
                 ? 'jump'
                 : null;
 
@@ -9041,14 +6982,8 @@ export default function GameScene({
             following: n.status === 'following',
           }));
 
-        const minimapHazards: MinimapHazardPin[] = isStudentSession
-          ? [
-              { x: activeRunVariant.schoolBarricadeX, z: -0.82, w: 1.2, d: 1.85, kind: 'block' },
-              { x: -0.9, z: 0, w: 1.2, d: 3.5, kind: 'crouch' },
-              { x: -4.0, z: activeRunVariant.schoolGlassSide === 'south' ? 0.85 : -0.85, w: 1.6, d: 1.75, kind: 'danger' },
-              { x: 13.8, z: -0.35, w: 1.1, d: 2.2, kind: 'jump' },
-            ]
-          : activeFloor === 'floor5'
+        const minimapHazards: MinimapHazardPin[] =
+          activeFloor === 'floor5'
             ? [
                 { x: 0.0, z: 5.8, w: 1.4, d: 3.2, kind: 'crouch' },
                 { x: -2.0, z: 5.8, w: 1.5, d: 1.6, kind: 'danger' },
@@ -9075,12 +7010,9 @@ export default function GameScene({
                       { x: 1.2, z: activeRunVariant.buildingRubbleZ, w: 1.1, d: 0.9, kind: 'jump' },
                     ];
 
-        const activeAnnexBounds = isStudentSession
-          ? undefined
-          : annexRooms[activeFloor].bounds;
-        const minimapExit = isStudentSession
-          ? { x: school.assemblyZone.x, z: school.assemblyZone.z }
-          : activeFloor === 'floor1'
+        const activeAnnexBounds = annexRooms[activeFloor].bounds;
+        const minimapExit =
+          activeFloor === 'floor1'
             ? { x: floor1.assemblyZone.x, z: floor1.assemblyZone.z }
             : activeFloor === 'floor4' || activeFloor === 'floor2'
               ? { x: 5.2, z: 4.9 }
@@ -9089,12 +7021,10 @@ export default function GameScene({
         const minimap: MinimapState | null =
           currentMode === 'playing' && !ended
             ? {
-                isSchool: isStudentSession,
+                isSchool: false,
                 annexRect: activeAnnexBounds,
                 floorLabel: floorNumLabel,
-                bounds: isStudentSession
-                  ? { minX: -14.5, maxX: 23.0, minZ: -10.2, maxZ: 10.2 }
-                  : { minX: -13.5, maxX: 11.0, minZ: -7.0, maxZ: 8.8 },
+                bounds: { minX: -13.5, maxX: 11.0, minZ: -7.0, maxZ: 8.8 },
                 playerX,
                 playerZ,
                 playerYaw: charYaw,
@@ -9193,7 +7123,7 @@ export default function GameScene({
                 npcs,
                 phase: activePhase,
                 evacuationOpen: quake.evacuationOpen,
-                isStudentSession,
+                isStudentSession: false,
               })
             : [];
         const primaryCompassMarker = compassMarkers[0];
@@ -9301,8 +7231,8 @@ export default function GameScene({
           },
           zoneLesson,
           challengeMode: challengeModeRef.current,
-          studentGrade: isStudentSession ? studentGradeRef.current : undefined,
-          activeRoomLabel,
+          studentGrade: undefined,
+          activeRoomLabel: undefined,
           timeRemaining,
           quizCorrect,
           quizTotal,
@@ -9324,7 +7254,7 @@ export default function GameScene({
         softwareStaticRendered = false;
       }
       if (isStaticSoftwareFrame && softwareStaticRendered) {
-        timerId = window.setTimeout(tick, 140);
+        afterDrawPacer.scheduleDelay(tick, 140);
         return;
       }
 
@@ -9338,7 +7268,7 @@ export default function GameScene({
         firstFrameRendered = true;
         scheduleAssetProgress();
       }
-      if (isSoftwareGl) afterDraw(tick);
+      if (isSoftwareGl) afterDrawPacer.schedule(tick);
       else rafId = requestAnimationFrame(tick);
     };
 
@@ -9346,8 +7276,11 @@ export default function GameScene({
 
     return () => {
       disposed = true;
+      clearPendingAssetTimers();
+      clearPendingQuizTimers();
       cancelAnimationFrame(rafId);
-      clearTimeout(timerId);
+      window.clearTimeout(adultCharsSafetyTimer);
+      afterDrawPacer.clear();
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
@@ -9366,86 +7299,33 @@ export default function GameScene({
       renderer.domElement.removeEventListener('mousedown', onPointerDown);
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
+      window.removeEventListener('sgk-calm-npc', onCalmNpcEvent);
       audio.dispose();
       radio.dispose();
-      TEXTURE_KINDS.forEach((k) => disposePBRSet(pbrSets[k]));
-      particleTex.dispose();
-      if (loadedHdrEnv) {
-        loadedHdrEnv.dispose();
-      } else {
-        envTarget.dispose();
-      }
+      matKit.dispose();
       character.dispose();
-      studentCharacter.dispose();
       for (const { rig } of npcRigs.values()) rig.dispose();
-      for (const sRig of studentNpcRigs.values()) sRig.dispose();
       for (const anx of Object.values(annexRooms)) anx.dispose();
       npcMarkerGeo.dispose();
-      objBeaconGeo.dispose();
-      objBeaconMat.dispose();
-      chevronGeo.dispose();
-      chevronHaloGeo.dispose();
-      for (const c of chevronMeshes) {
-        c.mat.dispose();
-        c.haloMat.dispose();
-      }
-      trailRibbonGeo.dispose();
-      for (const r of trailRibbons) r.mat.dispose();
-      interactFocusRingGeo.dispose();
-      interactFocusRingMat.dispose();
-      interactFocusHalo.geometry.dispose();
-      interactFocusHaloMat.dispose();
-      npcMarkerMat.dispose();
-      beaconRing.geometry.dispose();
-      beaconRingMat.dispose();
-      beaconBeam.geometry.dispose();
-      beaconBeamMat.dispose();
-      dustGeo.dispose();
-      dustMat.dispose();
-      breachDustGeo.dispose();
-      breachDustMat.dispose();
+      npcMarkerMatReady.dispose();
+      npcMarkerMatInjured.dispose();
+      navVisuals.dispose();
+      plasterDust.dispose();
+      ambientDust.dispose();
       buildingCracks.dispose();
       scene.remove(buildingCracks.group);
-      schoolCracks.dispose();
-      school.schoolGroup.remove(schoolCracks.group);
       collapseDust.dispose();
       scene.remove(collapseDust.points);
       buildingSmoke.dispose();
       scene.remove(buildingSmoke.points);
       buildingArcs.dispose();
       scene.remove(buildingArcs.group);
-      schoolArcs.dispose();
-      school.schoolGroup.remove(schoolArcs.group);
-      window.removeEventListener('sgk-calm-npc', onCalmNpcEvent);
       for (const item of buildingDynVisuals) {
         item.vis.dispose();
         item.parentGroup.remove(item.vis.root);
       }
-      debrisGeo.dispose();
-      debrisMat.dispose();
-      ringGeo.dispose();
-      // Dispose any remaining scene-owned geometries and materials (office & school builders)
-      const disposedGeos = new Set<THREE.BufferGeometry>();
-      const disposedMats = new Set<THREE.Material>();
-      scene.traverse((obj) => {
-        const mesh = obj as THREE.Mesh;
-        if (mesh.geometry && !disposedGeos.has(mesh.geometry)) {
-          disposedGeos.add(mesh.geometry);
-          mesh.geometry.dispose();
-        }
-        const mat = mesh.material;
-        if (Array.isArray(mat)) {
-          for (const m of mat) {
-            if (m && !disposedMats.has(m)) {
-              disposedMats.add(m);
-              m.dispose();
-            }
-          }
-        } else if (mat && !disposedMats.has(mat)) {
-          disposedMats.add(mat);
-          mat.dispose();
-        }
-      });
+      debrisPool.dispose();
+      disposeSceneResources(scene);
       renderer.dispose();
       renderer.forceContextLoss?.();
       if (renderer.domElement.parentNode === mount) {

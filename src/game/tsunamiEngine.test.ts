@@ -8,6 +8,7 @@ import {
   TSUNAMI_MAGNITUDE_PRESETS,
   TSUNAMI_MEDKITS,
   TSUNAMI_OBSTACLES,
+  TSUNAMI_PROTOCOL_STATIONS,
   TSUNAMI_QUIZ_BANK,
   TSUNAMI_TASK_NPCS,
   TSUNAMI_WORLD,
@@ -17,6 +18,7 @@ import {
   computeTsunamiPathWaypoints,
   evaluateTsunamiState,
   getActiveTsunamiObstacles,
+  getActiveTsunamiProtocolStations,
   getEvacRoadCenterX,
   getTsunamiHouseColliders,
   getTsunamiTerrainHeight,
@@ -328,4 +330,134 @@ test('computeTsunamiPathWaypoints generates clean waypoints winding along evacua
     assert.ok(Math.abs(wp.x - expectedX) < 0.1, `waypoint ${i} off road center`);
   }
 });
+
+test('5 tsunami SOP protocol stations are active across all magnitudes with zero world overlap', async () => {
+  const { buildTsunamiHazardMap } = await import('./cascadingHazards');
+  const { buildTsunamiResultTimeline } = await import('./uiGuards');
+
+  assert.equal(TSUNAMI_PROTOCOL_STATIONS.length, 5);
+  for (const mag of TSUNAMI_MAGNITUDE_LIST) {
+    assert.equal(getActiveTsunamiProtocolStations(mag).length, 5);
+  }
+
+  const colliders = getTsunamiHouseColliders();
+  const staticObstacles: Array<[number, number, string]> = [
+    [TSUNAMI_COASTAL_BREAKER.x, TSUNAMI_COASTAL_BREAKER.z, 'coastal_breaker'],
+    [6, 22.8, 'sign_1'],
+    [-8.4, 36.8, 'sign_2'],
+    [-5.8, 35.0, 'barrier_L'],
+    [5.8, 34.8, 'barrier_R'],
+    [12, 16, 'kiosk'],
+    [8.8, 19.5, 'lamp_R'],
+    [-8.8, 19.5, 'lamp_L'],
+    [15, 19, 'palm_R'],
+    ...TSUNAMI_MEDKITS.map((m): [number, number, string] => [m.x, m.z, m.id]),
+    ...ALL_TSUNAMI_NPCS.map((n): [number, number, string] => [n.startX, n.startZ, n.id]),
+  ];
+
+  for (let i = 0; i < TSUNAMI_PROTOCOL_STATIONS.length; i++) {
+    const st = TSUNAMI_PROTOCOL_STATIONS[i];
+    const resolved = resolveTsunamiCollision(st.x, st.z, 0.5, colliders);
+    assert.ok(
+      Math.hypot(resolved.x - st.x, resolved.z - st.z) < 0.05,
+      `protocol station ${st.id} overlaps a house collider`,
+    );
+    assert.ok(st.z > TSUNAMI_WORLD.playerStart.z + 10);
+    assert.ok(st.z < TSUNAMI_WORLD.safeZoneCenter.z);
+    for (const [ox, oz, label] of staticObstacles) {
+      assert.ok(
+        Math.hypot(st.x - ox, st.z - oz) >= 2.0,
+        `protocol station ${st.id} too close to ${label} (${Math.hypot(st.x - ox, st.z - oz).toFixed(2)}m)`,
+      );
+    }
+    for (const obs of TSUNAMI_OBSTACLES) {
+      assert.ok(
+        Math.hypot(st.x - obs.x, st.z - obs.z) >= 2.2,
+        `protocol station ${st.id} too close to obstacle ${obs.id} (${Math.hypot(st.x - obs.x, st.z - obs.z).toFixed(2)}m)`,
+      );
+    }
+    for (let j = i + 1; j < TSUNAMI_PROTOCOL_STATIONS.length; j++) {
+      const other = TSUNAMI_PROTOCOL_STATIONS[j];
+      assert.ok(Math.hypot(st.x - other.x, st.z - other.z) >= 10);
+    }
+  }
+
+  // Objectives, compass, scoring, hazard map, and timeline integration
+  const obj = buildTsunamiObjectives({
+    phase: 'receding',
+    taskSaved: 2,
+    taskTotal: 6,
+    elevationM: 6,
+    safeElevationM: 20,
+    distToHillM: 80,
+    protocolDone: 3,
+    protocolTotal: 5,
+  });
+  assert.equal(obj.length, 4);
+  assert.equal(obj[2].id, 'ts_obj_protocol');
+  assert.equal(obj[2].status, 'active');
+
+  const nav = buildTsunamiCompassMarkers({
+    playerX: 0,
+    playerZ: 20,
+    camYaw: 0,
+    pendingTaskNpcs: [],
+    pendingProtocolStations: TSUNAMI_PROTOCOL_STATIONS,
+  });
+  assert.equal(nav.markers[0].id, 'ts_hill_safe');
+  assert.equal(nav.markers[1].id, 'ts_proto_siren');
+  assert.equal(nav.markers[1].kind, 'task');
+
+  const withProto = computeTsunamiScore({
+    completed: true,
+    magnitude: 8.2,
+    healthLeft: 80,
+    taskNpcsSaved: 4,
+    quizCorrect: 2,
+    quizTotal: 3,
+    elapsedSimSec: 180,
+    protocolDone: 5,
+    protocolTotal: 5,
+  });
+  const withoutProto = computeTsunamiScore({
+    completed: true,
+    magnitude: 8.2,
+    healthLeft: 80,
+    taskNpcsSaved: 4,
+    quizCorrect: 2,
+    quizTotal: 3,
+    elapsedSimSec: 180,
+    protocolDone: 0,
+    protocolTotal: 5,
+  });
+  assert.ok(withProto.score > withoutProto.score);
+
+  const map = buildTsunamiHazardMap({
+    magnitude: 7.4,
+    breakerCut: true,
+    completed: true,
+    completedProtocolIds: ['ts_proto_siren', 'ts_proto_go_bag'],
+  });
+  const sirenPin = map.find((p) => p.id === 'ts_proto_siren');
+  const gasPin = map.find((p) => p.id === 'ts_proto_gas_valve');
+  assert.equal(sirenPin?.cleared, true);
+  assert.equal(gasPin?.cleared, false);
+
+  const timeline = buildTsunamiResultTimeline({
+    elapsedSimSec: 210,
+    magnitude: 9.1,
+    completed: true,
+    maxElevationM: 21,
+    taskNpcsSaved: 6,
+    taskNpcsTotal: 6,
+    quizCorrect: 3,
+    quizTotal: 3,
+    breakerCut: true,
+    protocolDone: 4,
+    protocolTotal: 5,
+    protectedDuringQuake: true,
+  });
+  assert.ok(timeline.some((e) => e.id === 'ts_protocol_sop'));
+});
+
 

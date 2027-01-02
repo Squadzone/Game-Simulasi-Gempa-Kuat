@@ -22,6 +22,7 @@ import {
   pickHouseQuiz,
 } from './houseEngine';
 import { pickRunQuiz } from './progression';
+import { SFX_SAMPLE_PATHS, type SfxSampleKey } from '../utils/sfxSampleLoader';
 import {
   TSUNAMI_QUIZ_BANK,
   TSUNAMI_QUIZ_VARIANTS,
@@ -321,7 +322,7 @@ test('all 3D scenes dispose GPU scene resources, guard zoom during quiz, and set
   assert.ok(/ref=\{mountRef\}\s+className="w-full h-full touch-none"/.test(tsunamiScene));
 
   // Scene geometry/material disposal on unmount in all 3 scenes
-  assert.ok(/mesh\.geometry\.dispose\(\)/.test(gameScene));
+  assert.ok(/disposeSceneResources\(scene\)|mesh\.geometry\.dispose\(\)/.test(gameScene));
   assert.ok(/disposeSceneResources\(scene\)/.test(houseScene));
   assert.ok(/disposeSceneResources\(scene\)/.test(tsunamiScene));
 });
@@ -402,4 +403,95 @@ test('touch action buttons and utility controls use compact icon-only markup wit
   assert.equal(/>Hints</.test(hud), false);
 });
 
+test('all acoustic MP3 SFX assets exist on disk, exceed 500 bytes, and are synced in manifest.json', () => {
+  const manifest = JSON.parse(fs.readFileSync('public/audio/manifest.json', 'utf8')) as Record<
+    string,
+    string
+  >;
+  const sampleKeys = Object.keys(SFX_SAMPLE_PATHS) as SfxSampleKey[];
+  assert.ok(sampleKeys.length >= 15, `Expected >= 15 acoustic SFX MP3 entries, got ${sampleKeys.length}`);
+  for (const key of sampleKeys) {
+    const rel = SFX_SAMPLE_PATHS[key];
+    assert.equal(manifest[key], rel, `Manifest missing or mismatched for SFX key ${key}`);
+    const diskPath = `public${rel}`;
+    assert.ok(fs.existsSync(diskPath), `Missing SFX MP3 on disk: ${diskPath}`);
+    assert.ok(fs.statSync(diskPath).size > 500, `SFX MP3 too small: ${diskPath}`);
+  }
+});
+
+test('all 4 scenes and HUD enforce multitouch isolation, pointerLock release on quiz/briefing, and split NPC marker materials', () => {
+  const hud = fs.readFileSync('src/components/HUD.tsx', 'utf8');
+  const gameScene = fs.readFileSync('src/components/GameScene.tsx', 'utf8');
+  const schoolScene = fs.readFileSync('src/components/SchoolScene.tsx', 'utf8');
+  const houseScene = fs.readFileSync('src/components/HouseScene.tsx', 'utf8');
+  const tsunamiScene = fs.readFileSync('src/components/TsunamiScene.tsx', 'utf8');
+
+  // HUD virtual analog uses direct DOM ref (zero 60Hz setState) and clears lookPointersRef on reset
+  assert.ok(/joyKnobRef/.test(hud));
+  assert.equal(/setJoystickKnob/.test(hud), false);
+  assert.ok(/resetLookInput/.test(hud));
+  assert.ok(/fixed inset-0 z-10 pointer-events-auto touch-none select-none/.test(hud));
+
+  // GameScene & SchoolScene exit pointer lock on briefing/quiz pause and separate ready/injured NPC marker materials
+  assert.ok(/paused && document\.pointerLockElement/.test(gameScene));
+  assert.ok(/paused && document\.pointerLockElement/.test(schoolScene));
+  assert.ok(/npcMarkerMatReady\.dispose\(\)/.test(gameScene));
+  assert.ok(/npcMarkerMatInjured\.dispose\(\)/.test(gameScene));
+  assert.ok(/npcMarkerMatReady\.dispose\(\)/.test(schoolScene));
+  assert.ok(/npcMarkerMatInjured\.dispose\(\)/.test(schoolScene));
+  assert.ok(/disposeSceneResources\(scene\)/.test(schoolScene));
+
+  // HouseScene & TsunamiScene isolate canvas pointer drag from touch look-zone and place quiz modal at z-50
+  assert.ok(/e\.pointerType === 'touch'/.test(houseScene));
+  assert.ok(/e\.pointerType === 'touch'/.test(tsunamiScene));
+  assert.ok(/isPinchingZoom \|\|/.test(houseScene));
+  assert.ok(/isPinchingZoom \|\|/.test(tsunamiScene));
+  assert.ok(/data-testid="house-quiz-modal"\s+className="fixed inset-0 z-50/.test(houseScene));
+  assert.ok(/className="fixed inset-0 z-50[\s\S]*?data-testid="tsunami-quiz-modal"/.test(tsunamiScene));
+});
+
+test('results modal keeps summary scrollable, tabs sticky single-row, daily strip collapsible, and footer compact on portrait screens', () => {
+  const hud = fs.readFileSync('src/components/HUD.tsx', 'utf8');
+  const resultsStart = hud.indexOf('data-testid="results-modal"');
+  assert.ok(resultsStart > 0);
+  const resultsChunk = hud.slice(resultsStart, resultsStart + 16000);
+
+  // Summary strip and sticky single-row horizontal tab bar live inside the unified scrollable body
+  const scrollIdx = resultsChunk.indexOf('data-scrollable="true"');
+  const dailyIdx = resultsChunk.indexOf('data-testid="results-daily-strip"');
+  const tabListIdx = resultsChunk.indexOf('role="tablist"');
+  assert.ok(scrollIdx > 0 && dailyIdx > scrollIdx && tabListIdx > dailyIdx);
+  assert.ok(/sticky top-0 z-10/.test(resultsChunk));
+  assert.ok(/flex-nowrap items-center gap-1\.5 overflow-x-auto k3-no-scrollbar/.test(resultsChunk));
+  assert.ok(/aria-expanded=\{resultsDailyOpen\}/.test(resultsChunk));
+
+  // Mobile top-bar camera toggle is not disabled during workSession
+  const mobileCamChunk = hud.slice(hud.indexOf('data-testid="camera-toggle"'), hud.indexOf('data-testid="camera-toggle"') + 250);
+  assert.equal(/disabled=\{hud\.workSession\.active\}/.test(mobileCamChunk), false);
+});
+
+test('title menu enforces comfortable mobile/tablet portrait spacing, aligned widths, and >=44px touch targets', () => {
+  const hud = fs.readFileSync('src/components/HUD.tsx', 'utf8');
+  const titleStart = hud.indexOf('{/* TITLE SCREEN');
+  const playingStart = hud.indexOf('{/* PLAYING HUD */}');
+  assert.ok(titleStart > 0 && playingStart > titleStart);
+  const titleChunk = hud.slice(titleStart, playingStart);
+
+  // Unified portrait column width across main controls and history toggle (zero jagged widths on tablet portrait)
+  assert.ok(titleChunk.includes('max-w-[640px] lg:max-w-[520px]'));
+  assert.ok(titleChunk.includes('max-w-[640px] lg:max-w-[460px]'));
+  // Top icon buttons meet 44px touch target on mobile/tablet portrait
+  assert.ok(titleChunk.includes('w-11 h-11 lg:w-9 lg:h-9'));
+  // Magnitude grid expands to 2x2 on mobile portrait so labels never cramp
+  const magIdx = titleChunk.indexOf('aria-label="Pilih kekuatan magnitudo"');
+  assert.ok(magIdx > 0 && titleChunk.slice(magIdx, magIdx + 900).includes('grid-cols-2 sm:grid-cols-4'));
+  // History toggle and primary start CTA meet >=48px touch target
+  assert.ok(/data-testid="toggle-title-history"[\s\S]*?min-h-\[48px\]/.test(titleChunk));
+  assert.ok(/data-start="true"[\s\S]*?min-h-\[50px\]/.test(titleChunk));
+});
+
+test('splash screen contains zero buttons', () => {
+  const splashSrc = fs.readFileSync('src/components/SplashScreen.tsx', 'utf8');
+  assert.equal(/<button\b/i.test(splashSrc), false);
+});
 

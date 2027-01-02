@@ -1,4 +1,8 @@
 import type { HazardMapPoint } from './cascadingHazards';
+import {
+  computeArrivalDecelFactor,
+  computeAssemblySlotOffset,
+} from './npcCrowdMotion';
 
 export type QuakePhase =
   | 'seated_work'
@@ -1189,7 +1193,7 @@ export interface SeismicNoiseSample {
   seismographSignal: number;
 }
 
-export type SafetyRank = 'S' | 'A' | 'C';
+export type SafetyRank = 'S' | 'A' | 'B' | 'C';
 
 export const WORK_SESSION_DURATION = 60;
 
@@ -2351,10 +2355,11 @@ export function stepNpcCompanion3D(
   walkableZones: readonly WalkableZone3D[],
   solidBoxes: readonly AxisBox[],
   trail: readonly TrailPoint[] = [],
-): { moved: boolean; tookAftershockDamage: boolean } {
+  assemblyTarget?: { x: number; z: number; radius: number },
+): { moved: boolean; movedDist: number; tookAftershockDamage: boolean } {
   if (npc.status === 'trapped' || npc.status === 'safe') {
     npc.isProtecting = false;
-    return { moved: false, tookAftershockDamage: false };
+    return { moved: false, movedDist: 0, tookAftershockDamage: false };
   }
 
   let tookAftershockDamage = false;
@@ -2363,7 +2368,7 @@ export function stepNpcCompanion3D(
     if (playerProtecting) {
       npc.status = 'crouching';
       npc.isProtecting = true;
-      return { moved: false, tookAftershockDamage: false };
+      return { moved: false, movedDist: 0, tookAftershockDamage: false };
     }
     npc.isProtecting = false;
     npc.hp = Math.max(20, npc.hp - dt * 3.0);
@@ -2411,6 +2416,8 @@ export function stepNpcCompanion3D(
 
   let targetX = playerX + backX * slotDist + sideX * slotSide;
   let targetZ = playerZ + backZ * slotDist + sideZ * slotSide;
+  let headingToAssemblySlot = false;
+  let assemblyFaceYaw: number | null = null;
 
   // Follow player's breadcrumb trail smoothly down switchback stairwells across all 5 floors
   const distToPlayer = Math.hypot(playerX - npc.x, playerZ - npc.z) + Math.abs(playerY - npc.y) * 1.4;
@@ -2436,7 +2443,7 @@ export function stepNpcCompanion3D(
       npc.z = safePt.z;
       npc.floor = safePt.floor;
       npc.trailCursor = safeIdx;
-      return { moved: true, tookAftershockDamage };
+      return { moved: true, movedDist: 0, tookAftershockDamage };
     }
     while (cursor < trail.length - 1) {
       const wp = trail[cursor];
@@ -2454,16 +2461,50 @@ export function stepNpcCompanion3D(
     }
   }
 
-  // Keep natural personal spacing once the NPC has caught up to the player's latest waypoint
+  // Once both player and companion reach the open courtyard, fan out naturally across
+  // distinct golden-angle slots around the Titik Kumpul instead of bunching behind the player.
   const hasPendingCornerTrail = trail.length > 0 && (npc.trailCursor ?? 0) < trail.length - 1;
+  if (
+    assemblyTarget &&
+    !hasPendingCornerTrail &&
+    Math.abs(playerY - npc.y) < 0.65 &&
+    playerX < -5.2 &&
+    npc.x < -5.0
+  ) {
+    const slot = computeAssemblySlotOffset(
+      npc.followSlotIndex,
+      11,
+      1.25,
+      Math.max(2.3, assemblyTarget.radius - 0.35),
+      npc.followSlotIndex * 1.17 + 0.4,
+    );
+    targetX = assemblyTarget.x + slot.x;
+    targetZ = assemblyTarget.z + slot.z;
+    assemblyFaceYaw = slot.faceInwardYaw;
+    headingToAssemblySlot = true;
+  }
+
+  // Keep natural personal spacing once the NPC has caught up to the player's latest waypoint
   const playerDistXZ = Math.hypot(playerX - npc.x, playerZ - npc.z);
-  if (!hasPendingCornerTrail && playerDistXZ < 0.88 && Math.abs(playerY - npc.y) < 0.95) {
-    return { moved: false, tookAftershockDamage };
+  if (
+    !headingToAssemblySlot &&
+    !hasPendingCornerTrail &&
+    playerDistXZ < 0.88 &&
+    Math.abs(playerY - npc.y) < 0.95
+  ) {
+    return { moved: false, movedDist: 0, tookAftershockDamage };
   }
 
   const dx = targetX - npc.x;
   const dz = targetZ - npc.z;
   const dist = Math.hypot(dx, dz);
+
+  if (headingToAssemblySlot && dist <= 0.34) {
+    if (assemblyFaceYaw !== null) {
+      npc.yaw = assemblyFaceYaw;
+    }
+    return { moved: false, movedDist: 0, tookAftershockDamage };
+  }
 
   if (dist > 0.22) {
     const catchupBonus =
@@ -2473,12 +2514,13 @@ export function stepNpcCompanion3D(
     const baseSpeed =
       npc.status === 'injured'
         ? inOpenCourtyard
-          ? 2.3
-          : 2.1
+          ? 2.35
+          : 2.15
         : aftershockActive
-          ? 1.75
-          : (inOpenCourtyard ? 3.45 : 3.25) + catchupBonus;
-    const speed = baseSpeed * (npc.roleSpeedMult ?? 1);
+          ? 1.85
+          : (inOpenCourtyard ? 3.75 : 3.45) + catchupBonus;
+    const decel = headingToAssemblySlot ? computeArrivalDecelFactor(dist, 2.2, 0.28) : 1;
+    const speed = baseSpeed * (npc.roleSpeedMult ?? 1) * Math.max(0.28, decel);
     const step = Math.min(dist, speed * dt);
     const dirX = dx / dist;
     const dirZ = dz / dist;
@@ -2558,14 +2600,14 @@ export function stepNpcCompanion3D(
     if (movedDist > 0.002 && isRealProgress) {
       npc.stuckTimer = Math.max(0, (npc.stuckTimer ?? 0) - dt * 1.5);
       npc.yaw = Math.atan2(-steerX, -steerZ);
-      return { moved: true, tookAftershockDamage };
+      return { moved: true, movedDist, tookAftershockDamage };
     }
     if (movedDist > 0.002) {
       // Moving sideways/backward inside a pocket: allow slow stuckTimer accumulation so dead-ends still recover
       npc.stuckTimer = (npc.stuckTimer ?? 0) + dt * 0.55;
       npc.yaw = Math.atan2(-steerX, -steerZ);
       if (npc.stuckTimer <= 1.25) {
-        return { moved: true, tookAftershockDamage };
+        return { moved: true, movedDist, tookAftershockDamage };
       }
     }
 
@@ -2606,12 +2648,12 @@ export function stepNpcCompanion3D(
         npc.z = safeRecover.z;
         npc.floor = safeRecover.floor;
         npc.stuckTimer = 0;
-        return { moved: true, tookAftershockDamage };
+        return { moved: true, movedDist: 0, tookAftershockDamage };
       }
     }
   }
 
-  return { moved: false, tookAftershockDamage };
+  return { moved: false, movedDist: 0, tookAftershockDamage };
 }
 
 export function stepNpcCompanion(

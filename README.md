@@ -12,7 +12,7 @@ Dibuat oleh **Yanuar Harry © Tahun 2026**.
    - Pengamanan bahaya tiap lantai (katup gas/uap, panel listrik, APAR, jalur tangga darurat hijau, larangan lift) dan evakuasi rekan kerja ke Titik Kumpul.
 2. **Mode Sekolah (8 Ruang Kelas · 1 Lantai)**
    - Pilihan jenjang **SD**, **SMP**, dan **SMA**.
-   - Mode belajar tanpa penalti HP dengan fokus berlindung di kolong meja, menjauhi kaca, mengajak teman sekelas, dan berkumpul di lapangan.
+   - Mode belajar tanpa penalti HP dengan fokus berlindung di kolong meja, menjauhi kaca, mengajak teman sekelas, inspeksi struktur pasca-gempa, dan berkumpul di lapangan.
 3. **Mode Rumah Keluarga**
    - Fase persiapan **Tas Siaga** (2 menit) dengan pilihan pencahayaan **Siang / Malam**.
    - Berlindung saat guncangan, menutup regulator gas LPG, memadamkan api kompor, mematikan MCB, dan menuntun keluarga ke halaman aman.
@@ -22,11 +22,12 @@ Dibuat oleh **Yanuar Harry © Tahun 2026**.
 
 ## Fitur Utama
 
-- **Panduan Evakuasi Interaktif**: 4 langkah visual sebelum simulasi dimulai di setiap mode.
-- **Kuis Mitigasi & Evaluasi Pasca-Sesi**: Kuis per lantai/pos dengan variasi soal serta kuis adaptif berdasarkan kesalahan selama simulasi.
-- **Target Harian & Riwayat Sesi**: 15 misi harian bergilir, lencana K3, dan rekor pribadi per mode yang tersimpan di `localStorage`.
-- **Audio Narasi MP3 & Efek Gempa Dinamis**: Narasi radio/interkom berbahasa Indonesia berbasis file `.mp3` (`public/audio/`) serta efek guncangan dan derit bangunan yang menyesuaikan magnitudo.
-- **Responsif Multi-Perangkat**: Mendukung Desktop, Tablet, HP Portrait, dan HP Landscape, termasuk kontrol sentuh, zoom tombol/scroll/pinch, dan konfirmasi ganda saat keluar ke menu utama.
+- **Konfirmasi Opsi Pra-Mulai**: Sebelum masuk simulasi, pemain mengonfirmasi jenis latihan (Gedung), jenjang sekolah (`SD / SMP / SMA`), atau waktu (`Siang / Malam` di Rumah) agar pengaturan sesuai skenario yang diinginkan.
+- **Panduan Evakuasi Interaktif**: 4 langkah visual sebelum simulasi dimulai di setiap mode, ditambah layar pemuatan otomatis tanpa tombol ekstra.
+- **Kuis Mitigasi & Evaluasi Pasca-Sesi**: Kuis per lantai/pos dengan variasi soal, peta replay rute evakuasi, serta kuis adaptif yang menyesuaikan konteks mode dan kesalahan selama simulasi.
+- **Target Harian, Lencana K3, & Riwayat Sesi**: 15 misi harian bergilir, 14 lencana pencapaian K3, dan rekor pribadi per mode yang tersimpan di `localStorage`.
+- **Audio Narasi MP3 Sesuai Magnitudo & Efek Gempa Dinamis**: Narasi radio/interkom berbahasa Indonesia berbasis file `.mp3` (`public/audio/`) yang sinkron dengan magnitudo pilihan (`M 6.0 / M 7.4 / M 8.2 / M 9.1`), lengkap dengan efek guncangan dan derit bangunan.
+- **Responsif Multi-Perangkat & Optimalisasi WebGL**: Mendukung Desktop, Tablet (Portrait/Landscape), HP Portrait, dan HP Landscape dengan kontrol sentuh multitouch (analog + look-zone), zoom tombol/scroll/pinch, DPR adaptif, dan pembersihan resource GPU otomatis saat berpindah mode.
 
 ## Kontrol Bermain
 
@@ -39,10 +40,11 @@ Dibuat oleh **Yanuar Harry © Tahun 2026**.
 - `V`: Ganti sudut kamera (1P / 3P)
 - `Scroll Mouse` atau `+` / `-` / `0`: Zoom kamera in/out/reset
 - `M`: Bisu / Aktifkan suara
+- `R`: Ulangi simulasi
 - `Esc` / `P`: Jeda simulasi
 
 ### HP & Tablet (Sentuh)
-- **Joystick kiri**: Bergerak
+- **Joystick kiri**: Bergerak (multitouch halus)
 - **Geser layar kanan**: Putar kamera
 - **Pinch 2 jari** atau tombol `-` / `+` di HUD: Zoom kamera
 - **Tombol aksi kanan**: Merunduk, Lompat, dan Aksi/Interaksi kontekstual
@@ -75,14 +77,18 @@ npm run dev
 | Perintah | Fungsi |
 | --- | --- |
 | `npm run dev` | Menjalankan dev server Vite pada port `3000` |
+| `npm run audit` | Validasi integritas kode, aset, dan konfigurasi (`scripts/audit.mjs`) |
 | `npm run lint` | Pemeriksaan tipe TypeScript (`tsc --noEmit`) |
 | `npm test` | Menjalankan seluruh unit test logika game (`src/game/*.test.ts`) |
 | `npm run build` | Membangun bundle produksi ke folder `dist/` |
+| `npm run check` | Menjalankan `audit`, `lint`, `test`, dan `build` sekaligus sebelum rilis |
 | `npm run preview` | Menjalankan preview hasil build produksi |
 
 ## Deploy ke Vercel
 
 Proyek ini berjalan 100% *client-side* (Static SPA) dan sudah dilengkapi konfigurasi [`vercel.json`](./vercel.json). **Tidak ada Environment Variables yang wajib diisi.**
+
+Disarankan menjalankan `npm run check` terlebih dahulu secara lokal untuk memastikan audit aset, tipe TypeScript, seluruh unit test, dan build produksi lulus tanpa galat.
 
 ### Opsi 1: Import dari GitHub (Disarankan)
 1. Push repositori ini ke GitHub.
@@ -113,11 +119,13 @@ vercel --prod
 │   ├── assets/          # Aset 3D Rocketbox (.glb) dan lingkungan PolyHaven (.hdr)
 │   ├── audio/           # File audio narasi MP3 & manifest.json
 │   └── favicon.svg
+├── scripts/
+│   └── audit.mjs        # Skrip audit integritas aset & proyek pra-rilis
 ├── src/
 │   ├── assets/          # Tekstur dan gambar latar belakang menu
-│   ├── components/      # Scene 3D (GameScene, HouseScene, TsunamiScene), HUD, Modal
-│   ├── game/            # Engine fisika, kolisi, kuis, misi harian, builder 3D, & unit test
-│   └── utils/           # Audio engine, radio alert, efek lingkungan, loader aset
+│   ├── components/      # Scene 3D (GameScene, SchoolScene, HouseScene, TsunamiScene), HUD, Modal
+│   ├── game/            # Engine fisika, kolisi, kuis, progresi, misi harian, builder 3D, & unit test
+│   └── utils/           # Audio engine, radio alert, efek lingkungan, loader aset, helper WebGL
 ├── index.html
 ├── package.json
 ├── vercel.json

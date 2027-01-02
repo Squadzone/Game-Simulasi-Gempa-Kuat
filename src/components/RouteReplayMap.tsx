@@ -65,6 +65,7 @@ export function RouteReplayMap({
   const [selectedMistakeId, setSelectedMistakeId] = useState<string | null>(null);
   const [selectedBreadcrumb, setSelectedBreadcrumb] = useState<BreadcrumbDot | null>(null);
   const lastFrameRef = useRef<number | null>(null);
+  const playTimeRef = useRef<number>(durationSec);
 
   const highlights = useMemo<PrimaryMistakeHighlight[]>(
     () => buildPrimaryMistakeHighlights(stats, replay),
@@ -77,10 +78,18 @@ export function RouteReplayMap({
   );
 
   useEffect(() => {
+    setViewMode(hasRoute ? 'replay' : 'hazards');
+    setSelectedMistakeId(null);
+    setSelectedBreadcrumb(null);
+    playTimeRef.current = durationSec;
     setPlayTime(durationSec);
     setIsPlaying(false);
     lastFrameRef.current = null;
-  }, [durationSec, replay]);
+  }, [durationSec, replay, hasRoute]);
+
+  useEffect(() => {
+    playTimeRef.current = playTime;
+  }, [playTime]);
 
   // Lightweight playback loop — runs only while user presses Putar
   useEffect(() => {
@@ -95,15 +104,16 @@ export function RouteReplayMap({
       const dtSec = Math.min(0.1, (now - lastFrameRef.current) / 1000);
       lastFrameRef.current = now;
 
-      setPlayTime((prev) => {
-        const next = prev + dtSec * speed;
-        if (next >= durationSec) {
-          setIsPlaying(false);
-          lastFrameRef.current = null;
-          return durationSec;
-        }
-        return next;
-      });
+      const next = playTimeRef.current + dtSec * speed;
+      if (next >= durationSec) {
+        playTimeRef.current = durationSec;
+        setPlayTime(durationSec);
+        setIsPlaying(false);
+        lastFrameRef.current = null;
+        return;
+      }
+      playTimeRef.current = next;
+      setPlayTime(next);
       rafId = requestAnimationFrame(tick);
     };
 

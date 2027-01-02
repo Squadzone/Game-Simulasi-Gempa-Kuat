@@ -1,6 +1,6 @@
 import type { ChallengeMode, FloorId, PuzzleFlags, RunStats } from './earthquakeEngine';
 import { HOUSE_TASKS, HOUSE_WORLD, getActiveHouseObstacles, isHouseStoveFireActive } from './houseEngine';
-import { TSUNAMI_COASTAL_BREAKER, TSUNAMI_WORLD, getActiveTsunamiObstacles, isTsunamiBreakerRequired } from './tsunamiEngine';
+import { TSUNAMI_COASTAL_BREAKER, TSUNAMI_PROTOCOL_STATIONS, TSUNAMI_WORLD, getActiveTsunamiObstacles, isTsunamiBreakerRequired } from './tsunamiEngine';
 
 export interface CameraOccluderBox2D {
   minX: number;
@@ -302,6 +302,7 @@ export function buildTsunamiHazardMap(params: {
   magnitude: number;
   breakerCut: boolean;
   completed: boolean;
+  completedProtocolIds?: readonly string[];
 }): HazardMapPoint[] {
   const minX = -32;
   const maxX = 32;
@@ -312,6 +313,7 @@ export function buildTsunamiHazardMap(params: {
   const toNormY = (z: number) => Math.max(8, Math.min(92, (1 - (z - minZ) / (maxZ - minZ)) * 84 + 8));
 
   const breakerReq = isTsunamiBreakerRequired(params.magnitude);
+  const doneProtoSet = new Set(params.completedProtocolIds ?? []);
   const pts: HazardMapPoint[] = [];
   if (breakerReq) {
     pts.push({
@@ -322,6 +324,18 @@ export function buildTsunamiHazardMap(params: {
       normX: toNormX(TSUNAMI_COASTAL_BREAKER.x),
       normY: toNormY(TSUNAMI_COASTAL_BREAKER.z),
       cleared: params.breakerCut,
+    });
+  }
+  for (const st of TSUNAMI_PROTOCOL_STATIONS) {
+    if (params.magnitude < st.minMagnitude) continue;
+    pts.push({
+      id: st.id,
+      label: st.shortLabel,
+      kind: st.visualType === 'gas_valve' ? 'gas' : 'safe',
+      floorLabel: st.zoneLabel,
+      normX: toNormX(st.x),
+      normY: toNormY(st.z),
+      cleared: doneProtoSet.has(st.id),
     });
   }
   for (const obs of getActiveTsunamiObstacles(params.magnitude)) {

@@ -4,11 +4,10 @@ import {
   computeMagnitudeRumbleParams,
   computeStructuralStressAudioParams,
 } from './audioEngine';
+import { ContextSfxBank, type SfxSampleKey } from './sfxSampleLoader';
 
 /**
- * Procedural Web Audio soundscape for Tsunami Evacuation mode.
- * Zero external MP3 assets: ocean surf, drawback hiss, coastal siren, approaching roar, quake rumble,
- * plus critical-HP heartbeat & tense breathing.
+ * Hybrid Web Audio + natural acoustic MP3 soundscape for Tsunami Evacuation mode.
  */
 export class TsunamiAudioEngine {
   private ctx: AudioContext | null = null;
@@ -19,15 +18,29 @@ export class TsunamiAudioEngine {
   private surfFilter: BiquadFilterNode | null = null;
   private roarGain: GainNode | null = null;
   private roarFilter: BiquadFilterNode | null = null;
-  private sirenOsc: OscillatorNode | null = null;
+  private sirenLoopSrc: AudioBufferSourceNode | null = null;
   private sirenGain: GainNode | null = null;
+  private sfxBank = new ContextSfxBank();
   private muted = false;
+  private paused = false;
   private active = false;
   private heartbeatTimer = 0;
   private breathTimer = 0;
   private creakTimer = 0;
   private nextCreakWait = 1.6;
   private lastUpdateSec = 0;
+
+  private stopSirenLoop(): void {
+    if (this.sirenLoopSrc) {
+      try {
+        this.sirenLoopSrc.stop();
+        this.sirenLoopSrc.disconnect();
+      } catch {
+        // ignore
+      }
+      this.sirenLoopSrc = null;
+    }
+  }
 
   public unlock(): void {
     if (this.ctx) {
@@ -93,18 +106,20 @@ export class TsunamiAudioEngine {
       this.roarFilter = roarFilter;
       this.roarGain = roarGain;
 
-      // Coastal warning siren oscillator
-      const sirenOsc = ctx.createOscillator();
-      sirenOsc.type = 'triangle';
-      sirenOsc.frequency.value = 540;
+      // Coastal warning siren bus (fed by looping sfxCoastalSiren.mp3)
       const sirenGain = ctx.createGain();
       sirenGain.gain.value = 0.0;
-      sirenOsc.connect(sirenGain).connect(ctx.destination);
-      sirenOsc.start();
-      this.sirenOsc = sirenOsc;
+      sirenGain.connect(ctx.destination);
       this.sirenGain = sirenGain;
 
       this.active = true;
+      this.sfxBank.preload(ctx, [
+        'sfxCoastalSiren',
+        'sfxRescueChime',
+        'sfxMedkitRelief',
+        'sfxQuizErr',
+        'sfxVictory',
+      ]);
     } catch {
       this.ctx = null;
       this.active = false;
@@ -113,23 +128,49 @@ export class TsunamiAudioEngine {
 
   public setMuted(muted: boolean): void {
     this.muted = muted;
-    if (muted && this.ctx && this.ctx.state !== 'closed') {
-      const now = this.ctx.currentTime;
-      this.surfGain?.gain.setTargetAtTime(0, now, 0.08);
-      this.roarGain?.gain.setTargetAtTime(0, now, 0.08);
-      this.sirenGain?.gain.setTargetAtTime(0, now, 0.08);
+    if (muted) {
+      this.stopSirenLoop();
+      if (this.ctx && this.ctx.state !== 'closed') {
+        const now = this.ctx.currentTime;
+        this.surfGain?.gain.setTargetAtTime(0, now, 0.08);
+        this.roarGain?.gain.setTargetAtTime(0, now, 0.08);
+        this.sirenGain?.gain.setTargetAtTime(0, now, 0.08);
+      }
     }
   }
 
   public pause(): void {
+    this.paused = true;
     this.heartbeatTimer = 0;
     this.breathTimer = 0;
     this.creakTimer = 0;
+    this.stopSirenLoop();
     if (!this.ctx || this.ctx.state === 'closed') return;
     const now = this.ctx.currentTime;
     this.surfGain?.gain.setTargetAtTime(0, now, 0.08);
     this.roarGain?.gain.setTargetAtTime(0, now, 0.08);
     this.sirenGain?.gain.setTargetAtTime(0, now, 0.08);
+  }
+
+  public reset(): void {
+    this.lastUpdateSec = 0;
+    this.heartbeatTimer = 0;
+    this.breathTimer = 0;
+    this.creakTimer = 0;
+    this.nextCreakWait = 1.6;
+    this.stopSirenLoop();
+    if (!this.ctx || this.ctx.state === 'closed') return;
+    const now = this.ctx.currentTime;
+    try {
+      this.surfGain?.gain.cancelScheduledValues(now);
+      this.surfGain?.gain.setValueAtTime(0, now);
+      this.roarGain?.gain.cancelScheduledValues(now);
+      this.roarGain?.gain.setValueAtTime(0, now);
+      this.sirenGain?.gain.cancelScheduledValues(now);
+      this.sirenGain?.gain.setValueAtTime(0, now);
+    } catch {
+      // ignore
+    }
   }
 
   public update(
@@ -139,6 +180,7 @@ export class TsunamiAudioEngine {
     health = 100,
     magnitude = 7.4,
   ): void {
+    this.paused = paused;
     if (
       !this.active ||
       !this.ctx ||
@@ -147,7 +189,6 @@ export class TsunamiAudioEngine {
       !this.surfFilter ||
       !this.roarGain ||
       !this.roarFilter ||
-      !this.sirenOsc ||
       !this.sirenGain
     ) {
       return;
@@ -159,10 +200,14 @@ export class TsunamiAudioEngine {
       this.heartbeatTimer = 0;
       this.breathTimer = 0;
       this.creakTimer = 0;
+      this.stopSirenLoop();
       this.surfGain.gain.setTargetAtTime(0, now, 0.12);
       this.roarGain.gain.setTargetAtTime(0, now, 0.12);
       this.sirenGain.gain.setTargetAtTime(0, now, 0.12);
       return;
+    }
+    if (this.ctx.state === 'suspended') {
+      void this.ctx.resume().catch(() => {});
     }
 
     // Rhythmic surf modulates softer during drawback hiss, louder as wave nears
@@ -204,13 +249,37 @@ export class TsunamiAudioEngine {
       this.creakTimer = 0;
     }
 
-    // Coastal warning siren: slow warble 480Hz <-> 760Hz
+    // Coastal warning siren: looping distant atmospheric MP3 horn
     if (state.sirenActive) {
-      const warble = 0.5 + 0.5 * Math.sin(timeSec * 2.1);
-      this.sirenOsc.frequency.setTargetAtTime(480 + warble * 280, now, 0.08);
-      this.sirenGain.gain.setTargetAtTime(0.055, now, 0.14);
+      if (!this.sirenLoopSrc) {
+        const buf = this.sfxBank.get('sfxCoastalSiren');
+        if (buf) {
+          try {
+            const src = this.ctx.createBufferSource();
+            src.buffer = buf;
+            src.loop = true;
+            src.connect(this.sirenGain);
+            src.start(now);
+            this.sirenLoopSrc = src;
+          } catch {
+            // ignore race
+          }
+        } else {
+          void this.sfxBank.load(this.ctx, 'sfxCoastalSiren');
+        }
+      }
+      this.sirenGain.gain.setTargetAtTime(0.18, now, 0.2);
     } else {
       this.sirenGain.gain.setTargetAtTime(0, now, 0.18);
+      if (this.sirenLoopSrc && this.sirenGain.gain.value < 0.002) {
+        try {
+          this.sirenLoopSrc.stop();
+          this.sirenLoopSrc.disconnect();
+        } catch {
+          // ignore
+        }
+        this.sirenLoopSrc = null;
+      }
     }
 
     // Critical HP heartbeat & tense breathing
@@ -317,41 +386,46 @@ export class TsunamiAudioEngine {
   }
 
   public playChime(kind: 'rescue' | 'medkit' | 'quiz_ok' | 'quiz_err' | 'victory'): void {
-    if (this.muted || !this.ctx || this.ctx.state === 'closed') return;
-    const now = this.ctx.currentTime;
-    const notes =
+    if (this.muted || (this.paused && kind !== 'victory' && kind !== 'quiz_ok' && kind !== 'quiz_err') || !this.ctx || this.ctx.state === 'closed') return;
+    const ctxRef = this.ctx;
+    const key: SfxSampleKey =
       kind === 'victory'
-        ? [523.25, 659.25, 783.99, 1046.5]
+        ? 'sfxVictory'
         : kind === 'medkit'
-          ? [523.25, 659.25, 783.99, 1174.66]
-          : kind === 'rescue'
-            ? [587.33, 880]
-            : kind === 'quiz_ok'
-              ? [659.25, 880]
-              : [280, 220];
+          ? 'sfxMedkitRelief'
+          : kind === 'quiz_err'
+            ? 'sfxQuizErr'
+            : 'sfxRescueChime';
+    const volume = kind === 'victory' ? 0.42 : kind === 'medkit' ? 0.4 : 0.34;
+    const rate = kind === 'quiz_ok' ? 1.08 : 1.0;
 
-    notes.forEach((freq, idx) => {
-      if (!this.ctx) return;
-      const osc = this.ctx.createOscillator();
-      const lp = this.ctx.createBiquadFilter();
-      const g = this.ctx.createGain();
-      osc.type = kind === 'quiz_err' ? 'triangle' : kind === 'medkit' && idx % 2 === 1 ? 'triangle' : 'sine';
-      osc.frequency.value = freq;
-      lp.type = 'lowpass';
-      lp.frequency.value = kind === 'quiz_err' ? 680 : kind === 'medkit' ? 2100 : 2400;
-      const start = now + idx * (kind === 'medkit' ? 0.072 : 0.1);
-      const decay = kind === 'medkit' ? 0.48 : 0.24;
-      g.gain.setValueAtTime(0.001, start);
-      g.gain.linearRampToValueAtTime(kind === 'quiz_err' ? 0.075 : kind === 'medkit' ? 0.078 : 0.1, start + 0.025);
-      g.gain.exponentialRampToValueAtTime(0.001, start + decay);
-      osc.connect(lp).connect(g).connect(this.ctx.destination);
-      osc.start(start);
-      osc.stop(start + decay + 0.03);
-    });
+    const trigger = (buf: AudioBuffer) => {
+      if (this.muted || !this.ctx || this.ctx !== ctxRef || ctxRef.state === 'closed') return;
+      try {
+        const src = ctxRef.createBufferSource();
+        src.buffer = buf;
+        src.playbackRate.value = rate;
+        const g = ctxRef.createGain();
+        g.gain.value = volume;
+        src.connect(g).connect(ctxRef.destination);
+        src.start();
+      } catch {
+        // ignore playback race
+      }
+    };
+
+    const cached = this.sfxBank.get(key);
+    if (cached) {
+      trigger(cached);
+    } else {
+      void this.sfxBank.load(ctxRef, key).then((buf) => {
+        if (buf) trigger(buf);
+      });
+    }
   }
 
   public playElectricZap(): void {
-    if (this.muted || !this.ctx || this.ctx.state === 'closed') return;
+    if (this.muted || this.paused || !this.ctx || this.ctx.state === 'closed') return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const bp = this.ctx.createBiquadFilter();
@@ -386,7 +460,7 @@ export class TsunamiAudioEngine {
   }
 
   public playDebrisImpact(strength = 0.85): void {
-    if (this.muted || !this.ctx || this.ctx.state === 'closed' || !this.noiseBuffer) return;
+    if (this.muted || this.paused || !this.ctx || this.ctx.state === 'closed' || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
     const s = Math.max(0.2, Math.min(1.2, strength));
     const src = this.ctx.createBufferSource();
@@ -408,18 +482,19 @@ export class TsunamiAudioEngine {
     try {
       this.surfSrc?.stop();
       this.roarSrc?.stop();
-      this.sirenOsc?.stop();
+      this.sirenLoopSrc?.stop();
       void this.ctx?.close().catch(() => {});
     } catch {
       // ignore
     }
+    this.sfxBank.clear();
     this.ctx = null;
     this.noiseBuffer = null;
     this.surfSrc = null;
     this.roarSrc = null;
     this.surfGain = null;
     this.roarGain = null;
-    this.sirenOsc = null;
+    this.sirenLoopSrc = null;
     this.sirenGain = null;
   }
 }

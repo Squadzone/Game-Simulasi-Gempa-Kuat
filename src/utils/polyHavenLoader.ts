@@ -678,6 +678,12 @@ async function loadTextureSetFromUrls(
   ]);
 
   const fallback = !roughTex || !aoTex ? createProceduralPBR(kind, anisotropy) : null;
+  if (fallback) {
+    fallback.map.dispose();
+    fallback.normalMap.dispose();
+    if (roughTex) fallback.roughnessMap.dispose();
+    if (aoTex) fallback.aoMap.dispose();
+  }
 
   return {
     map: finalizeTexture(diffTex, true, cfg.repeatX, cfg.repeatY, anisotropy),
@@ -846,11 +852,26 @@ export async function loadPolyHavenHDRI(
 
 const polyHavenModelCache = new Map<string, Promise<THREE.Group | null>>();
 
+function markSharedCacheMesh(mesh: THREE.Mesh): void {
+  if (mesh.geometry) {
+    mesh.geometry.userData.__sharedCache = true;
+  }
+  const mat = mesh.material;
+  if (Array.isArray(mat)) {
+    for (const m of mat) {
+      if (m) m.userData.__sharedCache = true;
+    }
+  } else if (mat) {
+    mat.userData.__sharedCache = true;
+  }
+}
+
 function prepareLoadedPolyHavenScene(scene: THREE.Group): THREE.Group {
   scene.traverse((child) => {
     if ((child as THREE.Mesh).isMesh) {
       const mesh = child as THREE.Mesh;
       ensureUV2(mesh.geometry);
+      markSharedCacheMesh(mesh);
       mesh.castShadow = false;
       mesh.receiveShadow = false;
     }
@@ -1136,6 +1157,8 @@ export async function loadPolyHavenInstancedParts(
         }
         bakedGeo.applyMatrix4(mesh.matrixWorld);
         ensureUV2(bakedGeo);
+        bakedGeo.userData.__sharedCache = true;
+        mat.userData.__sharedCache = true;
         parts.push({ geometry: bakedGeo, material: mat });
       });
       return parts.length > 0 ? parts : null;

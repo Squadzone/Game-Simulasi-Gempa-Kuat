@@ -895,6 +895,110 @@ export const TSUNAMI_COASTAL_BREAKER = {
   z: 34.4,
 } as const;
 
+export type TsunamiProtocolId =
+  | 'ts_proto_siren'
+  | 'ts_proto_go_bag'
+  | 'ts_proto_gas_valve'
+  | 'ts_proto_evac_sign'
+  | 'ts_proto_headcount';
+
+export interface TsunamiProtocolStationDef {
+  id: TsunamiProtocolId;
+  visualType: 'siren' | 'go_bag' | 'gas_valve' | 'evac_sign' | 'headcount';
+  label: string;
+  shortLabel: string;
+  zoneLabel: string;
+  description: string;
+  radioDoneMessage: string;
+  x: number;
+  z: number;
+  focusBonus: number;
+  healthBonus: number;
+  minMagnitude: TsunamiMagnitude;
+}
+
+/**
+ * 5 authentic BMKG/BPBD tsunami evacuation SOP stations placed cleanly along the
+ * 5-minute (300s) coastal-to-hilltop route. Active at ALL tsunami magnitudes
+ * (M 7.4, M 8.2, M 9.1) so players have realistic procedural tasks at every tier.
+ */
+export const TSUNAMI_PROTOCOL_STATIONS: readonly TsunamiProtocolStationDef[] = [
+  {
+    id: 'ts_proto_siren',
+    visualType: 'siren',
+    label: 'Bunyikan Sirine Peringatan Pantai',
+    shortLabel: 'Sirine Pantai',
+    zoneLabel: 'Pantai',
+    description: 'Aktifkan sirine lokal agar pengunjung pantai segera mengungsi ke dataran tinggi.',
+    radioDoneMessage: 'Sirine pantai aktif! Warga pesisir mulai siaga menuju bukit.',
+    x: -5.6,
+    z: 25.8,
+    focusBonus: 10,
+    healthBonus: 0,
+    minMagnitude: 7.4,
+  },
+  {
+    id: 'ts_proto_go_bag',
+    visualType: 'go_bag',
+    label: 'Ambil Tas Siaga Darurat',
+    shortLabel: 'Tas Siaga',
+    zoneLabel: 'Desa Awal',
+    description: 'Bawa perlengkapan penting (air, senter, peluit, obat) tanpa masuk ke rumah rusak.',
+    radioDoneMessage: 'Tas Siaga darurat diamankan (+10 HP, +12 Fokus).',
+    x: -4.6,
+    z: 39.2,
+    focusBonus: 12,
+    healthBonus: 10,
+    minMagnitude: 7.4,
+  },
+  {
+    id: 'ts_proto_gas_valve',
+    visualType: 'gas_valve',
+    label: 'Tutup Katup Gas LPG Kampung',
+    shortLabel: 'Katup Gas',
+    zoneLabel: 'Desa Tengah',
+    description: 'Tutup aliran gas tepi jalan agar tidak memicu kebakaran saat gelombang menghantam.',
+    radioDoneMessage: 'Katup gas LPG ditutup! Risiko kebakaran susulan ditekan.',
+    x: getEvacRoadCenterX(50.8) + 4.8,
+    z: 50.8,
+    focusBonus: 8,
+    healthBonus: 0,
+    minMagnitude: 7.4,
+  },
+  {
+    id: 'ts_proto_evac_sign',
+    visualType: 'evac_sign',
+    label: 'Tegakkan Rambu Jalur Bukit',
+    shortLabel: 'Rambu Bukit',
+    zoneLabel: 'Kaki Bukit',
+    description: 'Tegakkan rambu hijau yang miring akibat gempa agar warga di belakang tidak salah arah.',
+    radioDoneMessage: 'Rambu jalur evakuasi ditegakkan dan terlihat jelas menuju bukit.',
+    x: getEvacRoadCenterX(78.5) + 4.8,
+    z: 78.5,
+    focusBonus: 8,
+    healthBonus: 0,
+    minMagnitude: 7.4,
+  },
+  {
+    id: 'ts_proto_headcount',
+    visualType: 'headcount',
+    label: 'Lapor Posko Radio Bukit Aman',
+    shortLabel: 'Posko Radio',
+    zoneLabel: 'Puncak Bukit',
+    description: 'Lapor kedatangan ke posko dan tunggu pengumuman resmi BMKG/BPBD sebelum turun.',
+    radioDoneMessage: 'Terdata di Posko Radio Bukit Aman. Tunggu informasi aman resmi!',
+    x: getEvacRoadCenterX(141.5) + 4.2,
+    z: 141.5,
+    focusBonus: 10,
+    healthBonus: 0,
+    minMagnitude: 7.4,
+  },
+];
+
+export function getActiveTsunamiProtocolStations(magnitude: number): TsunamiProtocolStationDef[] {
+  return TSUNAMI_PROTOCOL_STATIONS.filter((s) => magnitude >= s.minMagnitude);
+}
+
 export function getTsunamiSolidObstacleColliders(
   magnitude: number,
   allowJumpOver = false,
@@ -1235,6 +1339,9 @@ export interface TsunamiRunResult {
   finalFocus?: number;
   breakerCut?: boolean;
   medkitsUsed?: number;
+  protocolDone?: number;
+  protocolTotal?: number;
+  completedProtocolIds?: string[];
   protectedDuringQuake?: boolean;
   distanceTraveled?: number;
   splitTimes?: Array<{ distanceM: number; elapsedSec: number }>;
@@ -1249,6 +1356,8 @@ export function computeTsunamiScore(params: {
   quizCorrect: number;
   quizTotal: number;
   elapsedSimSec: number;
+  protocolDone?: number;
+  protocolTotal?: number;
 }): { score: number; safetyRank: 'S' | 'A' | 'B' | 'C' } {
   const preset = getTsunamiPreset(params.magnitude);
   let score = 0;
@@ -1263,6 +1372,10 @@ export function computeTsunamiScore(params: {
   const speedRatio = Math.max(0, 1 - params.elapsedSimSec / Math.max(1, preset.waveArrivalSec * 1.15));
   if (params.completed) {
     score += Math.round(speedRatio * 16);
+  }
+  if (params.protocolTotal && params.protocolTotal > 0) {
+    const pRatio = Math.max(0, Math.min(1, (params.protocolDone ?? 0) / params.protocolTotal));
+    score += Math.round(pRatio * 10);
   }
 
   const safetyScore = Math.max(0, Math.min(100, score));
@@ -1279,13 +1392,15 @@ export function buildTsunamiObjectives(params: {
   elevationM: number;
   safeElevationM: number;
   distToHillM: number;
+  protocolDone?: number;
+  protocolTotal?: number;
 }): ObjectiveStep[] {
   const quakeDone = params.phase !== 'normal_waves';
   const npcsDone = params.taskSaved >= params.taskTotal;
   const hillDone =
     params.distToHillM <= 8 && params.elevationM >= params.safeElevationM;
 
-  return [
+  const list: ObjectiveStep[] = [
     {
       id: 'ts_obj_alert',
       label: quakeDone
@@ -1298,12 +1413,21 @@ export function buildTsunamiObjectives(params: {
       label: `Ajak warga pesisir ikut (${params.taskSaved}/${params.taskTotal})`,
       status: npcsDone ? 'done' : quakeDone ? 'active' : 'pending',
     },
-    {
-      id: 'ts_obj_hill',
-      label: `Capai Titik Kumpul Bukit Aman (≥ ${params.safeElevationM} m)`,
-      status: hillDone ? 'done' : quakeDone ? 'active' : 'pending',
-    },
   ];
+  if (params.protocolTotal && params.protocolTotal > 0) {
+    const pDone = Math.max(0, Math.min(params.protocolTotal, params.protocolDone ?? 0));
+    list.push({
+      id: 'ts_obj_protocol',
+      label: `Prosedur darurat tsunami (${pDone}/${params.protocolTotal})`,
+      status: pDone >= params.protocolTotal ? 'done' : quakeDone ? 'active' : 'pending',
+    });
+  }
+  list.push({
+    id: 'ts_obj_hill',
+    label: `Capai Titik Kumpul Bukit Aman (≥ ${params.safeElevationM} m)`,
+    status: hillDone ? 'done' : quakeDone ? 'active' : 'pending',
+  });
+  return list;
 }
 
 export function buildTsunamiCompassMarkers(params: {
@@ -1311,6 +1435,7 @@ export function buildTsunamiCompassMarkers(params: {
   playerZ: number;
   camYaw: number;
   pendingTaskNpcs: ReadonlyArray<{ id: string; name: string; x: number; z: number }>;
+  pendingProtocolStations?: ReadonlyArray<{ id: string; shortLabel: string; x: number; z: number }>;
 }): { headingDeg: number; markers: CompassMarker[] } {
   // Tsunami camYaw=0 looks toward +Z (inland/hill), whereas computeCompassHeadingDeg
   // assumes forward = -Z at yaw=0. Shifting by Math.PI aligns world bearings identically.
@@ -1328,6 +1453,23 @@ export function buildTsunamiCompassMarkers(params: {
     TSUNAMI_WORLD.safeZoneCenter.x,
     TSUNAMI_WORLD.safeZoneCenter.z,
   );
+
+  const protocolMarkers = (params.pendingProtocolStations ?? [])
+    .map((st) =>
+      computeCompassMarker(
+        st.id,
+        st.shortLabel,
+        'task',
+        false,
+        params.playerX,
+        params.playerZ,
+        viewYaw,
+        st.x,
+        st.z,
+      ),
+    )
+    .sort((a, b) => a.distanceM - b.distanceM)
+    .slice(0, 1);
 
   const npcMarkers = params.pendingTaskNpcs
     .map((npc) =>
@@ -1348,7 +1490,7 @@ export function buildTsunamiCompassMarkers(params: {
 
   return {
     headingDeg,
-    markers: [hillMarker, ...npcMarkers],
+    markers: [hillMarker, ...protocolMarkers, ...npcMarkers],
   };
 }
 

@@ -6,12 +6,12 @@ import {
   type StudentGrade,
 } from '../game/earthquakeEngine';
 import GameIcon from './GameIcon';
-import type { AssetLoadProgress } from './GameScene';
+import type { AssetLoadProgress } from '../game/sceneTypes';
 import ShowcaseAnimation from './ShowcaseAnimation';
+import { getSemanticAlertPalette } from '../game/hudStatus';
+import { isSplashReadyToComplete } from '../game/uiGuards';
 
 export const SPLASH_MIN_DURATION_MS = 4000;
-
-import { getSemanticAlertPalette } from '../game/hudStatus';
 
 interface SplashScreenProps {
   loadProgress: AssetLoadProgress;
@@ -50,15 +50,12 @@ export default function SplashScreen({
     loadProgress.ratio,
   );
 
-  const handleFastSkip = () => {
-    if (!finishedRef.current && loadProgress.allLoaded && elapsedMs >= 800) {
-      finishedRef.current = true;
-      setFadingOut(true);
-      window.setTimeout(() => {
-        onComplete();
-      }, 160);
-    }
-  };
+  const loadProgressRef = useRef(loadProgress);
+  const colorblindModeRef = useRef(colorblindMode);
+  const onCompleteRef = useRef(onComplete);
+  loadProgressRef.current = loadProgress;
+  colorblindModeRef.current = colorblindMode;
+  onCompleteRef.current = onComplete;
 
   useEffect(() => {
     let timerId = 0;
@@ -74,7 +71,13 @@ export default function SplashScreen({
       if (disposed) return;
       const now = performance.now();
       const elapsed = Math.max(0, now - mountTimeRef.current);
-      const isReady = elapsed >= SPLASH_MIN_DURATION_MS && loadProgress.allLoaded;
+      const curLoad = loadProgressRef.current;
+      const isReady = isSplashReadyToComplete(
+        elapsed,
+        SPLASH_MIN_DURATION_MS,
+        curLoad.allLoaded,
+        curLoad.ratio,
+      );
       if (isReady || now - lastUiUpdate >= 100) {
         lastUiUpdate = now;
         setElapsedMs(elapsed);
@@ -114,7 +117,7 @@ export default function SplashScreen({
           ctx.stroke();
 
           const peak = !isReady && t >= 1.1 && t <= 2.9;
-          const palette = getSemanticAlertPalette(colorblindMode);
+          const palette = getSemanticAlertPalette(colorblindModeRef.current);
           ctx.strokeStyle = isReady
             ? palette.splashReady
             : peak
@@ -133,12 +136,14 @@ export default function SplashScreen({
         }
       }
 
-      if (!finishedRef.current && elapsed >= SPLASH_MIN_DURATION_MS && loadProgress.allLoaded) {
+      if (!finishedRef.current && isReady) {
         finishedRef.current = true;
         doneTimer = window.setTimeout(() => {
+          if (disposed) return;
           setFadingOut(true);
           fadeTimer = window.setTimeout(() => {
-            onComplete();
+            if (disposed) return;
+            onCompleteRef.current();
           }, 420);
         }, 140);
         return;
@@ -154,7 +159,7 @@ export default function SplashScreen({
       window.clearTimeout(fadeTimer);
       window.clearTimeout(doneTimer);
     };
-  }, [loadProgress.allLoaded, onComplete, colorblindMode]);
+  }, []);
 
   const stageSlots = isHouse
     ? HOUSE_SLOTS_SHORT
@@ -306,15 +311,6 @@ export default function SplashScreen({
               {percent}%
             </span>
           </div>
-          {loadProgress.allLoaded && elapsedMs >= 800 && !finishedRef.current ? (
-            <button
-              type="button"
-              onClick={handleFastSkip}
-              className="mt-1 py-1.5 px-3 rounded-lg bg-[#10b981]/25 border border-[#10b981]/60 text-[#6ee7b7] text-xs font-bold tracking-wide hover:bg-[#10b981]/38 transition-colors cursor-pointer text-center"
-            >
-              Siap · Ketuk untuk Mulai →
-            </button>
-          ) : null}
         </div>
       </div>
     </div>

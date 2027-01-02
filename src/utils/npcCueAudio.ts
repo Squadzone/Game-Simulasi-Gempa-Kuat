@@ -23,9 +23,18 @@ const pendingLoads = new Map<NpcCueKey, Promise<AudioBuffer | null>>();
 let sharedCtx: AudioContext | null = null;
 let lastPlayedAtMs = 0;
 let globalCueMuted = false;
+let playbackEpoch = 0;
 
 export function setNpcCueAudioMuted(muted: boolean): void {
   globalCueMuted = muted;
+  if (muted) {
+    playbackEpoch += 1;
+  }
+}
+
+export function resetNpcCueAudio(): void {
+  playbackEpoch += 1;
+  lastPlayedAtMs = 0;
 }
 
 export function isNpcCueAudioMuted(): boolean {
@@ -123,8 +132,9 @@ export function playNpcDialogCueMp3(
     return;
   }
 
+  const reqEpoch = playbackEpoch;
   void loadCueBuffer(ctx, key).then((buf) => {
-    if (buf && !globalCueMuted && !options?.muted) playBuf(buf);
+    if (buf && !globalCueMuted && !options?.muted && reqEpoch === playbackEpoch) playBuf(buf);
   });
 }
 

@@ -102,6 +102,7 @@ export function probeWebGpuStatus(hasNavigatorGpu: boolean): RenderBackendStatus
 
 export interface DisposableLike {
   dispose: () => void;
+  userData?: Record<string, unknown>;
 }
 
 export interface DisposableSceneNode {
@@ -110,9 +111,13 @@ export interface DisposableSceneNode {
   traverse: (callback: (obj: DisposableSceneNode) => void) => void;
 }
 
+function isSharedCachedResource(res: DisposableLike): boolean {
+  return res.userData?.__sharedCache === true;
+}
+
 /**
- * Traverses a Three.js scene graph and disposes every unique BufferGeometry and Material once,
- * preventing WebGL GPU memory leaks across mode switches and restarts.
+ * Traverses a Three.js scene graph and disposes every unique uncached BufferGeometry and Material once,
+ * preventing WebGL GPU memory leaks across mode switches and restarts while preserving shared caches.
  */
 export function disposeSceneResources(root: DisposableSceneNode): {
   geometries: number;
@@ -121,19 +126,34 @@ export function disposeSceneResources(root: DisposableSceneNode): {
   const geometries = new Set<DisposableLike>();
   const materials = new Set<DisposableLike>();
   root.traverse((obj) => {
-    if (obj.geometry && typeof obj.geometry.dispose === 'function' && !geometries.has(obj.geometry)) {
+    if (
+      obj.geometry &&
+      typeof obj.geometry.dispose === 'function' &&
+      !isSharedCachedResource(obj.geometry) &&
+      !geometries.has(obj.geometry)
+    ) {
       geometries.add(obj.geometry);
       obj.geometry.dispose();
     }
     const mat = obj.material;
     if (Array.isArray(mat)) {
       for (const m of mat) {
-        if (m && typeof m.dispose === 'function' && !materials.has(m)) {
+        if (
+          m &&
+          typeof m.dispose === 'function' &&
+          !isSharedCachedResource(m) &&
+          !materials.has(m)
+        ) {
           materials.add(m);
           m.dispose();
         }
       }
-    } else if (mat && typeof (mat as DisposableLike).dispose === 'function' && !materials.has(mat as DisposableLike)) {
+    } else if (
+      mat &&
+      typeof (mat as DisposableLike).dispose === 'function' &&
+      !isSharedCachedResource(mat as DisposableLike) &&
+      !materials.has(mat as DisposableLike)
+    ) {
       materials.add(mat as DisposableLike);
       (mat as DisposableLike).dispose();
     }

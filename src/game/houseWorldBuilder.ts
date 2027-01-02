@@ -1647,24 +1647,29 @@ export function buildHouseWorld(options?: {
   tasSiagaGroup.add(bagCrossBadge);
   group.add(tasSiagaGroup);
 
-  loadPolyHavenModel(extractAssetIdFromModelUrl(TAS_SIAGA_MODEL_URL), 40000, 'high').then((sceneRoot) => {
-    if (!sceneRoot || disposed) {
-      if (!disposed) onPropSettled?.();
-      return;
-    }
-    const seated = normalizeAndSeatGLB(sceneRoot, 0.64);
-    seated.rotation.y = Math.PI * 0.18;
-    sceneRoot.traverse((child) => {
-      const mesh = child as THREE.Mesh;
-      if (mesh.isMesh) {
-        mesh.castShadow = !isMobile;
-        mesh.receiveShadow = true;
+  loadPolyHavenModel(extractAssetIdFromModelUrl(TAS_SIAGA_MODEL_URL), 40000, 'high')
+    .then((sceneRoot) => {
+      if (!sceneRoot || disposed) {
+        if (!disposed) onPropSettled?.();
+        return;
       }
+      const seated = normalizeAndSeatGLB(sceneRoot, 0.64);
+      seated.rotation.y = Math.PI * 0.18;
+      sceneRoot.traverse((child) => {
+        const mesh = child as THREE.Mesh;
+        if (mesh.isMesh) {
+          mesh.castShadow = !isMobile;
+          mesh.receiveShadow = true;
+        }
+      });
+      bagFallback.visible = false;
+      tasSiagaGroup.add(seated);
+      onPropSettled?.();
+    })
+    .catch((err) => {
+      console.warn('Poly Haven tas siaga model failed, using procedural fallback', err);
+      if (!disposed) onPropSettled?.();
     });
-    bagFallback.visible = false;
-    tasSiagaGroup.add(seated);
-    onPropSettled?.();
-  });
 
   // 5d. All 10 Emergency Bag Items (Poly Haven GLBs via cached loader) spread cleanly across the house
   const itemHandles = new Map<string, HouseWorldItemHandle>();
@@ -1712,28 +1717,33 @@ export function buildHouseWorld(options?: {
     };
     itemHandles.set(item.id, handle);
 
-    loadPolyHavenModel(extractAssetIdFromModelUrl(item.modelUrl), 40000, 'high').then((sceneRoot) => {
-      if (!sceneRoot || disposed) {
-        if (!disposed) onPropSettled?.();
-        return;
-      }
-      const seated = normalizeAndSeatGLB(sceneRoot, item.targetSizeM);
-      if (item.rotationY) seated.rotation.y = item.rotationY;
-      sceneRoot.traverse((child) => {
-        const mesh = child as THREE.Mesh;
-        if (mesh.isMesh) {
-          mesh.castShadow = !isMobile;
-          mesh.receiveShadow = true;
+    loadPolyHavenModel(extractAssetIdFromModelUrl(item.modelUrl), 40000, 'high')
+      .then((sceneRoot) => {
+        if (!sceneRoot || disposed) {
+          if (!disposed) onPropSettled?.();
+          return;
         }
-      });
-      fallbackMesh.visible = false;
-      modelRoot.add(seated);
+        const seated = normalizeAndSeatGLB(sceneRoot, item.targetSizeM);
+        if (item.rotationY) seated.rotation.y = item.rotationY;
+        sceneRoot.traverse((child) => {
+          const mesh = child as THREE.Mesh;
+          if (mesh.isMesh) {
+            mesh.castShadow = !isMobile;
+            mesh.receiveShadow = true;
+          }
+        });
+        fallbackMesh.visible = false;
+        modelRoot.add(seated);
 
-      const handClone = seated.clone(true);
-      handClone.scale.multiplyScalar(0.88);
-      handle.handMesh = handClone;
-      onPropSettled?.();
-    });
+        const handClone = seated.clone(true);
+        handClone.scale.multiplyScalar(0.88);
+        handle.handMesh = handClone;
+        onPropSettled?.();
+      })
+      .catch((err) => {
+        console.warn(`Poly Haven item model failed for ${item.id}, using procedural fallback`, err);
+        if (!disposed) onPropSettled?.();
+      });
   }
 
   // 5e. Post-quake obstacles, Stove Fire, Poly Haven APAR Extinguisher & Medkit Stations

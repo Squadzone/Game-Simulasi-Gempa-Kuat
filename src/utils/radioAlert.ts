@@ -1,3 +1,5 @@
+import { ContextSfxBank } from './sfxSampleLoader';
+
 export type AlertTone = 'info' | 'warning' | 'danger' | 'safe';
 export type RadioChannelMode = 'home' | 'intercom' | 'walkie';
 export type RadioMessageKey = keyof typeof RADIO_MESSAGES;
@@ -37,6 +39,14 @@ export const RADIO_MESSAGES = {
     'Kenali meja kokoh, jendela kaca, dan pintu keluar.',
   pWave:
     'Gempa kuat! Berlindung di bawah meja dan tahan!',
+  pWave_6_0:
+    'Peringatan gempa M 6,0! Segera merunduk ke bawah meja dan bertahan!',
+  pWave_7_4:
+    'Peringatan gempa M 7,4! Segera merunduk ke bawah meja dan bertahan!',
+  pWave_8_2:
+    'Peringatan gempa M 8,2! Segera merunduk ke bawah meja dan bertahan!',
+  pWave_9_1:
+    'Peringatan gempa M 9,1! Segera merunduk ke bawah meja dan bertahan!',
   sWave:
     'Guncangan memuncak! Tetap di bawah meja!',
   evacuation:
@@ -95,6 +105,14 @@ export const RADIO_MESSAGES = {
     'Kenali meja kelas, jendela kaca, dan pintu keluar.',
   schoolPWave:
     'Gempa mulai! Segera merunduk ke kolong meja kelas.',
+  schoolPWave_6_0:
+    'Peringatan gempa M 6,0! Jangan panik, segera merunduk ke kolong meja kelas sekarang!',
+  schoolPWave_7_4:
+    'Peringatan gempa kuat M 7,4! Segera merunduk ke kolong meja kelas dan lindungi kepala!',
+  schoolPWave_8_2:
+    'Peringatan gempa sangat kuat M 8,2! Segera merunduk ke kolong meja kelas dan bertahan!',
+  schoolPWave_9_1:
+    'Peringatan gempa dahsyat M 9,1! Segera merunduk ke kolong meja kelas dan lindungi kepala!',
   schoolSWave:
     'Guncangan kuat! Tetap berlindung di bawah meja.',
   schoolEvacOpen:
@@ -217,9 +235,66 @@ export const RADIO_MESSAGES = {
     'Awas pecahan kaca! Hindari area ini.',
 } as const;
 
+export type AudioMagnitudeTier = 6.0 | 7.4 | 8.2 | 9.1;
+export type MagnitudeAlertMode = 'building' | 'school' | 'tsunami' | 'house';
+export type MagnitudeAudioSuffix = '6_0' | '7_4' | '8_2' | '9_1';
+
+export const AUDIO_MAGNITUDE_TIERS: readonly AudioMagnitudeTier[] = [6.0, 7.4, 8.2, 9.1];
+
+export function snapAudioMagnitudeTier(magnitude: number): AudioMagnitudeTier {
+  const safeMag = Number.isFinite(magnitude) ? magnitude : 7.4;
+  let best: AudioMagnitudeTier = AUDIO_MAGNITUDE_TIERS[0];
+  let bestDiff = Math.abs(safeMag - best);
+  for (const tier of AUDIO_MAGNITUDE_TIERS) {
+    const diff = Math.abs(safeMag - tier);
+    if (diff < bestDiff) {
+      best = tier;
+      bestDiff = diff;
+    }
+  }
+  return best;
+}
+
+export function formatMagnitudeAudioSuffix(magnitude: number): MagnitudeAudioSuffix {
+  const tier = snapAudioMagnitudeTier(magnitude);
+  if (tier === 6.0) return '6_0';
+  if (tier === 7.4) return '7_4';
+  if (tier === 8.2) return '8_2';
+  return '9_1';
+}
+
+export interface MagnitudeRadioAlert {
+  tier: AudioMagnitudeTier;
+  messageKey: RadioMessageKey;
+  text: string;
+  label: string;
+}
+
+export function resolveMagnitudeRadioAlert(
+  mode: MagnitudeAlertMode,
+  magnitude: number,
+): MagnitudeRadioAlert {
+  const tier = snapAudioMagnitudeTier(magnitude);
+  const suffix = formatMagnitudeAudioSuffix(tier);
+  const label = `M ${tier.toFixed(1)}`;
+  if (mode === 'building') {
+    const messageKey = `pWave_${suffix}` as RadioMessageKey;
+    return { tier, messageKey, text: RADIO_MESSAGES[messageKey], label };
+  }
+  if (mode === 'school') {
+    const messageKey = `schoolPWave_${suffix}` as RadioMessageKey;
+    return { tier, messageKey, text: RADIO_MESSAGES[messageKey], label };
+  }
+  if (mode === 'tsunami') {
+    const messageKey = `tsunamiQuake_${suffix}` as RadioMessageKey;
+    return { tier, messageKey, text: RADIO_MESSAGES[messageKey], label };
+  }
+  const messageKey = `houseShaking_${suffix}` as RadioMessageKey;
+  return { tier, messageKey, text: RADIO_MESSAGES[messageKey], label };
+}
+
 export function formatPWaveMessage(magnitude: number): string {
-  const magText = magnitude.toFixed(1).replace('.', ',');
-  return `Peringatan gempa M ${magText}! Segera merunduk ke bawah meja dan bertahan!`;
+  return resolveMagnitudeRadioAlert('building', magnitude).text;
 }
 
 /**
@@ -314,10 +389,57 @@ export function resolveRadioChannelMode(
 }
 
 /**
+ * Extracts a magnitude-matched manifest key when broadcast text announces an
+ * earthquake magnitude (e.g. "M 6,0", "M 7.4", "M 8,2", "M 9,1") so audio
+ * playback always matches the announced magnitude tier across all 4 modes.
+ */
+export function resolveMagnitudeTextManifestKey(text: string): RadioMessageKey | undefined {
+  const magMatch = text.match(/\bM\s*(\d)[,.](\d)\b/i);
+  if (!magMatch) return undefined;
+  const parsedMag = Number(`${magMatch[1]}.${magMatch[2]}`);
+  if (!Number.isFinite(parsedMag)) return undefined;
+  const lower = text.toLowerCase();
+  if (!lower.includes('gempa')) return undefined;
+  if (lower.includes('pantai') || lower.includes('tsunami') || lower.includes('bukit')) {
+    return resolveMagnitudeRadioAlert('tsunami', parsedMag).messageKey;
+  }
+  if (lower.includes('meja kelas') || lower.includes('kelas')) {
+    return resolveMagnitudeRadioAlert('school', parsedMag).messageKey;
+  }
+  if (
+    lower.includes('kolong meja') ||
+    lower.includes('meja makan') ||
+    lower.includes('meja belajar')
+  ) {
+    return resolveMagnitudeRadioAlert('house', parsedMag).messageKey;
+  }
+  return resolveMagnitudeRadioAlert('building', parsedMag).messageKey;
+}
+
+/**
+ * Pure manifest key resolver used by RadioAlertSystem.
+ */
+export function resolveRadioManifestKey(
+  text: string,
+  explicitKey?: RadioMessageKey,
+): string | undefined {
+  if (explicitKey) return explicitKey;
+  const directKey = (Object.keys(RADIO_MESSAGES) as RadioMessageKey[]).find(
+    (k) => RADIO_MESSAGES[k] === text,
+  );
+  if (directKey) return directKey;
+  const magKey = resolveMagnitudeTextManifestKey(text);
+  if (magKey) return magKey;
+  return resolveFallbackManifestKey(text);
+}
+
+/**
  * Pure helper mapping dynamic Indonesian broadcast text to an existing pre-recorded
  * MP3 manifest key so radio alerts never fall back to robotic Web Speech voices.
  */
 export function resolveFallbackManifestKey(text: string): string | undefined {
+  const magKey = resolveMagnitudeTextManifestKey(text);
+  if (magKey) return magKey;
   const lower = text.toLowerCase();
   if (lower.includes('plafon koridor runtuh')) return 'aftershock';
   if (lower.includes('balok atap runtuh')) return 'houseAftershock';
@@ -472,7 +594,7 @@ export class RadioAlertSystem {
   private carrierOsc: OscillatorNode | null = null;
   private carrierGain: GainNode | null = null;
   private staticLfo: OscillatorNode | null = null;
-  private staticTimerIds: number[] = [];
+  private staticTimerIds: Array<ReturnType<typeof setTimeout>> = [];
   private activeFileSource: AudioBufferSourceNode | null = null;
   private manifest: AudioManifest | null = null;
   private manifestPromise: Promise<AudioManifest | null> | null = null;
@@ -481,9 +603,9 @@ export class RadioAlertSystem {
   private queue: QueuedBroadcast[] = [];
   private activeItem: QueuedBroadcast | null = null;
   private activeSeq = 0;
-  private watchdogTimer = 0;
-  private gapTimer = 0;
-  private speechTimer = 0;
+  private watchdogTimer: ReturnType<typeof setTimeout> | null = null;
+  private gapTimer: ReturnType<typeof setTimeout> | null = null;
+  private speechTimer: ReturnType<typeof setTimeout> | null = null;
   private muted = false;
   private paused = false;
   private active = true;
@@ -520,16 +642,7 @@ export class RadioAlertSystem {
   }
 
   private resolveManifestKey(text: string, explicitKey?: RadioMessageKey): string | undefined {
-    if (explicitKey) return explicitKey;
-    const directKey = (Object.keys(RADIO_MESSAGES) as RadioMessageKey[]).find(
-      (k) => RADIO_MESSAGES[k] === text,
-    );
-    if (directKey) return directKey;
-    const pWaveMatch = text.match(/^Peringatan gempa M (\d)[,.](\d)!/);
-    if (pWaveMatch) {
-      return `pWave_${pWaveMatch[1]}_${pWaveMatch[2]}`;
-    }
-    return resolveFallbackManifestKey(text);
+    return resolveRadioManifestKey(text, explicitKey);
   }
 
   public setMuted(muted: boolean): void {
@@ -540,16 +653,24 @@ export class RadioAlertSystem {
   }
 
   public setPaused(paused: boolean): void {
+    const wasPaused = this.paused;
     this.paused = paused;
     if (paused) {
       this.stopNarrationAndStatic();
-      if (this.activeItem) {
+      this.clearPlaybackTimers();
+      if (this.activeItem || this.queue.length > 0) {
         // Complete current subtitle cleanly instead of stranding an interrupted speaker
-        this.clearPlaybackTimers();
         this.activeSeq += 1;
         this.activeItem = null;
         this.queue = [];
         this.onSubtitle({ active: false, text: '', tone: 'info' });
+      }
+    } else if (wasPaused && this.active) {
+      if (!this.muted && this.ctx && this.ctx.state === 'suspended') {
+        void this.ctx.resume().catch(() => {});
+      }
+      if (!this.activeItem && !this.gapTimer && this.queue.length > 0) {
+        this.playNext();
       }
     }
   }
@@ -685,6 +806,7 @@ export class RadioAlertSystem {
           homeGain.gain.value = 0.98;
           homeGain.connect(ctx.destination);
           this.homeBus = homeGain;
+          this.sfxBank.preload(ctx, ['sfxPaChime', 'sfxDangerAlert']);
         }
       } catch {
         // fail gracefully
@@ -776,8 +898,8 @@ export class RadioAlertSystem {
     this.onSubtitle({ active: false, text: '', tone: 'info' });
 
     if (this.queue.length > 0 && this.active && !this.paused) {
-      this.gapTimer = window.setTimeout(() => {
-        this.gapTimer = 0;
+      this.gapTimer = globalThis.setTimeout(() => {
+        this.gapTimer = null;
         if (!this.activeItem && this.active && !this.paused) {
           this.playNext();
         }
@@ -808,7 +930,7 @@ export class RadioAlertSystem {
       Math.min(Math.max(next.minDurationMs, 6500), this.estimateSpeechMs(next.text, alarmDelayMs)),
     );
 
-    this.watchdogTimer = window.setTimeout(() => {
+    this.watchdogTimer = globalThis.setTimeout(() => {
       this.finishActiveItem(seq);
     }, watchdogMs);
 
@@ -848,13 +970,18 @@ export class RadioAlertSystem {
     const manifest = this.manifest ?? (await this.loadManifestOnce());
     if (!this.active || this.muted || this.paused || seq !== this.activeSeq) return;
 
-    const fallbackKey = resolveFallbackManifestKey(text);
+    const isMagnitudeSpecificKey = Boolean(
+      resolvedKey &&
+        /^(?:pWave|schoolPWave|houseShaking|tsunamiQuake)_\d_\d$/.test(resolvedKey),
+    );
+    const fallbackKey = isMagnitudeSpecificKey ? undefined : resolveFallbackManifestKey(text);
     const audioUrl =
       (resolvedKey && manifest?.[resolvedKey]) ||
       (fallbackKey && manifest?.[fallbackKey]) ||
       (resolvedKey?.startsWith('pWave_') ? manifest?.pWave : null) ||
+      (resolvedKey?.startsWith('schoolPWave_') ? manifest?.schoolPWave : null) ||
       (resolvedKey?.startsWith('houseShaking_') ? manifest?.houseShaking : null) ||
-      (resolvedKey?.startsWith('tsunamiQuake_') ? manifest?.tsunamiQuake_7_4 : null) ||
+      (resolvedKey?.startsWith('tsunamiQuake_') ? manifest?.tsunamiApproaching : null) ||
       manifest?.[
         profile.channel === 'home'
           ? 'houseStart'
@@ -906,10 +1033,10 @@ export class RadioAlertSystem {
 
       const totalSec = buf.duration + delayMs / 1000 + 0.9;
       // Extend watchdog to match actual audio buffer duration + cushion
-      if (this.watchdogTimer) {
-        window.clearTimeout(this.watchdogTimer);
+      if (this.watchdogTimer !== null) {
+        globalThis.clearTimeout(this.watchdogTimer);
       }
-      this.watchdogTimer = window.setTimeout(() => {
+      this.watchdogTimer = globalThis.setTimeout(() => {
         this.finishActiveItem(seq);
       }, totalSec * 1000);
 
@@ -917,6 +1044,9 @@ export class RadioAlertSystem {
         this.startStaticBed(Math.max(1.8, buf.duration + delayMs / 1000 + 0.25), profile, seq);
       }
 
+      if (this.ctx.state === 'suspended') {
+        void this.ctx.resume().catch(() => {});
+      }
       const src = this.ctx.createBufferSource();
       src.buffer = buf;
       src.connect(bus);
@@ -932,17 +1062,17 @@ export class RadioAlertSystem {
   }
 
   private clearPlaybackTimers(): void {
-    if (this.watchdogTimer) {
-      window.clearTimeout(this.watchdogTimer);
-      this.watchdogTimer = 0;
+    if (this.watchdogTimer !== null) {
+      globalThis.clearTimeout(this.watchdogTimer);
+      this.watchdogTimer = null;
     }
-    if (this.gapTimer) {
-      window.clearTimeout(this.gapTimer);
-      this.gapTimer = 0;
+    if (this.gapTimer !== null) {
+      globalThis.clearTimeout(this.gapTimer);
+      this.gapTimer = null;
     }
-    if (this.speechTimer) {
-      window.clearTimeout(this.speechTimer);
-      this.speechTimer = 0;
+    if (this.speechTimer !== null) {
+      globalThis.clearTimeout(this.speechTimer);
+      this.speechTimer = null;
     }
   }
 
@@ -958,6 +1088,7 @@ export class RadioAlertSystem {
   public dispose(): void {
     this.stop();
     this.audioBufferCache.clear();
+    this.sfxBank.clear();
     this.spokenIds.clear();
     try {
       void this.ctx?.close();
@@ -986,7 +1117,7 @@ export class RadioAlertSystem {
 
   private clearStaticTimers(): void {
     for (const tid of this.staticTimerIds) {
-      window.clearTimeout(tid);
+      globalThis.clearTimeout(tid);
     }
     this.staticTimerIds = [];
   }
@@ -1038,76 +1169,63 @@ export class RadioAlertSystem {
   }
 
   private stopNarrationAndStatic(): void {
-    if (this.speechTimer) {
-      window.clearTimeout(this.speechTimer);
-      this.speechTimer = 0;
+    if (this.speechTimer !== null) {
+      globalThis.clearTimeout(this.speechTimer);
+      this.speechTimer = null;
     }
     this.stopFileSource();
     this.stopStaticNodes();
   }
 
-  private playTwoToneChime(cleanHome = false, channel: RadioChannelMode = 'intercom'): void {
+  private sfxBank = new ContextSfxBank();
+
+  private playAlertSfxMp3(
+    key: 'sfxPaChime' | 'sfxDangerAlert',
+    cleanHome: boolean,
+    channel: RadioChannelMode,
+    volume: number,
+  ): void {
     if (!this.ctx || this.muted || this.paused) return;
+    const ctxRef = this.ctx;
     const target = cleanHome
-      ? (this.homeBus ?? this.ctx.destination)
-      : (this.getBusForChannel(channel) ?? this.ctx.destination);
-    const now = this.ctx.currentTime;
-    const tones = [
-      { freq: 880, start: 0, dur: 0.24 },
-      { freq: 1174.66, start: 0.26, dur: 0.28 },
-      { freq: 880, start: 0.56, dur: 0.2 },
-    ];
-    tones.forEach(({ freq, start, dur }) => {
-      if (!this.ctx) return;
-      const osc = this.ctx.createOscillator();
-      osc.type = 'triangle';
-      osc.frequency.value = freq;
+      ? (this.homeBus ?? ctxRef.destination)
+      : (this.getBusForChannel(channel) ?? ctxRef.destination);
+    const trigger = (buf: AudioBuffer) => {
+      if (!this.ctx || this.ctx !== ctxRef || ctxRef.state === 'closed' || this.muted || this.paused) {
+        return;
+      }
+      try {
+        const src = ctxRef.createBufferSource();
+        src.buffer = buf;
+        const gain = ctxRef.createGain();
+        gain.gain.value = volume;
+        src.connect(gain);
+        gain.connect(target);
+        src.start();
+      } catch {
+        // ignore playback race
+      }
+    };
+    const cached = this.sfxBank.get(key);
+    if (cached) {
+      trigger(cached);
+    } else {
+      void this.sfxBank.load(ctxRef, key).then((buf) => {
+        if (buf) trigger(buf);
+      });
+    }
+  }
 
-      const gain = this.ctx.createGain();
-      gain.gain.setValueAtTime(0.001, now + start);
-      gain.gain.linearRampToValueAtTime(0.24, now + start + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + start + dur);
-
-      osc.connect(gain);
-      gain.connect(target);
-      osc.start(now + start);
-      osc.stop(now + start + dur + 0.02);
-    });
+  private playTwoToneChime(cleanHome = false, channel: RadioChannelMode = 'intercom'): void {
+    this.playAlertSfxMp3('sfxPaChime', cleanHome, channel, 0.36);
   }
 
   private playElevatorDangerAlarm(
     cleanHome = false,
     channel: RadioChannelMode = 'intercom',
   ): void {
-    if (!this.ctx || this.muted || this.paused) return;
-    const target = cleanHome
-      ? (this.homeBus ?? this.ctx.destination)
-      : (this.getBusForChannel(channel) ?? this.ctx.destination);
-    const now = this.ctx.currentTime;
-    const pulses = this.magnitudeSeverity >= 1.0 ? 5 : this.magnitudeSeverity >= 0.85 ? 4 : 3;
-    const step = this.magnitudeSeverity >= 1.0 ? 0.14 : 0.17;
-    const hiFreq = Math.round(690 + this.magnitudeSeverity * 95);
-    const loFreq = Math.round(490 + this.magnitudeSeverity * 40);
-    const toneFilter = this.ctx.createBiquadFilter();
-    toneFilter.type = 'lowpass';
-    toneFilter.frequency.value = 2100;
-    toneFilter.connect(target);
-    for (let i = 0; i < pulses; i++) {
-      const start = i * step;
-      const osc = this.ctx.createOscillator();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(i % 2 === 0 ? hiFreq : loFreq, now + start);
-
-      const gain = this.ctx.createGain();
-      gain.gain.setValueAtTime(0.001, now + start);
-      gain.gain.linearRampToValueAtTime(0.16 + this.magnitudeSeverity * 0.035, now + start + 0.018);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + start + step - 0.02);
-
-      osc.connect(gain);
-      gain.connect(toneFilter);
-      osc.start(now + start);
-      osc.stop(now + start + step - 0.015);
-    }
+    const vol = Math.min(0.48, 0.32 + this.magnitudeSeverity * 0.08);
+    this.playAlertSfxMp3('sfxDangerAlert', cleanHome, channel, vol);
   }
 
   /**
@@ -1361,7 +1479,7 @@ export class RadioAlertSystem {
           (dur * ((i + 1) / (profile.dropoutBlipCount + 1)) + (Math.random() - 0.5) * 0.45) * 1000,
         );
         if (delayMs > 450 && delayMs < dur * 1000 - 450) {
-          const tid = window.setTimeout(() => {
+          const tid = globalThis.setTimeout(() => {
             if (seq === this.activeSeq && this.active && !this.muted && !this.paused) {
               this.playStaticInterferenceBlip(profile);
             }
