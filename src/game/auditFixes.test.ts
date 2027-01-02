@@ -26,6 +26,10 @@ import { SFX_SAMPLE_PATHS, type SfxSampleKey } from '../utils/sfxSampleLoader';
 import {
   TSUNAMI_QUIZ_BANK,
   TSUNAMI_QUIZ_VARIANTS,
+  TSUNAMI_VERTICAL_SHELTER,
+  computeTsunamiHazardCounts,
+  getTsunamiTerrainHeight,
+  getTsunamiWalkableSurfaceY,
   pickTsunamiQuiz,
 } from './tsunamiEngine';
 import {
@@ -35,6 +39,11 @@ import {
 } from '../utils/npcCueAudio';
 import { buildAdaptivePostRunQuiz } from './adaptiveQuiz';
 import { disposeSceneResources } from './renderPerf';
+import {
+  clampBuildingPostSeparationDoorBarriers,
+  clampSchoolPostSeparationDoorBarriers,
+} from './sceneSimulationHelpers';
+import { resolveActorSeparation } from './dynamicRoutes';
 
 function makePerfectStats(overrides: Partial<RunStats> = {}): RunStats {
   return {
@@ -495,3 +504,237 @@ test('splash screen contains zero buttons', () => {
   assert.equal(/<button\b/i.test(splashSrc), false);
 });
 
+test('computeTsunamiHazardCounts stays consistent across initial, live, and finished totals', () => {
+  for (const magnitude of [7.4, 8.2, 9.1] as const) {
+    const initial = computeTsunamiHazardCounts({ magnitude });
+    assert.equal(initial.hazardsCleared, 0);
+    assert.equal(initial.hazardsTotal, 14);
+
+    const mid = computeTsunamiHazardCounts({
+      magnitude,
+      quizCorrect: 2,
+      breakerCut: true,
+      protocolDone: 3,
+      mitigationDone: 2,
+    });
+    assert.equal(mid.hazardsCleared, 8);
+    assert.equal(mid.hazardsTotal, 14);
+
+    const full = computeTsunamiHazardCounts({
+      magnitude,
+      quizCorrect: 3,
+      breakerCut: true,
+      protocolDone: 5,
+      mitigationDone: 5,
+    });
+    assert.equal(full.hazardsCleared, 14);
+    assert.equal(full.hazardsTotal, 14);
+  }
+});
+
+test('getTsunamiWalkableSurfaceY preserves TES Floor 2 and Roof elevations over ground terrain', () => {
+  const floor2X = -21.2;
+  const floor2Z = 29.0;
+  const groundFloor2 = getTsunamiTerrainHeight(floor2X, floor2Z);
+  const surfaceFloor2 = getTsunamiWalkableSurfaceY(floor2X, floor2Z, TSUNAMI_VERTICAL_SHELTER.midDeckY);
+  assert.ok(surfaceFloor2 >= TSUNAMI_VERTICAL_SHELTER.midDeckY - 0.01);
+  assert.ok(surfaceFloor2 > groundFloor2 + 6);
+
+  const roofX = TSUNAMI_VERTICAL_SHELTER.roofCenter.x;
+  const roofZ = TSUNAMI_VERTICAL_SHELTER.roofCenter.z;
+  const surfaceRoof = getTsunamiWalkableSurfaceY(roofX, roofZ, TSUNAMI_VERTICAL_SHELTER.roofDeckY);
+  assert.ok(surfaceRoof >= TSUNAMI_VERTICAL_SHELTER.roofDeckY - 0.01);
+});
+
+test('resolveActorSeparation isolates actors separated vertically (> maxFloorDiff) while separating same-deck actors', () => {
+  const groundOnly = [
+    { x: -24, z: 27.6, y: 21.0, radius: 0.48, immovable: false }, // Player on TES roof
+    { x: -24, z: 27.6, y: 2.0, radius: 0.48, immovable: true },   // Ground NPC directly beneath pilotis
+  ];
+  resolveActorSeparation(groundOnly, 2.5);
+  assert.equal(groundOnly[0].x, -24);
+  assert.equal(groundOnly[0].z, 27.6);
+
+  const sameFloor = [
+    { x: -24, z: 27.6, y: 21.0, radius: 0.48, immovable: false },
+    { x: -24, z: 27.6, y: 21.0, radius: 0.48, immovable: true },
+  ];
+  resolveActorSeparation(sameFloor, 2.5);
+  assert.ok(Math.hypot(sameFloor[0].x - sameFloor[1].x, sameFloor[0].z - sameFloor[1].z) >= 0.95);
+});
+
+test('clampBuildingPostSeparationDoorBarriers blocks locked doors and active fire partition even after actor separation', () => {
+  const roomHalfD = 6.2;
+  const mainExitDoorLineX = -13.5;
+
+  // Floor 5 jammed door blocks crossing beyond roomHalfD - 0.16 when unbreached
+  const lockedF5 = clampBuildingPostSeparationDoorBarriers({
+    floor: 'floor5',
+    prevX: 0,
+    prevZ: roomHalfD - 0.25,
+    nextX: 0,
+    nextZ: roomHalfD + 0.35,
+    doorBreached: false,
+    fireExtinguished: true,
+    mainDoorOpened: false,
+    roomHalfD,
+    mainExitDoorLineX,
+  });
+  assert.equal(lockedF5.z, roomHalfD - 0.16);
+
+  // Breached Floor 5 door allows passing freely
+  const openF5 = clampBuildingPostSeparationDoorBarriers({
+    floor: 'floor5',
+    prevX: 0,
+    prevZ: roomHalfD - 0.25,
+    nextX: 0,
+    nextZ: roomHalfD + 0.35,
+    doorBreached: true,
+    fireExtinguished: true,
+    mainDoorOpened: false,
+    roomHalfD,
+    mainExitDoorLineX,
+  });
+  assert.equal(openF5.z, roomHalfD + 0.35);
+
+  // Floor 2 active fire partition prevents crossing x = -1.6 plane within |z| < 1.15
+  const fireBlocked = clampBuildingPostSeparationDoorBarriers({
+    floor: 'floor2',
+    prevX: -1.4,
+    prevZ: 0.2,
+    nextX: -1.85,
+    nextZ: 0.2,
+    doorBreached: true,
+    fireExtinguished: false,
+    mainDoorOpened: false,
+    roomHalfD,
+    mainExitDoorLineX,
+  });
+  assert.equal(fireBlocked.x, -1.4);
+
+  // Floor 1 locked main exit keeps actor east of mainExitDoorLineX + 0.25
+  const lockedExit = clampBuildingPostSeparationDoorBarriers({
+    floor: 'floor1',
+    prevX: mainExitDoorLineX + 0.3,
+    prevZ: 0,
+    nextX: mainExitDoorLineX - 0.4,
+    nextZ: 0,
+    doorBreached: true,
+    fireExtinguished: true,
+    mainDoorOpened: false,
+    roomHalfD,
+    mainExitDoorLineX,
+  });
+  assert.equal(lockedExit.x, mainExitDoorLineX + 0.25);
+});
+
+test('clampSchoolPostSeparationDoorBarriers blocks locked Classroom 1 door and main exit until opened', () => {
+  const mainExitDoorLineX = -15.5;
+
+  const blockedClassroom = clampSchoolPostSeparationDoorBarriers({
+    prevX: 19.0,
+    prevZ: -2.1,
+    nextX: 19.0,
+    nextZ: -1.5,
+    doorBreached: false,
+    mainDoorOpened: false,
+    mainExitDoorLineX,
+  });
+  assert.equal(blockedClassroom.z, -1.98);
+
+  const blockedCorridor = clampSchoolPostSeparationDoorBarriers({
+    prevX: 16.0,
+    prevZ: -2.5,
+    nextX: 15.2,
+    nextZ: -2.5,
+    doorBreached: false,
+    mainDoorOpened: false,
+    mainExitDoorLineX,
+  });
+  assert.equal(blockedCorridor.x, 15.7);
+
+  const blockedExit = clampSchoolPostSeparationDoorBarriers({
+    prevX: mainExitDoorLineX + 0.4,
+    prevZ: 0,
+    nextX: mainExitDoorLineX - 0.5,
+    nextZ: 0,
+    doorBreached: true,
+    mainDoorOpened: false,
+    mainExitDoorLineX,
+  });
+  assert.equal(blockedExit.x, mainExitDoorLineX + 0.25);
+
+  const openExit = clampSchoolPostSeparationDoorBarriers({
+    prevX: mainExitDoorLineX + 0.4,
+    prevZ: 0,
+    nextX: mainExitDoorLineX - 0.5,
+    nextZ: 0,
+    doorBreached: true,
+    mainDoorOpened: true,
+    mainExitDoorLineX,
+  });
+  assert.equal(openExit.x, mainExitDoorLineX - 0.5);
+});
+
+test('all 3D scenes strictly count crowd NPCs and async props without fake load safety overrides', () => {
+  const gameScene = fs.readFileSync('src/components/GameScene.tsx', 'utf8');
+  const schoolScene = fs.readFileSync('src/components/SchoolScene.tsx', 'utf8');
+  const houseScene = fs.readFileSync('src/components/HouseScene.tsx', 'utf8');
+  const tsunamiScene = fs.readFileSync('src/components/TsunamiScene.tsx', 'utf8');
+  const houseWorld = fs.readFileSync('src/game/houseWorldBuilder.ts', 'utf8');
+  const tsunamiWorld = fs.readFileSync('src/game/tsunamiWorldBuilder.ts', 'utf8');
+
+  // No premature fake safety timers overriding charsLoaded/propsLoaded to 100%
+  assert.equal(/houseLoadSafetyTimer/.test(houseScene), false);
+  assert.equal(/tsLoadSafetyTimer/.test(tsunamiScene), false);
+  assert.equal(/adultCharsSafetyTimer/.test(gameScene), false);
+  assert.equal(/studentCharsSafetyTimer/.test(schoolScene), false);
+
+  // Ambient exterior crowd NPCs are counted in character preload totals & settled callbacks
+  assert.ok(/buildingAmbientRigs\.length/.test(gameScene));
+  assert.ok(/BUILDING_EXTERIOR_CROWD[\s\S]*?onAdultCharSettled/.test(gameScene));
+  assert.ok(/schoolAmbientRigs\.length/.test(schoolScene));
+  assert.ok(/SCHOOL_COURTYARD_CROWD[\s\S]*?onStudentCharSettled/.test(schoolScene));
+
+  // House world tracks every async GLB prop and texture via onPropQueued + trackQueuedProp
+  assert.ok(/onPropQueued\?:/.test(houseWorld));
+  assert.ok(/trackQueuedProp/.test(houseWorld));
+  assert.ok(/onPropQueued/.test(houseScene));
+
+  // Tsunami world counts individual single props + Megaphone + medical_box alongside batches & textures
+  assert.ok(/5 \+ 5 \+ singleProps\.length \+ 2/.test(tsunamiWorld));
+});
+
+test('all 4 3D scenes, playerCharacter retries, and SplashScreen enforce 100% GLTF and texture readiness', () => {
+  const gameScene = fs.readFileSync('src/components/GameScene.tsx', 'utf8');
+  const schoolScene = fs.readFileSync('src/components/SchoolScene.tsx', 'utf8');
+  const houseScene = fs.readFileSync('src/components/HouseScene.tsx', 'utf8');
+  const tsunamiScene = fs.readFileSync('src/components/TsunamiScene.tsx', 'utf8');
+  const playerChar = fs.readFileSync('src/game/playerCharacter.ts', 'utf8');
+  const splashSrc = fs.readFileSync('src/components/SplashScreen.tsx', 'utf8');
+
+  // playerCharacter must not report settled on first transient error while retries remain
+  assert.match(
+    playerChar,
+    /if\s*\(!disposed && !isOffline && retryCount < MAX_AUTO_RETRIES\)\s*\{[\s\S]*?\}\s*else\s*\{[\s\S]*?markSettled\(\);/,
+  );
+
+  // GameScene & SchoolScene require texture warmup + fullSceneCompiled + character readiness before allLoaded
+  assert.match(gameScene, /const texturesReady = isSoftwareGl \|\| texWarmup\.pendingCount\(\) === 0/);
+  assert.match(gameScene, /const shadersReady = isSoftwareGl \|\| fullSceneCompiled/);
+  assert.match(schoolScene, /const texturesReady = isSoftwareGl \|\| texQueue\.pendingCount\(\) === 0/);
+  assert.match(schoolScene, /const shadersReady = isSoftwareGl \|\| fullSceneCompiled/);
+
+  // HouseScene & TsunamiScene require firstFrameRendered, fontsReady, and GPU texture/shader warmup before allLoaded
+  assert.match(houseScene, /firstFrameRendered\s*=\s*true/);
+  assert.match(houseScene, /createTextureWarmupQueue\(\)/);
+  assert.match(houseScene, /shaderCompiledAfterLoad/);
+  assert.match(tsunamiScene, /firstFrameRendered\s*=\s*true/);
+  assert.match(tsunamiScene, /createTextureWarmupQueue\(\)/);
+  assert.match(tsunamiScene, /shaderCompiledAfterLoad/);
+
+  // SplashScreen verifies full safety progress and smooth visual completion before fade-out
+  assert.match(splashSrc, /verifySplashAssetSafety\(curLoad\)/);
+  assert.match(splashSrc, /isSplashReadyToComplete\([\s\S]*?curLoad,[\s\S]*?\)/);
+  assert.match(splashSrc, /data-safety-verified=/);
+});

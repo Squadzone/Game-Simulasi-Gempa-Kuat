@@ -130,7 +130,7 @@ export const RADIO_MESSAGES = {
   schoolUksPicked:
     'Tas P3K UKS dibawa.',
   schoolNpcJoined:
-    'Teman sekelas bergabung!',
+    'Teman sekelas dievakuasi! Sedang bergerak mandiri ke lapangan.',
   schoolGlassHint:
     'Awas pecahan kaca di koridor! Lewat sisi yang bersih.',
   schoolDetourHint:
@@ -779,22 +779,22 @@ export class RadioAlertSystem {
 
           this.paBus = inputGain;
 
-          // Tighter VHF handheld walkie-talkie bus for Mode Tsunami (preserves vocal clarity)
+          // Natural handheld walkie-talkie bus for Mode Tsunami (preserves human vocal warmth, zero metallic/robotic ring)
           const walkieIn = ctx.createGain();
-          walkieIn.gain.value = 1.02;
+          walkieIn.gain.value = 1.0;
           const walkieHp = ctx.createBiquadFilter();
           walkieHp.type = 'highpass';
-          walkieHp.frequency.value = 270;
-          walkieHp.Q.value = 0.72;
+          walkieHp.frequency.value = 105;
+          walkieHp.Q.value = 0.58;
           const walkieMid = ctx.createBiquadFilter();
           walkieMid.type = 'peaking';
-          walkieMid.frequency.value = 1580;
-          walkieMid.Q.value = 1.1;
-          walkieMid.gain.value = 2.4;
+          walkieMid.frequency.value = 1200;
+          walkieMid.Q.value = 0.7;
+          walkieMid.gain.value = 0.0;
           const walkieLp = ctx.createBiquadFilter();
           walkieLp.type = 'lowpass';
-          walkieLp.frequency.value = 4150;
-          walkieLp.Q.value = 0.85;
+          walkieLp.frequency.value = 8200;
+          walkieLp.Q.value = 0.7;
           walkieIn.connect(walkieHp);
           walkieHp.connect(walkieMid);
           walkieMid.connect(walkieLp);
@@ -807,6 +807,7 @@ export class RadioAlertSystem {
           homeGain.connect(ctx.destination);
           this.homeBus = homeGain;
           this.sfxBank.preload(ctx, ['sfxPaChime', 'sfxDangerAlert']);
+          void this.preloadCommonAlerts();
         }
       } catch {
         // fail gracefully
@@ -1061,6 +1062,44 @@ export class RadioAlertSystem {
     }
   }
 
+  private async preloadCommonAlerts(): Promise<void> {
+    if (!this.ctx || typeof fetch !== 'function') return;
+    try {
+      const manifest = this.manifest ?? (await this.loadManifestOnce());
+      if (!manifest || !this.ctx || !this.active) return;
+      const keysToPreload = [
+        'tsunamiQuake_7_4',
+        'tsunamiQuake_8_2',
+        'tsunamiQuake_9_1',
+        'pWave_7_4',
+        'pWave_9_1',
+        'schoolPWave_7_4',
+        'houseShaking_7_4',
+        'tsunamiReceding',
+        'tsunamiApproaching',
+        'tsunamiInundation',
+        'evacuation',
+      ];
+      for (const key of keysToPreload) {
+        const url = manifest[key];
+        if (url && !this.audioBufferCache.has(url)) {
+          try {
+            const res = await fetch(url);
+            if (res.ok && this.ctx && this.active) {
+              const arr = await res.arrayBuffer();
+              const decoded = await this.ctx.decodeAudioData(arr);
+              this.audioBufferCache.set(url, decoded);
+            }
+          } catch {
+            // ignore background preload error
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
   private clearPlaybackTimers(): void {
     if (this.watchdogTimer !== null) {
       globalThis.clearTimeout(this.watchdogTimer);
@@ -1268,20 +1307,7 @@ export class RadioAlertSystem {
     openBp.connect(openGain);
     openGain.connect(target);
     openSrc.start(now + 0.012, Math.random() * 1.1, 0.08);
-
-    // 3) Soft carrier lock tone (non-harsh sine pip)
-    const pip = this.ctx.createOscillator();
-    pip.type = 'sine';
-    pip.frequency.setValueAtTime(profile.rogerBeepLoHz, now + 0.028);
-    pip.frequency.setValueAtTime(profile.rogerBeepHiHz, now + 0.062);
-    const pipGain = this.ctx.createGain();
-    pipGain.gain.setValueAtTime(0.0001, now + 0.028);
-    pipGain.gain.linearRampToValueAtTime(profile.rogerBeepGain * 0.72, now + 0.036);
-    pipGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.115);
-    pip.connect(pipGain);
-    pipGain.connect(target);
-    pip.start(now + 0.028);
-    pip.stop(now + 0.125);
+    // Squelch and acoustic click transients provide authentic realism without synthetic robotic tones
   }
 
   /**
@@ -1293,24 +1319,7 @@ export class RadioAlertSystem {
     const now = this.ctx.currentTime + offsetSec;
     const tail = Math.max(0.06, profile.squelchTailSec);
 
-    // 1) Classic two-tone Roger beep
-    const rogerNotes = [
-      { freq: profile.rogerBeepHiHz, start: 0, dur: 0.058 },
-      { freq: profile.rogerBeepLoHz, start: 0.056, dur: 0.072 },
-    ];
-    for (const n of rogerNotes) {
-      const osc = this.ctx.createOscillator();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(n.freq, now + n.start);
-      const gain = this.ctx.createGain();
-      gain.gain.setValueAtTime(0.0001, now + n.start);
-      gain.gain.linearRampToValueAtTime(profile.rogerBeepGain, now + n.start + 0.01);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + n.start + n.dur);
-      osc.connect(gain);
-      gain.connect(target);
-      osc.start(now + n.start);
-      osc.stop(now + n.start + n.dur + 0.015);
-    }
+    // Natural descending squelch noise tail and release thump provide authentic finish without synthetic beeps
 
     // 2) Swept descending squelch noise tail
     const tailStart = now + 0.04;
@@ -1446,30 +1455,14 @@ export class RadioAlertSystem {
     crackleSrc.start(now, Math.random() * 1.5);
     crackleSrc.stop(now + dur + 0.08);
 
-    // Layer 3: Subtle warm intercom/carrier hum (very low gain)
-    let carrierOsc: OscillatorNode | null = null;
-    let carrierGain: GainNode | null = null;
-    if (profile.carrierGain > 0.0005) {
-      carrierOsc = this.ctx.createOscillator();
-      carrierOsc.type = 'sine';
-      carrierOsc.frequency.value = profile.channel === 'walkie' ? 148 : 120;
-      carrierGain = this.ctx.createGain();
-      carrierGain.gain.setValueAtTime(0.0001, now);
-      carrierGain.gain.linearRampToValueAtTime(profile.carrierGain, now + 0.15);
-      carrierGain.gain.setValueAtTime(profile.carrierGain, now + Math.max(0.4, dur - 0.35));
-      carrierGain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
-      carrierOsc.connect(carrierGain);
-      carrierGain.connect(target);
-      carrierOsc.start(now);
-      carrierOsc.stop(now + dur + 0.08);
-    }
+    // Layer 3: Natural atmospheric hiss and sparse crackles without synthetic carrier oscillator tones
 
     this.staticSource = hissSrc;
     this.staticGain = hissGain;
     this.crackleSource = crackleSrc;
     this.crackleGain = crackleGain;
-    this.carrierOsc = carrierOsc;
-    this.carrierGain = carrierGain;
+    this.carrierOsc = null;
+    this.carrierGain = null;
     this.staticLfo = lfo;
 
     // Layer 4: Subtle scheduled RF interference micro-blips

@@ -972,7 +972,7 @@ async function loadGltfSceneWithManager(
  * Loads a compressed offline Poly Haven model (.glb or .gltf) strictly from /assets/polyhaven/models/{assetId}/.
  * Checks manifest.json first so .gltf-based models do not trigger redundant 404 requests or retry timeouts.
  */
-const MODEL_MAX_ATTEMPTS = 4;
+const MODEL_MAX_ATTEMPTS = 3;
 
 function waitModelRetry(ms: number): Promise<void> {
   return new Promise((resolve) => {
@@ -982,7 +982,7 @@ function waitModelRetry(ms: number): Promise<void> {
 
 export async function loadPolyHavenModel(
   assetId: string,
-  timeoutMs = 40000,
+  timeoutMs = 20000,
   priority: 'high' | 'normal' = 'normal',
 ): Promise<THREE.Group | null> {
   let cached = polyHavenModelCache.get(assetId);
@@ -1134,7 +1134,7 @@ export async function loadPolyHavenInstancedParts(
   let cached = instancedPartsCache.get(key);
   if (!cached) {
     cached = (async () => {
-      const raw = await loadPolyHavenModel(assetId, 40000, priority);
+      const raw = await loadPolyHavenModel(assetId, 20000, priority);
       if (!raw) return null;
       const prevRotY = raw.rotation.y;
       raw.rotation.y = rotY;

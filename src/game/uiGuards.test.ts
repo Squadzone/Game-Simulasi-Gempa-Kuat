@@ -3,11 +3,13 @@ import assert from 'node:assert/strict';
 import {
   buildHouseResultTimeline,
   buildTsunamiResultTimeline,
+  computeNonOverlappingHudOffsets,
   isSplashReadyToComplete,
   resolveInitialTargetMagnitude,
   resolveRankGradeLabel,
   resolveTimelineLocationLabel,
   shouldIgnoreSceneKeyShortcut,
+  verifySplashAssetSafety,
 } from './uiGuards';
 import type { SafetyRank } from './earthquakeEngine';
 import { RadioAlertSystem, type RadioSubtitle } from '../utils/radioAlert';
@@ -118,13 +120,70 @@ test('shouldIgnoreSceneKeyShortcut blocks scene shortcuts when overlay dialog or
   assert.equal(shouldIgnoreSceneKeyShortcut({ hasOpenDialog: false, isFormControl: false }), false);
 });
 
-test('isSplashReadyToComplete handles allLoaded, 75% threshold, and 6.5s failsafe reliably', () => {
+test('isSplashReadyToComplete strictly blocks completion until minDuration elapsed and allLoaded is true', () => {
   assert.equal(isSplashReadyToComplete(1500, 4000, true, 1.0), false);
   assert.equal(isSplashReadyToComplete(4000, 4000, true, 1.0), true);
   assert.equal(isSplashReadyToComplete(4500, 4000, false, 0.8), false);
-  assert.equal(isSplashReadyToComplete(5000, 4000, false, 0.75), true);
-  assert.equal(isSplashReadyToComplete(5000, 4000, false, 0.5), false);
-  assert.equal(isSplashReadyToComplete(6500, 4000, false, 0.1), true);
+  assert.equal(isSplashReadyToComplete(5000, 4000, false, 0.75), false);
+  assert.equal(isSplashReadyToComplete(6500, 4000, false, 0.1), false);
+  assert.equal(isSplashReadyToComplete(18000, 4000, false, 0.99), false);
+  assert.equal(isSplashReadyToComplete(18000, 4000, true, 1.0), true);
+  assert.equal(isSplashReadyToComplete(18000, 4000, true, 0.98), false);
+});
+
+test('verifySplashAssetSafety blocks incomplete character, prop, env, stage, or ratio states', () => {
+  const validProgress = {
+    modeGroup: 'building' as const,
+    loaded: 50,
+    total: 50,
+    ratio: 1,
+    charsLoaded: 18,
+    charsTotal: 18,
+    envLoaded: 10,
+    envTotal: 10,
+    propsLoaded: 20,
+    propsTotal: 20,
+    stages: {
+      structure: true,
+      environment: true,
+      props: true,
+      characters: true,
+    },
+    allLoaded: true,
+  };
+
+  assert.equal(verifySplashAssetSafety(validProgress), true);
+  assert.equal(isSplashReadyToComplete(4000, 4000, true, 1, validProgress), true);
+  assert.equal(isSplashReadyToComplete(3900, 4000, true, 1, validProgress), false);
+
+  assert.equal(verifySplashAssetSafety({ ...validProgress, allLoaded: false }), false);
+  assert.equal(verifySplashAssetSafety({ ...validProgress, ratio: 0.99 }), false);
+  assert.equal(verifySplashAssetSafety({ ...validProgress, loaded: 49 }), false);
+  assert.equal(verifySplashAssetSafety({ ...validProgress, charsLoaded: 17 }), false);
+  assert.equal(verifySplashAssetSafety({ ...validProgress, charsTotal: 0, charsLoaded: 0 }), false);
+  assert.equal(verifySplashAssetSafety({ ...validProgress, propsLoaded: 19 }), false);
+  assert.equal(verifySplashAssetSafety({ ...validProgress, envLoaded: 9 }), false);
+  assert.equal(
+    verifySplashAssetSafety({
+      ...validProgress,
+      stages: { ...validProgress.stages, structure: false },
+    }),
+    false,
+  );
+  assert.equal(
+    verifySplashAssetSafety({
+      ...validProgress,
+      stages: { ...validProgress.stages, props: false },
+    }),
+    false,
+  );
+  assert.equal(
+    isSplashReadyToComplete(10000, 4000, true, 1, {
+      ...validProgress,
+      charsLoaded: 17,
+    }),
+    false,
+  );
 });
 
 test('RadioAlertSystem setPaused clears queued broadcasts cleanly on pause and drains on resume', () => {
@@ -410,6 +469,7 @@ test('Deep-audit UI, cache, audio, and Tsunami hazard guards are present', async
   const hudSrc = readFileSync('src/components/HUD.tsx', 'utf8');
   const guideSrc = readFileSync('src/components/EvacuationGuideModal.tsx', 'utf8');
   const houseSrc = readFileSync('src/components/HouseScene.tsx', 'utf8');
+  const tsunamiEngineSrc = readFileSync('src/game/tsunamiEngine.ts', 'utf8');
   const tsunamiSrc = readFileSync('src/components/TsunamiScene.tsx', 'utf8');
   const appSrc = readFileSync('src/App.tsx', 'utf8');
   const cueAudio = await import('../utils/npcCueAudio');
@@ -420,8 +480,10 @@ test('Deep-audit UI, cache, audio, and Tsunami hazard guards are present', async
   assert.match(hudSrc, /Benar! Hebat\./);
   assert.match(guideSrc, /target\?\.closest\?\.\('button, a, input, select, textarea'\)/);
   assert.match(houseSrc, /data-testid="house-context-lost-overlay"/);
-  assert.match(tsunamiSrc, /TSUNAMI_QUIZ_BANK\.length\s*\+\s*\(breakerRequired \? 1 : 0\)/);
-  assert.match(appSrc, /isTsunamiBreakerRequired\(res\.magnitude\)/);
+  assert.match(tsunamiEngineSrc, /isTsunamiBreakerRequired\(params\.magnitude\)/);
+  assert.match(tsunamiEngineSrc, /TSUNAMI_QUIZ_BANK\.length\s*\+\s*\(breakerRequired \? 1 : 0\)/);
+  assert.match(tsunamiSrc, /computeTsunamiHazardCounts\(/);
+  assert.match(appSrc, /computeTsunamiHazardCounts\(/);
   assert.equal(typeof cueAudio.resetNpcCueAudio, 'function');
   assert.doesNotThrow(() => {
     cueAudio.setNpcCueAudioMuted(true);
@@ -484,3 +546,62 @@ test('3D cracks, glass shard fans, arc anchors, shared crack caches, slope pitch
   // Floor 5 framed artwork must not be clobbered by an undersized hanging_picture_frame_01 swap
   assert.doesNotMatch(gameSceneSrc, /swapGroupWithModel\(\s*office\.framedArtInner\s*,/);
 });
+
+test('computeNonOverlappingHudOffsets prevents waypoint, panic card, and speech bubble collisions', () => {
+  // Overlapping waypoint & panic card in open center -> lifts panic above higher waypoint anchor
+  const desk = computeNonOverlappingHudOffsets({
+    waypoint: { x: 0.5, y: 0.48, onScreen: true, visible: true },
+    panic: { x: 0.52, y: 0.54, onScreen: true, visible: true, npcId: 'ts_task_1' },
+    bubble: null,
+    isTouchDevice: false,
+    isCompactLandscape: false,
+  });
+  assert.equal(desk.dockPanicBottom, false);
+  assert.equal(desk.panicAnchorY, 0.48);
+  assert.ok(desk.panicLiftPx >= 28, `Expected desktop lift >= 28, got ${desk.panicLiftPx}`);
+
+  // Overlapping waypoint & panic card right under desktop top-right minimap -> docks cleanly bottom-left
+  const minimapCorner = computeNonOverlappingHudOffsets({
+    waypoint: { x: 0.84, y: 0.31, onScreen: true, visible: true },
+    panic: { x: 0.84, y: 0.35, onScreen: true, visible: true, npcId: 'ts_task_1' },
+    bubble: null,
+    isTouchDevice: false,
+    isCompactLandscape: false,
+  });
+  assert.equal(minimapCorner.dockPanicBottom, true);
+
+  // Overlapping waypoint & panic card on compact landscape -> docks panic bottom
+  const land = computeNonOverlappingHudOffsets({
+    waypoint: { x: 0.5, y: 0.5, onScreen: true, visible: true },
+    panic: { x: 0.52, y: 0.49, onScreen: true, visible: true, npcId: 'ts_task_1' },
+    bubble: null,
+    isTouchDevice: true,
+    isCompactLandscape: true,
+  });
+  assert.equal(land.dockPanicBottom, true);
+
+  // Same NPC showing both panic card and speech bubble -> docks panic to keep bubble clear
+  const sameNpc = computeNonOverlappingHudOffsets({
+    waypoint: null,
+    panic: { x: 0.45, y: 0.45, onScreen: true, visible: true, npcId: 'ts_task_2' },
+    bubble: { x: 0.45, y: 0.42, onScreen: true, visible: true, npcId: 'ts_task_2' },
+    isTouchDevice: false,
+    isCompactLandscape: false,
+  });
+  assert.equal(sameNpc.dockPanicBottom, true);
+  assert.equal(sameNpc.dockBubbleBottom, false);
+
+  // Well-separated elements -> stay at 0 lift without docking
+  const far = computeNonOverlappingHudOffsets({
+    waypoint: { x: 0.2, y: 0.3, onScreen: true, visible: true },
+    panic: { x: 0.78, y: 0.65, onScreen: true, visible: true, npcId: 'ts_task_3' },
+    bubble: { x: 0.5, y: 0.22, onScreen: true, visible: true, npcId: 'ts_task_4' },
+    isTouchDevice: false,
+    isCompactLandscape: false,
+  });
+  assert.equal(far.panicLiftPx, 0);
+  assert.equal(far.bubbleLiftPx, 0);
+  assert.equal(far.dockPanicBottom, false);
+  assert.equal(far.dockBubbleBottom, false);
+});
+

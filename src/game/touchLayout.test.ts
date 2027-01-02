@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { computeJoystickVector, resolveTouchControlsMetrics } from './touchLayout';
+import { resolveHudResponsiveLayout } from './hudStatus';
 
 test('small portrait phones (320px, 360px, 375px) select compact-portrait with >=44px targets and zero horizontal overlap', () => {
   for (const [w, h] of [
@@ -38,12 +39,37 @@ test('standard portrait phones (390x844, 412x915) select standard-portrait with 
   assert.ok(m.joystickSizePx + m.actionClusterMaxWidthPx + m.deckSidePaddingPx * 2 <= 390 - 12);
 });
 
-test('compact landscape phone viewport selects compact-landscape cleanly', () => {
+test('compact landscape phone viewport selects compact-landscape cleanly and clears bottom status panel', () => {
   const m = resolveTouchControlsMetrics(667, 375);
   assert.equal(m.profile, 'compact-landscape');
   assert.equal(m.isCompactLandscape, true);
   assert.equal(m.isPortraitTouch, false);
   assert.equal(m.deckBottomOffsetPx, 10);
+  assert.ok(m.obstacleCueBottomPx >= 88, 'Obstacle cue must clear centered status-hud-panel in compact landscape');
+});
+
+test('resolveHudResponsiveLayout adapts emergency badges and tablet touch layouts cleanly', () => {
+  const tiny = resolveHudResponsiveLayout({ width: 320, height: 568, isTouchDevice: true });
+  assert.equal(tiny.tier, 'compact-phone');
+  assert.equal(tiny.showSeismoBadgeOnTouch, false);
+  assert.equal(tiny.showStatusBadgeOnTouch, false);
+
+  const phone = resolveHudResponsiveLayout({ width: 390, height: 844, isTouchDevice: true });
+  assert.equal(phone.tier, 'phone');
+  assert.equal(phone.showSeismoBadgeOnTouch, true);
+  assert.equal(phone.showStatusBadgeOnTouch, true);
+  assert.equal(phone.isTabletTouch, false);
+
+  const tablet = resolveHudResponsiveLayout({ width: 820, height: 1180, isTouchDevice: true });
+  assert.equal(tablet.tier, 'tablet');
+  assert.equal(tablet.isTabletTouch, true);
+  assert.equal(tablet.showSeismoBadgeOnTouch, true);
+  assert.equal(tablet.showStatusBadgeOnTouch, true);
+  assert.equal(tablet.utilityBtnSizeClass, 'w-8 h-8');
+
+  const desk = resolveHudResponsiveLayout({ width: 1440, height: 900, isTouchDevice: false });
+  assert.equal(desk.tier, 'desktop');
+  assert.equal(desk.isTabletTouch, false);
 });
 
 test('computeJoystickVector applies radial deadzone and clamps full deflection to unit length', () => {

@@ -1,19 +1,186 @@
+export const IDEAL_GAME_FPS = 30;
+export const IDLE_STATIC_FPS = 15;
+
+export type DeviceTier = 'software' | 'phone' | 'tablet' | 'desktop';
+
+export interface DeviceTierInput {
+  width: number;
+  height: number;
+  hasCoarsePointer: boolean;
+  maxTouchPoints: number;
+  isSoftwareGl: boolean;
+}
+
+/**
+ * Classifies the runtime device into phone, tablet, desktop, or software WebGL
+ * so graphics fidelity and fill-rate stay balanced across all screen classes.
+ */
+export function classifyDeviceTier(input: DeviceTierInput): DeviceTier {
+  if (input.isSoftwareGl) return 'software';
+  const w = Math.max(1, input.width);
+  const h = Math.max(1, input.height);
+  const shortSide = Math.min(w, h);
+  const longSide = Math.max(w, h);
+  const isTouchPrimary = input.hasCoarsePointer || (input.maxTouchPoints > 0 && longSide <= 1380);
+  if (shortSide < 640 || w < 768) return 'phone';
+  if (isTouchPrimary && longSide <= 1380) return 'tablet';
+  return 'desktop';
+}
+
+export interface RenderQualityProfile {
+  tier: DeviceTier;
+  initialDpr: number;
+  maxDpr: number;
+  minDpr: number;
+  antialias: boolean;
+  allowShadows: boolean;
+  shadowMapSize: number;
+  shadowType: 'pcf';
+  anisotropy: number;
+  targetFps: number;
+  idleFps: number;
+  indoorFar: number;
+  outdoorFar: number;
+}
+
+/**
+ * Returns a gently tuned cross-device quality profile: keeps PBR textures, lighting,
+ * and reflections crisp while trimming excess fill-rate, AA, and shadow overhead.
+ */
+export function getRenderQualityProfile(
+  tier: DeviceTier,
+  rawDevicePixelRatio = 1,
+): RenderQualityProfile {
+  const dpr = Number.isFinite(rawDevicePixelRatio) && rawDevicePixelRatio > 0
+    ? rawDevicePixelRatio
+    : 1;
+
+  if (tier === 'software') {
+    return {
+      tier,
+      initialDpr: 0.85,
+      maxDpr: 1.0,
+      minDpr: 0.85,
+      antialias: false,
+      allowShadows: false,
+      shadowMapSize: 512,
+      shadowType: 'pcf',
+      anisotropy: 1,
+      targetFps: IDEAL_GAME_FPS,
+      idleFps: IDLE_STATIC_FPS,
+      indoorFar: 88,
+      outdoorFar: 330,
+    };
+  }
+
+  if (tier === 'phone') {
+    const capped = Math.min(dpr, 1.05);
+    return {
+      tier,
+      initialDpr: Math.min(dpr, 1.0),
+      maxDpr: capped,
+      minDpr: 0.75,
+      antialias: false,
+      allowShadows: false,
+      shadowMapSize: 512,
+      shadowType: 'pcf',
+      anisotropy: 1,
+      targetFps: IDEAL_GAME_FPS,
+      idleFps: IDLE_STATIC_FPS,
+      indoorFar: 60,
+      outdoorFar: 280,
+    };
+  }
+
+  if (tier === 'tablet') {
+    const capped = Math.min(dpr, 1.15);
+    return {
+      tier,
+      initialDpr: Math.min(dpr, 1.1),
+      maxDpr: capped,
+      minDpr: 0.8,
+      antialias: false,
+      allowShadows: false,
+      shadowMapSize: 512,
+      shadowType: 'pcf',
+      anisotropy: 2,
+      targetFps: IDEAL_GAME_FPS,
+      idleFps: IDLE_STATIC_FPS,
+      indoorFar: 74,
+      outdoorFar: 310,
+    };
+  }
+
+  const desktopCap = Math.min(dpr, 1.25);
+  return {
+    tier: 'desktop',
+    initialDpr: desktopCap,
+    maxDpr: desktopCap,
+    minDpr: 0.9,
+    antialias: true,
+    allowShadows: true,
+    shadowMapSize: 768,
+    shadowType: 'pcf',
+    anisotropy: 2,
+    targetFps: IDEAL_GAME_FPS,
+    idleFps: IDLE_STATIC_FPS,
+    indoorFar: 88,
+    outdoorFar: 330,
+  };
+}
+
+export interface FrameRatePacer {
+  shouldRender: (nowMs: number, targetFps?: number) => boolean;
+  reset: (nowMs?: number) => void;
+}
+
+/**
+ * Gates requestAnimationFrame ticks cleanly to the ideal target FPS (30 FPS active,
+ * 15 FPS idle/paused) with a vsync tolerance so 60/90/120Hz displays lock without judder.
+ */
+export function createFrameRatePacer(defaultFps = IDEAL_GAME_FPS): FrameRatePacer {
+  let lastRenderMs = Number.NEGATIVE_INFINITY;
+  return {
+    shouldRender: (nowMs: number, targetFps = defaultFps) => {
+      if (!Number.isFinite(lastRenderMs)) {
+        lastRenderMs = nowMs;
+        return true;
+      }
+      const safeFps = Math.max(1, targetFps);
+      const minIntervalMs = Math.max(1, 1000 / safeFps - 2.2);
+      if (nowMs - lastRenderMs >= minIntervalMs) {
+        lastRenderMs = nowMs;
+        return true;
+      }
+      return false;
+    },
+    reset: (nowMs = Number.NEGATIVE_INFINITY) => {
+      lastRenderMs = nowMs;
+    },
+  };
+}
+
 export interface AnisotropyOptions {
   isMobile: boolean;
   isSoftwareGl: boolean;
   deviceMax: number;
+  deviceTier?: DeviceTier;
 }
 
 /**
  * Caps anisotropic texture filtering to balance crisp angled PBR surfaces against GPU bandwidth.
- * Desktop drops 8x -> 4x (virtually indistinguishable at game camera angles, ~50% less sample cost).
+ * Gently tuned to 2x on desktop/tablet and 1x on phone/software to reduce sampler load smoothly.
  */
 export function computeOptimalAnisotropy(opts: AnisotropyOptions): number {
   const maxAllowed = Number.isFinite(opts.deviceMax) && opts.deviceMax >= 1
     ? Math.floor(opts.deviceMax)
     : 1;
-  if (opts.isSoftwareGl) return 1;
-  const targetCap = opts.isMobile ? 2 : 4;
+  if (opts.isSoftwareGl || opts.deviceTier === 'software') return 1;
+  if (opts.deviceTier === 'phone') return 1;
+  if (opts.deviceTier === 'tablet' || opts.deviceTier === 'desktop') {
+    return Math.max(1, Math.min(2, maxAllowed));
+  }
+  const targetCap = opts.isMobile ? 1 : 2;
   return Math.max(1, Math.min(targetCap, maxAllowed));
 }
 
@@ -25,12 +192,12 @@ export interface ShadowRefreshOptions {
 
 /**
  * Returns optimal shadow map refresh interval in seconds when `renderer.shadowMap.autoUpdate = false`.
- * Cuts redundant 1024x1024 depth passes by ~80-85% while keeping shadows responsive to movement.
+ * Cuts redundant shadow depth passes while keeping shadows responsive to player movement.
  */
 export function computeShadowRefreshInterval(opts: ShadowRefreshOptions): number {
   if (!opts.allowShadows) return Number.POSITIVE_INFINITY;
-  if (!opts.isPlaying) return 0.9; // Slow refresh for calm title orbit / paused
-  return opts.isMoving ? 0.1 : 0.4;
+  if (!opts.isPlaying) return 1.0; // Calm title orbit / paused refresh
+  return opts.isMoving ? 0.14 : 0.5;
 }
 
 export interface HudEmitOptions {
@@ -48,6 +215,7 @@ export function computeHudEmitInterval(opts: HudEmitOptions): number {
   if (opts.isMobile) return opts.isHighIntensity ? 0.16 : 0.2;
   return opts.isHighIntensity ? 0.1 : 0.13;
 }
+
 
 export interface MatrixFreezableNode {
   matrixAutoUpdate: boolean;

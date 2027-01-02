@@ -60,7 +60,7 @@ export function resolveTouchControlsMetrics(
       deckBottomOffsetPx: 10,
       deckSidePaddingPx: 12,
       statusBottomOffsetPx: 10,
-      obstacleCueBottomPx: 74,
+      obstacleCueBottomPx: 92,
     };
   }
 
@@ -130,8 +130,8 @@ export function resolveTouchControlsMetrics(
     buttonMinHeightPx: actionButtonSizePx,
     deckBottomOffsetPx,
     deckSidePaddingPx: 18,
-    statusBottomOffsetPx: deckBottomOffsetPx + joystickSizePx + 12,
-    obstacleCueBottomPx: deckBottomOffsetPx + actionButtonSizePx * 2 + 22,
+    statusBottomOffsetPx: deckBottomOffsetPx + joystickSizePx + 14,
+    obstacleCueBottomPx: deckBottomOffsetPx + actionButtonSizePx * 2 + 24,
   };
 }
 

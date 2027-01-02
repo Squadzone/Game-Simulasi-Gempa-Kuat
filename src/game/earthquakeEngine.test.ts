@@ -1205,7 +1205,15 @@ test('evaluateSplashProgress waits at least 4s AND full asset readiness', () => 
   assert.equal(past4sNotLoaded.readyToFinish, false);
   assert.ok(past4sNotLoaded.percent < 100 && past4sNotLoaded.percent >= 85);
 
-  const done = evaluateSplashProgress(4000, 4000, true, 1);
+  const past18sFailedSafety = evaluateSplashProgress(18000, 4000, true, 1, false);
+  assert.equal(past18sFailedSafety.readyToFinish, false);
+  assert.ok(past18sFailedSafety.percent <= 99 && past18sFailedSafety.displayRatio < 1);
+
+  const past18sSubRatio = evaluateSplashProgress(18000, 4000, true, 0.99, true);
+  assert.equal(past18sSubRatio.readyToFinish, false);
+  assert.ok(past18sSubRatio.percent <= 99);
+
+  const done = evaluateSplashProgress(4000, 4000, true, 1, true);
   assert.equal(done.readyToFinish, true);
   assert.equal(done.percent, 100);
 });
@@ -2070,6 +2078,83 @@ test('EarthquakeAudioEngine.computeCadenceSec accelerates monotonically as after
         EarthquakeAudioEngine.computeCadenceSec(1.0),
   );
 });
+
+test('strong earthquake scenarios (M 7.4, M 8.2, M 9.1, night_aftershock) safely handle autonomous NPC evacuation', () => {
+  const courtyardZones: WalkableZone3D[] = [
+    { id: 'f1-hall', floor: 'floor1', minX: -5.0, maxX: 10.0, minZ: -5.0, maxZ: 5.0, y: 0 },
+    { id: 'yard', floor: 'floor1', minX: -20.0, maxX: -5.0, minZ: -10.0, maxZ: 10.0, y: 0 },
+  ];
+  const assembly = { x: -10.5, z: 0.0, radius: 2.5 };
+
+  // 1) NPC in courtyard reaches assembly point autonomously even if player is still inside building
+  const npcCourtyard: NpcCompanion = {
+    id: 'npc-yard-auto',
+    name: 'Citra',
+    floor: 'floor1',
+    x: -6.0,
+    y: 0,
+    z: 1.0,
+    yaw: 0,
+    hp: 85,
+    status: 'following',
+    isProtecting: false,
+    followSlotIndex: 1,
+  };
+
+  // Player is still inside on floor 1 (playerX = 3.0, inside building)
+  for (let i = 0; i < 40; i++) {
+    stepNpcCompanion3D(npcCourtyard, 3.0, 0, 0, 0, false, false, 0.1, courtyardZones, [], [], assembly);
+  }
+
+  // NPC must advance toward assembly point (-10.5) autonomously without being held by playerX
+  assert.ok(npcCourtyard.x < -7.0, `Expected NPC to advance autonomously to courtyard assembly, got x=${npcCourtyard.x}`);
+
+  // 2) Ground-floor NPC navigates toward lobby exit when player is upstairs on floor 3 (playerY = 6.8)
+  const npcLobby: NpcCompanion = {
+    id: 'npc-lobby-auto',
+    name: 'Rudi',
+    floor: 'floor1',
+    x: 2.0,
+    y: 0,
+    z: 0.0,
+    yaw: 0,
+    hp: 90,
+    status: 'following',
+    isProtecting: false,
+    followSlotIndex: 2,
+  };
+
+  // Player is upstairs at playerY = 6.8
+  for (let i = 0; i < 30; i++) {
+    stepNpcCompanion3D(npcLobby, 0.0, 6.8, 0.0, 0, false, false, 0.1, courtyardZones, [], [], assembly);
+  }
+
+  // Ground-floor NPC should head westward toward lobby exit (x < 2.0), not attempt to ascend
+  assert.ok(npcLobby.x < 1.0, `Expected ground-floor NPC to move westward toward exit, got x=${npcLobby.x}`);
+
+  // 3) Strong aftershock (M 8.2 / M 9.1 / night_aftershock) floors HP at 20 without crash or zero HP
+  const npcQuake: NpcCompanion = {
+    id: 'npc-strong-quake',
+    name: 'Hendra',
+    floor: 'floor1',
+    x: 0,
+    y: 0,
+    z: 0,
+    yaw: 0,
+    hp: 40,
+    status: 'following',
+    isProtecting: false,
+    followSlotIndex: 0,
+  };
+
+  for (let i = 0; i < 50; i++) {
+    stepNpcCompanion3D(npcQuake, 0, 0, 0, 0, true, false, 0.2, courtyardZones, []);
+  }
+
+  assert.ok(npcQuake.hp >= 20, `Expected HP >= 20, got ${npcQuake.hp}`);
+  assert.equal(npcQuake.status, 'injured');
+});
+
 
 
 

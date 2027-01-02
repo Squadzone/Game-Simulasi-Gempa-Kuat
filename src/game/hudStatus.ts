@@ -184,3 +184,52 @@ export function getSemanticAlertPalette(colorblindMode: boolean): SemanticAlertP
   };
 }
 
+export type HudResponsiveTier =
+  | 'compact-phone'
+  | 'phone'
+  | 'compact-landscape'
+  | 'tablet'
+  | 'desktop';
+
+export interface HudResponsiveLayout {
+  tier: HudResponsiveTier;
+  isTabletTouch: boolean;
+  isCompactLandscape: boolean;
+  showSeismoBadgeOnTouch: boolean;
+  showStatusBadgeOnTouch: boolean;
+  utilityBtnSizeClass: string;
+}
+
+/**
+ * Pure responsive HUD classifier across compact phones (320-375px), standard phones (380-679px),
+ * compact landscape phones (height <= 500px), touch tablets (>= 680px), and desktop viewports.
+ */
+export function resolveHudResponsiveLayout(params: {
+  width: number;
+  height: number;
+  isTouchDevice: boolean;
+}): HudResponsiveLayout {
+  const w = Math.max(320, Math.round(params.width || 1280));
+  const h = Math.max(320, Math.round(params.height || 800));
+  const isCompactLandscape = params.isTouchDevice && w > h && h <= 500;
+  const isTabletTouch = params.isTouchDevice && !isCompactLandscape && w >= 680;
+
+  let tier: HudResponsiveTier = 'desktop';
+  if (params.isTouchDevice) {
+    if (isCompactLandscape) tier = 'compact-landscape';
+    else if (isTabletTouch) tier = 'tablet';
+    else if (w <= 380 || h <= 700) tier = 'compact-phone';
+    else tier = 'phone';
+  }
+
+  return {
+    tier,
+    isTabletTouch,
+    isCompactLandscape,
+    showSeismoBadgeOnTouch: isTabletTouch || (w >= 360 && !isCompactLandscape),
+    showStatusBadgeOnTouch: isTabletTouch || (w >= 380 && !isCompactLandscape),
+    utilityBtnSizeClass: isTabletTouch ? 'w-8 h-8' : 'w-6 h-6 sm:w-7 sm:h-7',
+  };
+}
+
+

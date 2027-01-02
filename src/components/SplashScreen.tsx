@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check } from 'lucide-react';
+import { Check, ShieldCheck } from 'lucide-react';
 import {
   evaluateSplashProgress,
   type ChallengeMode,
@@ -9,9 +9,11 @@ import GameIcon from './GameIcon';
 import type { AssetLoadProgress } from '../game/sceneTypes';
 import ShowcaseAnimation from './ShowcaseAnimation';
 import { getSemanticAlertPalette } from '../game/hudStatus';
-import { isSplashReadyToComplete } from '../game/uiGuards';
+import { isSplashReadyToComplete, verifySplashAssetSafety } from '../game/uiGuards';
 
 export const SPLASH_MIN_DURATION_MS = 4000;
+const SPLASH_READY_SETTLE_MS = 240;
+const SPLASH_FADEOUT_MS = 520;
 
 interface SplashScreenProps {
   loadProgress: AssetLoadProgress;
@@ -39,16 +41,17 @@ export default function SplashScreen({
   const mountTimeRef = useRef<number>(performance.now());
   const finishedRef = useRef(false);
   const seismoCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const smoothRatioRef = useRef<number>(0);
 
-  const [elapsedMs, setElapsedMs] = useState(0);
+  const [smoothRatio, setSmoothRatio] = useState(0);
+  const [visualReady, setVisualReady] = useState(false);
   const [fadingOut, setFadingOut] = useState(false);
 
-  const { readyToFinish, displayRatio, percent } = evaluateSplashProgress(
-    elapsedMs,
-    SPLASH_MIN_DURATION_MS,
-    loadProgress.allLoaded,
-    loadProgress.ratio,
-  );
+  const safetyVerified = verifySplashAssetSafety(loadProgress);
+  const displayPercent = visualReady
+    ? 100
+    : Math.min(99, Math.max(0, Math.round(smoothRatio * 100)));
+  const displayRatio = visualReady ? 1 : Math.min(0.99, smoothRatio);
 
   const loadProgressRef = useRef(loadProgress);
   const colorblindModeRef = useRef(colorblindMode);
@@ -58,37 +61,76 @@ export default function SplashScreen({
   onCompleteRef.current = onComplete;
 
   useEffect(() => {
-    let timerId = 0;
+    let rafId = 0;
     let disposed = false;
     let fadeTimer = 0;
     let doneTimer = 0;
     const history = new Array(84).fill(0);
     let lastDraw = 0;
-    let lastUiUpdate = 0;
+    let lastTick = performance.now();
+    let lastCommitTime = 0;
+    let lastCommittedRatio = -1;
+    let lastCommittedPercent = -1;
     const seismoCtx = seismoCanvasRef.current?.getContext('2d') ?? null;
 
     const frame = () => {
       if (disposed) return;
       const now = performance.now();
+      const dt = Math.min(0.05, Math.max(0.004, (now - lastTick) / 1000));
+      lastTick = now;
       const elapsed = Math.max(0, now - mountTimeRef.current);
       const curLoad = loadProgressRef.current;
+      const verified = verifySplashAssetSafety(curLoad);
       const isReady = isSplashReadyToComplete(
         elapsed,
         SPLASH_MIN_DURATION_MS,
         curLoad.allLoaded,
         curLoad.ratio,
+        curLoad,
       );
-      if (isReady || now - lastUiUpdate >= 100) {
-        lastUiUpdate = now;
-        setElapsedMs(elapsed);
+      const targetEval = evaluateSplashProgress(
+        elapsed,
+        SPLASH_MIN_DURATION_MS,
+        curLoad.allLoaded,
+        curLoad.ratio,
+        verified,
+      );
+
+      const targetRatio = isReady ? 1 : Math.min(0.99, targetEval.displayRatio);
+      const damp = 1 - Math.exp(-(isReady ? 14 : 7.5) * dt);
+      const interpolated =
+        smoothRatioRef.current + (targetRatio - smoothRatioRef.current) * damp;
+      const nextSmooth = isReady && interpolated >= 0.996
+        ? 1
+        : Math.max(smoothRatioRef.current, Math.min(targetRatio, interpolated));
+      smoothRatioRef.current = isReady ? nextSmooth : Math.min(0.99, nextSmooth);
+
+      const visualComplete = isReady && smoothRatioRef.current >= 0.998;
+      const nextPct = visualComplete
+        ? 100
+        : Math.min(99, Math.round(smoothRatioRef.current * 100));
+
+      if (
+        visualComplete ||
+        nextPct !== lastCommittedPercent ||
+        Math.abs(smoothRatioRef.current - lastCommittedRatio) >= 0.004 ||
+        now - lastCommitTime >= 60
+      ) {
+        lastCommitTime = now;
+        lastCommittedRatio = smoothRatioRef.current;
+        lastCommittedPercent = nextPct;
+        setSmoothRatio(smoothRatioRef.current);
+        if (visualComplete) {
+          setVisualReady(true);
+        }
       }
 
       if (now - lastDraw >= 32) {
         lastDraw = now;
         const seismoCanvas = seismoCanvasRef.current;
         const t = elapsed / 1000;
-        const envelope = isReady
-          ? 0.08
+        const envelope = visualComplete
+          ? 0.07
           : t < 1.1
             ? 0.3 + Math.sin(t * 2.5) * 0.14
             : t < 2.8
@@ -116,9 +158,9 @@ export default function SplashScreen({
           ctx.lineTo(w, mid);
           ctx.stroke();
 
-          const peak = !isReady && t >= 1.1 && t <= 2.9;
+          const peak = !visualComplete && t >= 1.1 && t <= 2.9;
           const palette = getSemanticAlertPalette(colorblindModeRef.current);
-          ctx.strokeStyle = isReady
+          ctx.strokeStyle = visualComplete
             ? palette.splashReady
             : peak
               ? palette.splashPeak
@@ -136,7 +178,7 @@ export default function SplashScreen({
         }
       }
 
-      if (!finishedRef.current && isReady) {
+      if (!finishedRef.current && visualComplete) {
         finishedRef.current = true;
         doneTimer = window.setTimeout(() => {
           if (disposed) return;
@@ -144,18 +186,18 @@ export default function SplashScreen({
           fadeTimer = window.setTimeout(() => {
             if (disposed) return;
             onCompleteRef.current();
-          }, 420);
-        }, 140);
+          }, SPLASH_FADEOUT_MS);
+        }, SPLASH_READY_SETTLE_MS);
         return;
       }
 
-      timerId = window.setTimeout(frame, 40);
+      rafId = window.requestAnimationFrame(frame);
     };
 
-    frame();
+    rafId = window.requestAnimationFrame(frame);
     return () => {
       disposed = true;
-      window.clearTimeout(timerId);
+      window.cancelAnimationFrame(rafId);
       window.clearTimeout(fadeTimer);
       window.clearTimeout(doneTimer);
     };
@@ -169,7 +211,7 @@ export default function SplashScreen({
         ? SCHOOL_SLOTS_SHORT
         : FLOORS_SHORT;
 
-  const activeFloorIndex = readyToFinish
+  const activeFloorIndex = visualReady
     ? stageSlots.length
     : Math.min(stageSlots.length - 1, Math.floor(displayRatio * stageSlots.length));
 
@@ -185,25 +227,36 @@ export default function SplashScreen({
     (loadProgress.propsTotal ?? 0) > 0
       ? ` (${loadProgress.propsLoaded ?? 0}/${loadProgress.propsTotal})`
       : '';
-  const statusText = readyToFinish
-    ? 'Siap'
+  const statusText = visualReady
+    ? 'Semua aset 3D siap'
     : !loadProgress.stages.structure
-      ? 'Memuat area...'
+      ? 'Memuat struktur & shader 3D...'
       : !loadProgress.stages.characters
-        ? `Memuat karakter${charsCounter}...`
+        ? `Memuat model karakter${charsCounter}...`
         : !loadProgress.stages.environment
-          ? `Memuat pencahayaan${envCounter}...`
+          ? `Memuat pencahayaan & tekstur${envCounter}...`
           : !loadProgress.stages.props
-            ? `Memuat objek${propsCounter}...`
-            : 'Hampir siap...';
+            ? `Memuat properti gedung${propsCounter}...`
+            : safetyVerified
+              ? 'Menyiapkan simulasi...'
+              : 'Memverifikasi kelengkapan aset 3D...';
 
   return (
     <div
       data-testid="splash-screen"
-      aria-busy={!readyToFinish}
+      data-all-loaded={loadProgress.allLoaded ? 'true' : 'false'}
+      data-safety-verified={safetyVerified ? 'true' : 'false'}
+      data-loaded-ratio={loadProgress.ratio.toFixed(2)}
+      data-display-percent={String(displayPercent)}
+      data-fading-out={fadingOut ? 'true' : 'false'}
+      data-chars-progress={`${loadProgress.charsLoaded ?? 0}/${loadProgress.charsTotal ?? 0}`}
+      data-props-progress={`${loadProgress.propsLoaded ?? 0}/${loadProgress.propsTotal ?? 0}`}
+      aria-busy={!visualReady}
       aria-label="Memuat Simulasi Gempa Kuat"
-      className={`fixed inset-0 z-50 flex items-center justify-center p-4 transition-opacity duration-400 ${
-        fadingOut ? 'opacity-0 pointer-events-none' : 'opacity-100 pointer-events-auto'
+      className={`fixed inset-0 z-50 flex items-center justify-center p-4 transition-all duration-500 ease-out ${
+        fadingOut
+          ? 'opacity-0 scale-[0.985] pointer-events-none'
+          : 'opacity-100 scale-100 pointer-events-auto'
       }`}
       style={{
         background: 'radial-gradient(circle at 50% 40%, #0f3563 0%, #07162c 58%, #040c18 100%)',
@@ -289,26 +342,38 @@ export default function SplashScreen({
         {/* Progress Bar & Status */}
         <div className="w-full flex flex-col gap-1.5">
           <div
-            className="k3-recess h-2.5 w-full rounded-full overflow-hidden p-0.5"
+            className="k3-recess h-3 w-full rounded-full overflow-hidden p-0.5"
             role="progressbar"
             aria-valuemin={0}
             aria-valuemax={100}
-            aria-valuenow={percent}
+            aria-valuenow={displayPercent}
+            aria-valuetext={`${displayPercent}% - ${statusText}`}
           >
             <div
-              className="h-full rounded-full origin-left transition-transform duration-150 ease-out"
+              className={`h-full rounded-full origin-left transition-[background,box-shadow] duration-300 ${
+                visualReady ? 'shadow-[0_0_12px_rgba(52,211,153,0.45)]' : ''
+              }`}
               style={{
-                transform: `scaleX(${Math.max(0.03, displayRatio)})`,
-                background: readyToFinish
+                transform: `scaleX(${Math.max(0.02, displayRatio)})`,
+                background: visualReady
                   ? 'linear-gradient(90deg, #10b981 0%, #34d399 100%)'
                   : 'linear-gradient(90deg, #38bdf8 0%, #f59e0b 65%, #34d399 100%)',
               }}
             />
           </div>
           <div className="flex items-center justify-between gap-2 text-[11px] text-[#cbd5e1]">
-            <span className="truncate">{statusText}</span>
-            <span className="font-mono-num font-bold text-[#F5A623] shrink-0">
-              {percent}%
+            <span className="flex items-center gap-1.5 truncate">
+              {visualReady && (
+                <ShieldCheck className="w-3.5 h-3.5 text-[#34d399] shrink-0" aria-hidden="true" />
+              )}
+              <span className="truncate">{statusText}</span>
+            </span>
+            <span
+              className={`font-mono-num font-bold tabular-nums shrink-0 transition-colors duration-300 ${
+                visualReady ? 'text-[#34d399]' : 'text-[#F5A623]'
+              }`}
+            >
+              {displayPercent}%
             </span>
           </div>
         </div>

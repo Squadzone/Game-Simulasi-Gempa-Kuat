@@ -22,6 +22,7 @@ import {
 } from '../utils/polyHavenLoader';
 import shelterTentCanvasUrl from '../assets/images/shelter_tent_canvas_1798781852767.jpg';
 import mcbBreakerPanelUrl from '../assets/images/mcb_breaker_panel_1798781846233.jpg';
+import { createTasSiagaBackpack } from './tasSiagaModel';
 
 export interface TsunamiOceanHandle {
   mesh: THREE.Mesh;
@@ -126,7 +127,7 @@ function createSprayTexture(): THREE.CanvasTexture {
  * Real-time GLSL ocean + receding drawback + approaching/breaking tsunami wave shader.
  */
 function createTsunamiOcean(isMobile = false): TsunamiOceanHandle {
-  const geom = new THREE.PlaneGeometry(240, 325, isMobile ? 64 : 92, isMobile ? 96 : 132);
+  const geom = new THREE.PlaneGeometry(240, 325, isMobile ? 52 : 72, isMobile ? 76 : 104);
   geom.rotateX(-Math.PI / 2);
   // Center spans z = -182 .. +143
   geom.translate(0, 0, -19.5);
@@ -288,7 +289,7 @@ function createTsunamiOcean(isMobile = false): TsunamiOceanHandle {
   mesh.renderOrder = 2;
 
   // Dynamic crest spray particles riding the tsunami wall
-  const sprayCount = isMobile ? 100 : 180;
+  const sprayCount = isMobile ? 80 : 130;
   const sprayPositions = new Float32Array(sprayCount * 3);
   const spraySeeds = new Float32Array(sprayCount);
   const rng = makeSeededRng(707);
@@ -704,10 +705,11 @@ export function buildTsunamiWorld(
   const isMobile = Boolean(options.isMobile);
   const allowShadows = false;
   const group = new THREE.Group();
-  const maxAniso = isMobile ? Math.min(2, renderer.capabilities.getMaxAnisotropy()) : Math.min(4, renderer.capabilities.getMaxAnisotropy());
+  const maxAniso = isMobile ? 1 : Math.min(2, renderer.capabilities.getMaxAnisotropy());
   let isDisposed = false;
   const ownGeos: THREE.BufferGeometry[] = [];
   const ownMats: THREE.Material[] = [];
+  const ownTexs: THREE.Texture[] = [];
   const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
     ownGeos.push(g);
     return g;
@@ -716,9 +718,13 @@ export function buildTsunamiWorld(
     ownMats.push(m);
     return m;
   };
+  const trackTex = <T extends THREE.Texture>(t: T): T => {
+    ownTexs.push(t);
+    return t;
+  };
 
   // 1. Heightfield terrain mesh (x: -88..88, z: -180..180)
-  const terrainGeo = new THREE.PlaneGeometry(176, 360, isMobile ? 56 : 76, isMobile ? 108 : 150);
+  const terrainGeo = new THREE.PlaneGeometry(176, 360, isMobile ? 48 : 64, isMobile ? 92 : 124);
   terrainGeo.rotateX(-Math.PI / 2);
   const posAttr = terrainGeo.getAttribute('position') as THREE.BufferAttribute;
   const colors = new Float32Array(posAttr.count * 3);
@@ -1252,9 +1258,6 @@ export function buildTsunamiWorld(
       emissiveIntensity: 0.45,
     }),
   );
-  const protoBagMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0xea580c, roughness: 0.62, metalness: 0.08 }),
-  );
   const protoBagTrimMat = trackMat(
     new THREE.MeshStandardMaterial({ color: 0xfef08a, roughness: 0.45, metalness: 0.1 }),
   );
@@ -1325,17 +1328,18 @@ export function buildTsunamiWorld(
       crate.position.y = 0.21;
       const bagGroup = new THREE.Group();
       bagGroup.position.y = 0.42;
-      const body = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.56, 0.66, 0.36)), protoBagMat);
-      body.position.y = 0.34;
-      const pocket = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.4, 0.28, 0.12)), protoBagTrimMat);
-      pocket.position.set(0, 0.24, -0.22);
-      const strapL = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.08, 0.52, 0.08)), protoRadioMat);
-      strapL.position.set(-0.16, 0.36, 0.2);
-      const strapR = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.08, 0.52, 0.08)), protoRadioMat);
-      strapR.position.set(0.16, 0.36, 0.2);
+      const tasPack = createTasSiagaBackpack({
+        scale: 1.18,
+        castShadow: false,
+        receiveShadow: true,
+        trackGeo,
+        trackMat,
+        trackTex,
+      });
+      tasPack.rotation.y = Math.PI * 0.85;
       const badge = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.09, 10, 10)), ledMat);
-      badge.position.set(0, 0.84, 0);
-      bagGroup.add(body, pocket, strapL, strapR, badge);
+      badge.position.set(0, 1.02, 0);
+      bagGroup.add(tasPack, badge);
       sg.add(crate, bagGroup);
       partPivot = bagGroup;
     } else if (st.visualType === 'gas_valve') {
@@ -1954,13 +1958,23 @@ export function buildTsunamiWorld(
 
   // Async loader for local optimized Poly Haven PBR textures & Meshopt GLB models
   const loadAsyncAssets = async (onProgress?: (loaded: number, total: number) => void) => {
-    const total = 11;
+    const singleProps: Array<[string, number, number, number, number, boolean?]> = [
+      ['painted_wooden_bench', -8.8, 19.5, 0.0, 1.65],
+      ['painted_wooden_bench', 8.8, 19.5, 0.0, 1.65],
+      ['wooden_crate_01', 12, 16, 0.4, 0.95],
+      ['dead_tree_trunk', -19, 4.5, 0.9, 3.4],
+      ['concrete_road_barrier', -5.8, 35.0, 0.15, 2.2],
+      ['fire_hydrant', 5.8, 34.8, 0, 1.0],
+      ['boulder_01', 18, 6.2, 0.7, 2.2],
+    ];
+    const total = 5 + 5 + singleProps.length + 2;
     let done = 0;
     const tick = () => {
       if (isDisposed) return;
       done += 1;
       onProgress?.(done, total);
     };
+    onProgress?.(0, total);
 
     const [sandMaps, grassMaps, wallMaps, roofMaps, woodMaps] = await Promise.all([
       loadCoastalPolyHavenTexture('beachSand', maxAniso).finally(tick),
@@ -2113,19 +2127,10 @@ export function buildTsunamiWorld(
 
     // Single hero props along beach boardwalk & road shoulders (never blocking roads)
     let crateTopY = getTsunamiTerrainHeight(12, 16) + 0.65;
-    const singleProps: Array<[string, number, number, number, number, boolean?]> = [
-      ['painted_wooden_bench', -8.8, 19.5, 0.0, 1.65],
-      ['painted_wooden_bench', 8.8, 19.5, 0.0, 1.65],
-      ['wooden_crate_01', 12, 16, 0.4, 0.95],
-      ['dead_tree_trunk', -19, 4.5, 0.9, 3.4],
-      ['concrete_road_barrier', -5.8, 35.0, 0.15, 2.2],
-      ['fire_hydrant', 5.8, 34.8, 0, 1.0],
-      ['boulder_01', 18, 6.2, 0.7, 2.2],
-    ];
     await Promise.all(
       singleProps.map(async ([id, x, z, rotY, sz]) => {
         try {
-          const obj = await loadPolyHavenModel(id, 40000, 'normal');
+          const obj = await loadPolyHavenModel(id, 20000, 'normal');
           if (isDisposed || !obj) return;
           const clone = obj.clone(true);
           const box = new THREE.Box3().setFromObject(clone);
@@ -2145,12 +2150,14 @@ export function buildTsunamiWorld(
           group.add(clone);
         } catch {
           // ignore optional prop
+        } finally {
+          tick();
         }
       }),
     );
 
     try {
-      const megaObj = await loadPolyHavenModel('Megaphone_01', 40000, 'normal');
+      const megaObj = await loadPolyHavenModel('Megaphone_01', 20000, 'normal');
       if (!isDisposed && megaObj) {
         const clone = megaObj.clone(true);
         const box = new THREE.Box3().setFromObject(clone);
@@ -2166,11 +2173,13 @@ export function buildTsunamiWorld(
       }
     } catch {
       // ignore optional prop
+    } finally {
+      tick();
     }
 
     // Upgrade medkit boxes with cached local Poly Haven medical_box.glb
     try {
-      const medObj = await loadPolyHavenModel('medical_box', 40000, 'normal');
+      const medObj = await loadPolyHavenModel('medical_box', 20000, 'normal');
       if (!isDisposed && medObj) {
         for (const mk of TSUNAMI_MEDKITS) {
           const mg = medkitGroups.get(mk.id);
@@ -2190,8 +2199,9 @@ export function buildTsunamiWorld(
       }
     } catch {
       // ignore optional prop
+    } finally {
+      tick();
     }
-    tick();
   };
 
   const dispose = () => {
@@ -2208,6 +2218,7 @@ export function buildTsunamiWorld(
     tesScaleTex.dispose();
     for (const g of ownGeos) g.dispose();
     for (const m of ownMats) m.dispose();
+    for (const t of ownTexs) t.dispose();
     for (const inst of createdInstancedMeshes) {
       group.remove(inst);
       // Only release InstancedMesh instanceMatrix GPU buffer; never dispose shared cached Poly Haven geometry/material!

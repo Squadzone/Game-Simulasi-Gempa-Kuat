@@ -6,11 +6,152 @@ import {
 } from './audioEngine';
 import { ContextSfxBank, type SfxSampleKey } from './sfxSampleLoader';
 
+export interface TsunamiRumbleParams {
+  subOscHz: number;
+  bodyOscHz: number;
+  oscGain: number;
+  oscCutoffHz: number;
+  roarGain: number;
+  roarCutoffHz: number;
+  pulseMul: number;
+}
+
+export interface TsunamiSirenParams {
+  active: boolean;
+  primaryHz: number;
+  subOctaveHz: number;
+  filterHz: number;
+  synthGain: number;
+  sampleGain: number;
+  sweepPhase: number;
+}
+
+/**
+ * Pure helper mapping tsunami earthquake shaking + approaching ocean wall into
+ * dual sub-bass oscillator & roar filter parameters.
+ */
+export function computeTsunamiRumbleParams(
+  magnitude: number,
+  quakeIntensity: number,
+  phase: string,
+  waveHeightM: number,
+  timeSec: number,
+): TsunamiRumbleParams {
+  const safeTime = Math.max(0, Number.isFinite(timeSec) ? timeSec : 0);
+  const safeWaveH = Math.max(0, Number.isFinite(waveHeightM) ? waveHeightM : 0);
+  const quakeRumble = computeMagnitudeRumbleParams(magnitude, quakeIntensity);
+
+  const waveFactor =
+    phase === 'inundation'
+      ? 1.0
+      : phase === 'approaching'
+        ? Math.min(0.95, 0.25 + safeWaveH * 0.045)
+        : 0;
+
+  const pulseMul =
+    0.84 + 0.16 * Math.sin(safeTime * quakeRumble.tectonicPulseHz * Math.PI * 2);
+  const subOscHz = Math.max(
+    16,
+    quakeIntensity > 0.08 ? quakeRumble.subHarmonicHz : 22 + waveFactor * 6,
+  );
+  const bodyOscHz = Math.max(
+    28,
+    quakeIntensity > 0.08 ? quakeRumble.freqB : 38 + waveFactor * 10,
+  );
+  const oscGain = Math.min(
+    0.46,
+    Math.max(
+      quakeRumble.subHarmonicGain * 0.85 + quakeRumble.oscGain * 0.35,
+      waveFactor * 0.24,
+    ) * pulseMul,
+  );
+  const oscCutoffHz = Math.max(
+    44,
+    Math.max(quakeRumble.deepCutoffHz * 1.15, 58 + waveFactor * 48),
+  );
+  const roarGain = Math.min(
+    0.52,
+    Math.max(
+      quakeRumble.brownGain * 0.72 + quakeRumble.deepGain * 0.22,
+      phase === 'approaching' ? 0.16 + Math.min(0.3, safeWaveH * 0.02) : 0,
+      phase === 'inundation' ? 0.46 : 0,
+    ),
+  );
+  const roarCutoffHz =
+    phase === 'inundation'
+      ? 220
+      : quakeIntensity > 0.18
+        ? quakeRumble.brownCutoffHz * 0.88
+        : 145 + waveFactor * 65;
+
+  return {
+    subOscHz,
+    bodyOscHz,
+    oscGain,
+    oscCutoffHz,
+    roarGain,
+    roarCutoffHz,
+    pulseMul,
+  };
+}
+
+/**
+ * Pure helper synthesizing authentic coastal INA-TEWS warning siren sweeps:
+ * deep dual-octave horn modulation whose cadence & fullness intensify as tsunami approaches.
+ */
+export function computeTsunamiSirenParams(
+  sirenActive: boolean,
+  phase: string,
+  timeSec: number,
+  waveDistanceM = 400,
+): TsunamiSirenParams {
+  if (!sirenActive) {
+    return {
+      active: false,
+      primaryHz: 390,
+      subOctaveHz: 195,
+      filterHz: 1200,
+      synthGain: 0,
+      sampleGain: 0,
+      sweepPhase: 0,
+    };
+  }
+  const safeTime = Math.max(0, Number.isFinite(timeSec) ? timeSec : 0);
+  const safeDist = Math.max(0, Number.isFinite(waveDistanceM) ? waveDistanceM : 400);
+  const proximity = Math.max(0, Math.min(1, 1 - safeDist / 520));
+  const urgent = phase === 'approaching' || phase === 'inundation' || proximity > 0.55;
+
+  const cycleHz = urgent ? 0.23 : 0.16;
+  const rawMod = 0.5 - 0.5 * Math.cos(safeTime * cycleHz * Math.PI * 2);
+  // Smooth bell-shaped horn sweep with brief lingering peak
+  const sweepPhase = Math.pow(Math.max(0, Math.min(1, rawMod)), 0.85);
+
+  const primaryHz = 365 + sweepPhase * (urgent ? 315 : 265);
+  const subOctaveHz = primaryHz * 0.5;
+  const filterHz = 980 + sweepPhase * 680 + proximity * 260;
+
+  const swellEnv = 0.55 + 0.45 * sweepPhase;
+  const synthGain = (urgent ? 0.105 : 0.082) * swellEnv * (0.9 + proximity * 0.22);
+  const sampleGain = (urgent ? 0.22 : 0.18) * (0.92 + proximity * 0.15);
+
+  return {
+    active: true,
+    primaryHz,
+    subOctaveHz,
+    filterHz,
+    synthGain,
+    sampleGain,
+    sweepPhase,
+  };
+}
+
 /**
  * Hybrid Web Audio + natural acoustic MP3 soundscape for Tsunami Evacuation mode.
  */
 export class TsunamiAudioEngine {
   private ctx: AudioContext | null = null;
+  private masterGain: GainNode | null = null;
+  private masterCompressor: DynamicsCompressorNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private surfSrc: AudioBufferSourceNode | null = null;
   private roarSrc: AudioBufferSourceNode | null = null;
@@ -18,8 +159,16 @@ export class TsunamiAudioEngine {
   private surfFilter: BiquadFilterNode | null = null;
   private roarGain: GainNode | null = null;
   private roarFilter: BiquadFilterNode | null = null;
+  private quakeSubOsc: OscillatorNode | null = null;
+  private quakeBodyOsc: OscillatorNode | null = null;
+  private quakeOscFilter: BiquadFilterNode | null = null;
+  private quakeOscGain: GainNode | null = null;
   private sirenLoopSrc: AudioBufferSourceNode | null = null;
   private sirenGain: GainNode | null = null;
+  private sirenHornOscA: OscillatorNode | null = null;
+  private sirenHornSubOsc: OscillatorNode | null = null;
+  private sirenHornFilter: BiquadFilterNode | null = null;
+  private sirenHornGain: GainNode | null = null;
   private sfxBank = new ContextSfxBank();
   private muted = false;
   private paused = false;
@@ -64,6 +213,23 @@ export class TsunamiAudioEngine {
       const ctx = new AudioCtx();
       this.ctx = ctx;
 
+      const masterGain = ctx.createGain();
+      masterGain.gain.value = this.muted ? 0 : 0.92;
+      if (typeof ctx.createDynamicsCompressor === 'function') {
+        const comp = ctx.createDynamicsCompressor();
+        comp.threshold.value = -13;
+        comp.knee.value = 16;
+        comp.ratio.value = 4;
+        comp.attack.value = 0.008;
+        comp.release.value = 0.22;
+        masterGain.connect(comp);
+        comp.connect(ctx.destination);
+        this.masterCompressor = comp;
+      } else {
+        masterGain.connect(ctx.destination);
+      }
+      this.masterGain = masterGain;
+
       // 3s brown-ish ocean noise buffer
       const len = ctx.sampleRate * 3;
       const buf = ctx.createBuffer(1, len, ctx.sampleRate);
@@ -85,13 +251,13 @@ export class TsunamiAudioEngine {
       surfFilter.frequency.value = 320;
       const surfGain = ctx.createGain();
       surfGain.gain.value = 0.0;
-      surfSrc.connect(surfFilter).connect(surfGain).connect(ctx.destination);
+      surfSrc.connect(surfFilter).connect(surfGain).connect(masterGain);
       surfSrc.start();
       this.surfSrc = surfSrc;
       this.surfFilter = surfFilter;
       this.surfGain = surfGain;
 
-      // Deep wave roar / quake rumble channel
+      // Deep wave roar / quake rumble noise channel
       const roarSrc = ctx.createBufferSource();
       roarSrc.buffer = buf;
       roarSrc.loop = true;
@@ -100,17 +266,64 @@ export class TsunamiAudioEngine {
       roarFilter.frequency.value = 110;
       const roarGain = ctx.createGain();
       roarGain.gain.value = 0.0;
-      roarSrc.connect(roarFilter).connect(roarGain).connect(ctx.destination);
+      roarSrc.connect(roarFilter).connect(roarGain).connect(masterGain);
       roarSrc.start();
       this.roarSrc = roarSrc;
       this.roarFilter = roarFilter;
       this.roarGain = roarGain;
 
-      // Coastal warning siren bus (fed by looping sfxCoastalSiren.mp3)
+      // Deep dual tectonic/tsunami sub-bass oscillators
+      const quakeSubOsc = ctx.createOscillator();
+      quakeSubOsc.type = 'sine';
+      quakeSubOsc.frequency.value = 21;
+      const quakeBodyOsc = ctx.createOscillator();
+      quakeBodyOsc.type = 'triangle';
+      quakeBodyOsc.frequency.value = 36;
+      const quakeOscFilter = ctx.createBiquadFilter();
+      quakeOscFilter.type = 'lowpass';
+      quakeOscFilter.frequency.value = 68;
+      quakeOscFilter.Q.value = 1.6;
+      const quakeOscGain = ctx.createGain();
+      quakeOscGain.gain.value = 0.0;
+      quakeSubOsc.connect(quakeOscFilter);
+      quakeBodyOsc.connect(quakeOscFilter);
+      quakeOscFilter.connect(quakeOscGain);
+      quakeOscGain.connect(masterGain);
+      quakeSubOsc.start();
+      quakeBodyOsc.start();
+      this.quakeSubOsc = quakeSubOsc;
+      this.quakeBodyOsc = quakeBodyOsc;
+      this.quakeOscFilter = quakeOscFilter;
+      this.quakeOscGain = quakeOscGain;
+
+      // Coastal warning siren bus (MP3 loop + synthetic multi-harmonic horn layer)
       const sirenGain = ctx.createGain();
       sirenGain.gain.value = 0.0;
-      sirenGain.connect(ctx.destination);
+      sirenGain.connect(masterGain);
       this.sirenGain = sirenGain;
+
+      const sirenHornOscA = ctx.createOscillator();
+      sirenHornOscA.type = 'triangle';
+      sirenHornOscA.frequency.value = 420;
+      const sirenHornSubOsc = ctx.createOscillator();
+      sirenHornSubOsc.type = 'triangle';
+      sirenHornSubOsc.frequency.value = 210;
+      const sirenHornFilter = ctx.createBiquadFilter();
+      sirenHornFilter.type = 'lowpass';
+      sirenHornFilter.frequency.value = 1250;
+      sirenHornFilter.Q.value = 1.3;
+      const sirenHornGain = ctx.createGain();
+      sirenHornGain.gain.value = 0.0;
+      sirenHornOscA.connect(sirenHornFilter);
+      sirenHornSubOsc.connect(sirenHornFilter);
+      sirenHornFilter.connect(sirenHornGain);
+      sirenHornGain.connect(masterGain);
+      sirenHornOscA.start();
+      sirenHornSubOsc.start();
+      this.sirenHornOscA = sirenHornOscA;
+      this.sirenHornSubOsc = sirenHornSubOsc;
+      this.sirenHornFilter = sirenHornFilter;
+      this.sirenHornGain = sirenHornGain;
 
       this.active = true;
       this.sfxBank.preload(ctx, [
@@ -128,13 +341,19 @@ export class TsunamiAudioEngine {
 
   public setMuted(muted: boolean): void {
     this.muted = muted;
+    if (this.ctx && this.ctx.state !== 'closed') {
+      const now = this.ctx.currentTime;
+      this.masterGain?.gain.setTargetAtTime(muted ? 0 : 0.92, now, 0.05);
+    }
     if (muted) {
       this.stopSirenLoop();
       if (this.ctx && this.ctx.state !== 'closed') {
         const now = this.ctx.currentTime;
         this.surfGain?.gain.setTargetAtTime(0, now, 0.08);
         this.roarGain?.gain.setTargetAtTime(0, now, 0.08);
+        this.quakeOscGain?.gain.setTargetAtTime(0, now, 0.08);
         this.sirenGain?.gain.setTargetAtTime(0, now, 0.08);
+        this.sirenHornGain?.gain.setTargetAtTime(0, now, 0.08);
       }
     }
   }
@@ -149,7 +368,9 @@ export class TsunamiAudioEngine {
     const now = this.ctx.currentTime;
     this.surfGain?.gain.setTargetAtTime(0, now, 0.08);
     this.roarGain?.gain.setTargetAtTime(0, now, 0.08);
+    this.quakeOscGain?.gain.setTargetAtTime(0, now, 0.08);
     this.sirenGain?.gain.setTargetAtTime(0, now, 0.08);
+    this.sirenHornGain?.gain.setTargetAtTime(0, now, 0.08);
   }
 
   public reset(): void {
@@ -166,8 +387,12 @@ export class TsunamiAudioEngine {
       this.surfGain?.gain.setValueAtTime(0, now);
       this.roarGain?.gain.cancelScheduledValues(now);
       this.roarGain?.gain.setValueAtTime(0, now);
+      this.quakeOscGain?.gain.cancelScheduledValues(now);
+      this.quakeOscGain?.gain.setValueAtTime(0, now);
       this.sirenGain?.gain.cancelScheduledValues(now);
       this.sirenGain?.gain.setValueAtTime(0, now);
+      this.sirenHornGain?.gain.cancelScheduledValues(now);
+      this.sirenHornGain?.gain.setValueAtTime(0, now);
     } catch {
       // ignore
     }
@@ -203,7 +428,9 @@ export class TsunamiAudioEngine {
       this.stopSirenLoop();
       this.surfGain.gain.setTargetAtTime(0, now, 0.12);
       this.roarGain.gain.setTargetAtTime(0, now, 0.12);
+      this.quakeOscGain?.gain.setTargetAtTime(0, now, 0.12);
       this.sirenGain.gain.setTargetAtTime(0, now, 0.12);
+      this.sirenHornGain?.gain.setTargetAtTime(0, now, 0.12);
       return;
     }
     if (this.ctx.state === 'suspended') {
@@ -220,21 +447,27 @@ export class TsunamiAudioEngine {
     this.surfGain.gain.setTargetAtTime(surfVol, now, 0.18);
     this.surfFilter.frequency.setTargetAtTime(surfFreq, now, 0.22);
 
-    // Dynamic rumble for earthquake (scaled by chosen magnitude) & roaring tsunami wall
-    const quakeRumble = computeMagnitudeRumbleParams(magnitude, state.quakeIntensity);
-    const roarLevel = Math.max(
-      quakeRumble.brownGain * 0.65,
-      state.phase === 'approaching' ? 0.16 + Math.min(0.28, state.waveHeightM * 0.018) : 0,
-      state.phase === 'inundation' ? 0.42 : 0,
+    // Dynamic sub-bass & brown noise rumble for earthquake (scaled by magnitude) + roaring tsunami wall
+    const tsunamiRumble = computeTsunamiRumbleParams(
+      magnitude,
+      state.quakeIntensity,
+      state.phase,
+      state.waveHeightM,
+      timeSec,
     );
-    const roarFreq =
-      state.phase === 'inundation'
-        ? 210
-        : state.quakeIntensity > 0.18
-          ? quakeRumble.brownCutoffHz * 0.85
-          : 140;
-    this.roarGain.gain.setTargetAtTime(roarLevel, now, 0.15);
-    this.roarFilter.frequency.setTargetAtTime(roarFreq, now, 0.18);
+    this.roarGain.gain.setTargetAtTime(tsunamiRumble.roarGain, now, 0.15);
+    this.roarFilter.frequency.setTargetAtTime(tsunamiRumble.roarCutoffHz, now, 0.18);
+    if (
+      this.quakeSubOsc &&
+      this.quakeBodyOsc &&
+      this.quakeOscFilter &&
+      this.quakeOscGain
+    ) {
+      this.quakeSubOsc.frequency.setTargetAtTime(tsunamiRumble.subOscHz, now, 0.12);
+      this.quakeBodyOsc.frequency.setTargetAtTime(tsunamiRumble.bodyOscHz, now, 0.12);
+      this.quakeOscFilter.frequency.setTargetAtTime(tsunamiRumble.oscCutoffHz, now, 0.14);
+      this.quakeOscGain.gain.setTargetAtTime(tsunamiRumble.oscGain, now, 0.11);
+    }
 
     // Coastal village timber & corrugated-roof creaks during seismic shaking
     const structFx = computeStructuralStressAudioParams(magnitude, state.quakeIntensity, 'house');
@@ -249,8 +482,15 @@ export class TsunamiAudioEngine {
       this.creakTimer = 0;
     }
 
-    // Coastal warning siren: looping distant atmospheric MP3 horn
-    if (state.sirenActive) {
+    // Coastal early-warning siren: atmospheric MP3 loop layered with deep multi-harmonic horn sweep
+    const waveDistToShore = Math.max(0, -state.waveFrontZ);
+    const sirenParams = computeTsunamiSirenParams(
+      state.sirenActive,
+      state.phase,
+      timeSec,
+      waveDistToShore,
+    );
+    if (sirenParams.active) {
       if (!this.sirenLoopSrc) {
         const buf = this.sfxBank.get('sfxCoastalSiren');
         if (buf) {
@@ -268,9 +508,21 @@ export class TsunamiAudioEngine {
           void this.sfxBank.load(this.ctx, 'sfxCoastalSiren');
         }
       }
-      this.sirenGain.gain.setTargetAtTime(0.18, now, 0.2);
+      this.sirenGain.gain.setTargetAtTime(sirenParams.sampleGain, now, 0.2);
+      if (
+        this.sirenHornOscA &&
+        this.sirenHornSubOsc &&
+        this.sirenHornFilter &&
+        this.sirenHornGain
+      ) {
+        this.sirenHornOscA.frequency.setTargetAtTime(sirenParams.primaryHz, now, 0.08);
+        this.sirenHornSubOsc.frequency.setTargetAtTime(sirenParams.subOctaveHz, now, 0.08);
+        this.sirenHornFilter.frequency.setTargetAtTime(sirenParams.filterHz, now, 0.1);
+        this.sirenHornGain.gain.setTargetAtTime(0, now, 0.05);
+      }
     } else {
       this.sirenGain.gain.setTargetAtTime(0, now, 0.18);
+      this.sirenHornGain?.gain.setTargetAtTime(0, now, 0.05);
       if (this.sirenLoopSrc && this.sirenGain.gain.value < 0.002) {
         try {
           this.sirenLoopSrc.stop();
@@ -482,19 +734,33 @@ export class TsunamiAudioEngine {
     try {
       this.surfSrc?.stop();
       this.roarSrc?.stop();
+      this.quakeSubOsc?.stop();
+      this.quakeBodyOsc?.stop();
+      this.sirenHornOscA?.stop();
+      this.sirenHornSubOsc?.stop();
       this.sirenLoopSrc?.stop();
       void this.ctx?.close().catch(() => {});
     } catch {
       // ignore
     }
     this.sfxBank.clear();
+    this.masterCompressor = null;
+    this.masterGain = null;
     this.ctx = null;
     this.noiseBuffer = null;
     this.surfSrc = null;
     this.roarSrc = null;
     this.surfGain = null;
     this.roarGain = null;
+    this.quakeSubOsc = null;
+    this.quakeBodyOsc = null;
+    this.quakeOscFilter = null;
+    this.quakeOscGain = null;
     this.sirenLoopSrc = null;
     this.sirenGain = null;
+    this.sirenHornOscA = null;
+    this.sirenHornSubOsc = null;
+    this.sirenHornFilter = null;
+    this.sirenHornGain = null;
   }
 }

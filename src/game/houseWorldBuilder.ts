@@ -9,10 +9,10 @@ import {
   HOUSE_STOVE_FIRE_POS,
   HOUSE_TASKS,
   HOUSE_WORLD,
-  TAS_SIAGA_MODEL_URL,
   TAS_SIAGA_POS,
   type HouseLightingMode,
 } from './houseEngine';
+import { createTasSiagaBackpack } from './tasSiagaModel';
 import {
   createProceduralPBR,
   disposePBRSet,
@@ -26,7 +26,7 @@ import tropicalYardGrassUrl from '../assets/images/tropical_yard_grass_179878182
 import wovenQuiltedFabricUrl from '../assets/images/woven_quilted_fabric_1798781828473.jpg';
 import mcbBreakerPanelUrl from '../assets/images/mcb_breaker_panel_1798781846233.jpg';
 
-export const HOUSE_WORLD_PROP_TOTAL = 1 + EMERGENCY_BAG_ITEMS.length;
+export const HOUSE_WORLD_PROP_TOTAL = EMERGENCY_BAG_ITEMS.length;
 
 export interface HouseWorldItemHandle {
   id: string;
@@ -126,11 +126,22 @@ function createHouseSignTex(
 
 export function buildHouseWorld(options?: {
   isMobile?: boolean;
+  onPropQueued?: () => void;
   onPropSettled?: () => void;
 }): HouseWorldHandle {
   const isMobile = Boolean(options?.isMobile);
+  const onPropQueued = options?.onPropQueued;
   const onPropSettled = options?.onPropSettled;
   let disposed = false;
+  const trackQueuedProp = (): (() => void) => {
+    onPropQueued?.();
+    let settled = false;
+    return () => {
+      if (settled || disposed) return;
+      settled = true;
+      onPropSettled?.();
+    };
+  };
   const group = new THREE.Group();
   const geometries: THREE.BufferGeometry[] = [];
   const materials: THREE.Material[] = [];
@@ -171,21 +182,25 @@ export function buildHouseWorld(options?: {
       interiorPropsToShake.push(holder);
     }
 
-    loadPolyHavenModel(opts.assetId, 40000, 'normal').then((loaded) => {
-      if (disposed || !loaded) return;
-      loaded.traverse((child) => {
-        const mesh = child as THREE.Mesh;
-        if (mesh.isMesh) {
-          mesh.castShadow = false;
-          mesh.receiveShadow = true;
+    const settle = trackQueuedProp();
+    loadPolyHavenModel(opts.assetId, 20000, 'normal')
+      .then((loaded) => {
+        if (disposed || !loaded) return;
+        loaded.traverse((child) => {
+          const mesh = child as THREE.Mesh;
+          if (mesh.isMesh) {
+            mesh.castShadow = false;
+            mesh.receiveShadow = true;
+          }
+        });
+        const fitted = fitModelToBox(loaded, opts.w, opts.h, opts.d);
+        if (opts.fallback) {
+          opts.fallback.visible = false;
         }
-      });
-      const fitted = fitModelToBox(loaded, opts.w, opts.h, opts.d);
-      if (opts.fallback) {
-        opts.fallback.visible = false;
-      }
-      holder.add(fitted);
-    });
+        holder.add(fitted);
+      })
+      .catch(() => {})
+      .finally(settle);
     return holder;
   };
 
@@ -200,7 +215,8 @@ export function buildHouseWorld(options?: {
 
   const texLoader = new THREE.TextureLoader();
   const loadBananaTex = (url: string, repeatX: number, repeatY: number): THREE.Texture => {
-    const tex = texLoader.load(url);
+    const settle = trackQueuedProp();
+    const tex = texLoader.load(url, settle, undefined, settle);
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.wrapS = THREE.RepeatWrapping;
     tex.wrapT = THREE.RepeatWrapping;
@@ -417,18 +433,22 @@ export function buildHouseWorld(options?: {
       metalness: 0.06,
     }),
   );
-  void loadCoastalPolyHavenTexture('clayRoof', 4).then((roofMaps) => {
-    if (disposed) {
-      disposePBRSet(roofMaps);
-      return;
-    }
-    pbrSets.push(roofMaps);
-    roofMat.color.setHex(0xffffff);
-    roofMat.map = roofMaps.map;
-    roofMat.normalMap = roofMaps.normalMap;
-    roofMat.roughnessMap = roofMaps.roughnessMap;
-    roofMat.needsUpdate = true;
-  });
+  const settleRoofTex = trackQueuedProp();
+  void loadCoastalPolyHavenTexture('clayRoof', 4)
+    .then((roofMaps) => {
+      if (disposed) {
+        disposePBRSet(roofMaps);
+        return;
+      }
+      pbrSets.push(roofMaps);
+      roofMat.color.setHex(0xffffff);
+      roofMat.map = roofMaps.map;
+      roofMat.normalMap = roofMaps.normalMap;
+      roofMat.roughnessMap = roofMaps.roughnessMap;
+      roofMat.needsUpdate = true;
+    })
+    .catch(() => {})
+    .finally(settleRoofTex);
   const rugFamilyMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0xc29b6f,
@@ -1582,7 +1602,7 @@ export function buildHouseWorld(options?: {
   mcbLed.position.set(-2.92, 1.69, HOUSE_TASKS[1].z + 0.15);
   group.add(mcbLed);
 
-  // 5c. Tas Siaga Bencana Station (Poly Haven vintage_suitcase) at TAS_SIAGA_POS (-1.65, 0, 4.25)
+  // 5c. Tas Siaga Bencana Station (Custom Low-Poly Red Multi-Pocket Backpack with Yellow Trim) at TAS_SIAGA_POS (-1.65, 0, 4.25)
   const bagDropMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0xf59e0b,
@@ -1611,65 +1631,34 @@ export function buildHouseWorld(options?: {
 
   const tasSiagaGroup = new THREE.Group();
   tasSiagaGroup.position.set(TAS_SIAGA_POS.x, 0.04, TAS_SIAGA_POS.z);
-  const bagFallback = new THREE.Group();
-  const bagBody = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(0.48, 0.34, 0.24)),
-    trackMat(new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.62 })),
-  );
-  bagBody.position.y = 0.17;
-  bagFallback.add(bagBody);
-  const bagReflective = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(0.49, 0.06, 0.25)),
-    trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0xfef08a,
-        emissive: 0xf59e0b,
-        emissiveIntensity: 0.55,
-      }),
-    ),
-  );
-  bagReflective.position.y = 0.22;
-  bagFallback.add(bagReflective);
-  tasSiagaGroup.add(bagFallback);
+  const tasBackpack = createTasSiagaBackpack({
+    scale: 1.06,
+    castShadow: !isMobile,
+    receiveShadow: true,
+    trackGeo,
+    trackMat,
+    trackTex: (tex) => {
+      textures.push(tex);
+      return tex;
+    },
+  });
+  tasBackpack.rotation.y = Math.PI * 0.72;
+  tasSiagaGroup.add(tasBackpack);
 
   const bagCrossBadge = new THREE.Group();
-  bagCrossBadge.position.set(0, 0.62, 0);
+  bagCrossBadge.position.set(0, 0.92, 0);
   const crossBack = new THREE.Mesh(
-    trackGeo(new THREE.CylinderGeometry(0.14, 0.14, 0.025, 16)),
+    trackGeo(new THREE.CylinderGeometry(0.13, 0.13, 0.025, 16)),
     trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfef3c7, emissiveIntensity: 0.35 })),
   );
   crossBack.rotation.x = Math.PI / 2;
   bagCrossBadge.add(crossBack);
   const crossMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0xb91c1c, emissiveIntensity: 0.5 }));
-  const crossV = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.055, 0.16, 0.036)), crossMat);
-  const crossH = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.16, 0.055, 0.036)), crossMat);
+  const crossV = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.05, 0.15, 0.036)), crossMat);
+  const crossH = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.15, 0.05, 0.036)), crossMat);
   bagCrossBadge.add(crossV, crossH);
   tasSiagaGroup.add(bagCrossBadge);
   group.add(tasSiagaGroup);
-
-  loadPolyHavenModel(extractAssetIdFromModelUrl(TAS_SIAGA_MODEL_URL), 40000, 'high')
-    .then((sceneRoot) => {
-      if (!sceneRoot || disposed) {
-        if (!disposed) onPropSettled?.();
-        return;
-      }
-      const seated = normalizeAndSeatGLB(sceneRoot, 0.64);
-      seated.rotation.y = Math.PI * 0.18;
-      sceneRoot.traverse((child) => {
-        const mesh = child as THREE.Mesh;
-        if (mesh.isMesh) {
-          mesh.castShadow = !isMobile;
-          mesh.receiveShadow = true;
-        }
-      });
-      bagFallback.visible = false;
-      tasSiagaGroup.add(seated);
-      onPropSettled?.();
-    })
-    .catch((err) => {
-      console.warn('Poly Haven tas siaga model failed, using procedural fallback', err);
-      if (!disposed) onPropSettled?.();
-    });
 
   // 5d. All 10 Emergency Bag Items (Poly Haven GLBs via cached loader) spread cleanly across the house
   const itemHandles = new Map<string, HouseWorldItemHandle>();
@@ -1717,12 +1706,10 @@ export function buildHouseWorld(options?: {
     };
     itemHandles.set(item.id, handle);
 
-    loadPolyHavenModel(extractAssetIdFromModelUrl(item.modelUrl), 40000, 'high')
+    const settleBagItem = trackQueuedProp();
+    loadPolyHavenModel(extractAssetIdFromModelUrl(item.modelUrl), 20000, 'high')
       .then((sceneRoot) => {
-        if (!sceneRoot || disposed) {
-          if (!disposed) onPropSettled?.();
-          return;
-        }
+        if (!sceneRoot || disposed) return;
         const seated = normalizeAndSeatGLB(sceneRoot, item.targetSizeM);
         if (item.rotationY) seated.rotation.y = item.rotationY;
         sceneRoot.traverse((child) => {
@@ -1738,12 +1725,11 @@ export function buildHouseWorld(options?: {
         const handClone = seated.clone(true);
         handClone.scale.multiplyScalar(0.88);
         handle.handMesh = handClone;
-        onPropSettled?.();
       })
       .catch((err) => {
         console.warn(`Poly Haven item model failed for ${item.id}, using procedural fallback`, err);
-        if (!disposed) onPropSettled?.();
-      });
+      })
+      .finally(settleBagItem);
   }
 
   // 5e. Post-quake obstacles, Stove Fire, Poly Haven APAR Extinguisher & Medkit Stations
@@ -1904,12 +1890,16 @@ export function buildHouseWorld(options?: {
   aparGroup.add(aparFallback);
   group.add(aparGroup);
 
-  loadPolyHavenModel('korean_fire_extinguisher_01', 40000, 'normal').then((sceneRoot) => {
-    if (!sceneRoot || disposed) return;
-    const seated = normalizeAndSeatGLB(sceneRoot, 0.58);
-    aparFallback.visible = false;
-    aparGroup.add(seated);
-  });
+  const settleApar = trackQueuedProp();
+  loadPolyHavenModel('korean_fire_extinguisher_01', 20000, 'normal')
+    .then((sceneRoot) => {
+      if (!sceneRoot || disposed) return;
+      const seated = normalizeAndSeatGLB(sceneRoot, 0.58);
+      aparFallback.visible = false;
+      aparGroup.add(seated);
+    })
+    .catch(() => {})
+    .finally(settleApar);
 
   // Poly Haven Medkit Stations for Mode Rumah
   const medkitHandles = new Map<string, THREE.Group>();
@@ -1940,12 +1930,16 @@ export function buildHouseWorld(options?: {
     medkitHandles.set(mk.id, mg);
     group.add(mg);
 
-    loadPolyHavenModel('medical_box', 40000, 'normal').then((sceneRoot) => {
-      if (!sceneRoot || disposed) return;
-      const seated = normalizeAndSeatGLB(sceneRoot, 0.42);
-      mFallback.visible = false;
-      mg.add(seated);
-    });
+    const settleMedkit = trackQueuedProp();
+    loadPolyHavenModel('medical_box', 20000, 'normal')
+      .then((sceneRoot) => {
+        if (!sceneRoot || disposed) return;
+        const seated = normalizeAndSeatGLB(sceneRoot, 0.42);
+        mFallback.visible = false;
+        mg.add(seated);
+      })
+      .catch(() => {})
+      .finally(settleMedkit);
   }
 
   // 6. Outdoor Yard Assembly Zone + Signage + Fence + Backdrop Trees

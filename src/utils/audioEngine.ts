@@ -9,6 +9,9 @@ import { ContextSfxBank, type SfxSampleKey } from './sfxSampleLoader';
 export interface MagnitudeRumbleParams {
   freqA: number;
   freqB: number;
+  subHarmonicHz: number;
+  subHarmonicGain: number;
+  tectonicPulseHz: number;
   lowpassHz: number;
   lowpassQ: number;
   oscGain: number;
@@ -20,7 +23,7 @@ export interface MagnitudeRumbleParams {
 
 /**
  * Pure helper mapping earthquake magnitude (M 0.0 - M 9.1+) and current shaking intensity
- * to Web Audio API oscillator frequencies, low-pass cutoff/Q, and rumble gains.
+ * to Web Audio API oscillator frequencies, sub-harmonic infrasound, low-pass cutoff/Q, and rumble gains.
  */
 export function computeMagnitudeRumbleParams(
   magnitude: number,
@@ -31,28 +34,36 @@ export function computeMagnitudeRumbleParams(
   const magNorm = Math.min(1, safeMag / 9.1);
   const active = safeInt > 0.015;
 
-  // Higher magnitude lowers fundamental sub-bass slightly while opening resonant roar
-  const freqA = 24 + (1 - magNorm) * 14 + safeInt * 12;
-  const freqB = 36 + (1 - magNorm) * 18 + safeInt * 18;
-  const lowpassHz = 58 + magNorm * 110 + safeInt * 95;
-  const lowpassQ = 1.1 + magNorm * 1.9;
+  // Higher magnitude lowers fundamental sub-bass slightly while opening deep tectonic infrasound & roar
+  const freqA = 21 + (1 - magNorm) * 12 + safeInt * 10;
+  const freqB = 33 + (1 - magNorm) * 16 + safeInt * 15;
+  const subHarmonicHz = 16 + (1 - magNorm) * 5 + safeInt * 3;
+  const tectonicPulseHz = 0.85 + magNorm * 0.95 + safeInt * 0.75;
+  const lowpassHz = 56 + magNorm * 112 + safeInt * 96;
+  const lowpassQ = 1.15 + magNorm * 1.95;
   const pwr = safeInt * safeInt;
 
   const oscGain = active
-    ? Math.min(0.62, (0.03 + pwr * 0.34) * (0.55 + magNorm * 0.78))
+    ? Math.min(0.64, (0.035 + pwr * 0.35) * (0.55 + magNorm * 0.78))
+    : 0;
+  const subHarmonicGain = active
+    ? Math.min(0.48, (0.04 + pwr * 0.28) * (0.48 + magNorm * 0.85))
     : 0;
   const brownCutoffHz = 72 + magNorm * 145 + safeInt * 155;
   const brownGain = active
     ? Math.min(0.68, (0.05 + safeInt * 0.46) * (0.52 + magNorm * 0.8))
     : 0;
-  const deepCutoffHz = 46 + magNorm * 38 + safeInt * 42;
+  const deepCutoffHz = 42 + magNorm * 40 + safeInt * 38;
   const deepGain = active
-    ? Math.min(0.58, (0.06 + pwr * 0.38) * (0.5 + magNorm * 0.82))
+    ? Math.min(0.62, (0.07 + pwr * 0.4) * (0.52 + magNorm * 0.84))
     : 0;
 
   return {
     freqA,
     freqB,
+    subHarmonicHz,
+    subHarmonicGain,
+    tectonicPulseHz,
     lowpassHz,
     lowpassQ,
     oscGain,
@@ -498,12 +509,16 @@ export function computeNpcPanicVocalParams(
 export class EarthquakeAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private masterCompressor: DynamicsCompressorNode | null = null;
   private reverbNode: ConvolverNode | null = null;
 
   private rumbleOscA: OscillatorNode | null = null;
   private rumbleOscB: OscillatorNode | null = null;
+  private rumbleSubOsc: OscillatorNode | null = null;
   private rumbleFilter: BiquadFilterNode | null = null;
+  private rumbleSubFilter: BiquadFilterNode | null = null;
   private rumbleOscGain: GainNode | null = null;
+  private rumbleSubGain: GainNode | null = null;
 
   private brownSource: AudioBufferSourceNode | null = null;
   private brownDeepSource: AudioBufferSourceNode | null = null;
@@ -588,7 +603,19 @@ export class EarthquakeAudioEngine {
 
       const master = ctx.createGain();
       master.gain.value = this.muted ? 0 : 0.85;
-      master.connect(ctx.destination);
+      if (typeof ctx.createDynamicsCompressor === 'function') {
+        const comp = ctx.createDynamicsCompressor();
+        comp.threshold.value = -14;
+        comp.knee.value = 16;
+        comp.ratio.value = 4;
+        comp.attack.value = 0.008;
+        comp.release.value = 0.22;
+        master.connect(comp);
+        comp.connect(ctx.destination);
+        this.masterCompressor = comp;
+      } else {
+        master.connect(ctx.destination);
+      }
       this.masterGain = master;
 
       // Short procedural room impulse reverb
@@ -603,14 +630,14 @@ export class EarthquakeAudioEngine {
       // Reusable white noise buffer
       this.noiseBuffer = this.createWhiteNoiseBuffer(ctx, 2.5);
 
-      // Sub-bass earthquake rumble (dual oscillators 34Hz & 51Hz)
+      // Sub-bass earthquake rumble (dual oscillators 28Hz & 44Hz + sub-harmonic infrasound 19Hz)
       const rumbleOscA = ctx.createOscillator();
       rumbleOscA.type = 'sine';
-      rumbleOscA.frequency.value = 34;
+      rumbleOscA.frequency.value = 30;
 
       const rumbleOscB = ctx.createOscillator();
       rumbleOscB.type = 'triangle';
-      rumbleOscB.frequency.value = 51;
+      rumbleOscB.frequency.value = 45;
 
       const rumbleFilter = ctx.createBiquadFilter();
       rumbleFilter.type = 'lowpass';
@@ -627,10 +654,30 @@ export class EarthquakeAudioEngine {
       rumbleOscA.start();
       rumbleOscB.start();
 
+      const rumbleSubOsc = ctx.createOscillator();
+      rumbleSubOsc.type = 'sine';
+      rumbleSubOsc.frequency.value = 19;
+
+      const rumbleSubFilter = ctx.createBiquadFilter();
+      rumbleSubFilter.type = 'lowpass';
+      rumbleSubFilter.frequency.value = 46;
+      rumbleSubFilter.Q.value = 1.2;
+
+      const rumbleSubGain = ctx.createGain();
+      rumbleSubGain.gain.value = 0.0;
+
+      rumbleSubOsc.connect(rumbleSubFilter);
+      rumbleSubFilter.connect(rumbleSubGain);
+      rumbleSubGain.connect(master);
+      rumbleSubOsc.start();
+
       this.rumbleOscA = rumbleOscA;
       this.rumbleOscB = rumbleOscB;
+      this.rumbleSubOsc = rumbleSubOsc;
       this.rumbleFilter = rumbleFilter;
+      this.rumbleSubFilter = rumbleSubFilter;
       this.rumbleOscGain = rumbleOscGain;
+      this.rumbleSubGain = rumbleSubGain;
 
       // Low-pass filtered brown noise for tectonic roar
       const brownBuffer = this.createBrownNoiseBuffer(ctx, 3.0);
@@ -1015,6 +1062,7 @@ export class EarthquakeAudioEngine {
       }
     };
     silenceGain(this.rumbleOscGain);
+    silenceGain(this.rumbleSubGain);
     silenceGain(this.brownNoiseGain);
     silenceGain(this.brownDeepGain);
     silenceGain(this.rattleGain);
@@ -1066,6 +1114,7 @@ export class EarthquakeAudioEngine {
 
     if (!isPlaying || this.paused) {
       this.rumbleOscGain?.gain.setTargetAtTime(0, now, 0.12);
+      this.rumbleSubGain?.gain.setTargetAtTime(0, now, 0.12);
       this.brownNoiseGain?.gain.setTargetAtTime(0, now, 0.12);
       this.brownDeepGain?.gain.setTargetAtTime(0, now, 0.12);
       this.rattleGain?.gain.setTargetAtTime(0, now, 0.12);
@@ -1081,9 +1130,11 @@ export class EarthquakeAudioEngine {
 
     const rumble = computeMagnitudeRumbleParams(magnitude, intensity);
 
-    // Gentle organic drift for sub-bass & brown noise layers
+    // Gentle organic drift + low-frequency tectonic throb modulation
     const organicWave =
       Math.sin(now * 0.73) * 0.5 + Math.cos(now * 1.19) * 0.5;
+    const tectonicPulse =
+      0.82 + 0.18 * Math.sin(now * rumble.tectonicPulseHz * Math.PI * 2);
 
     if (this.rumbleOscA && this.rumbleOscB && this.rumbleOscGain) {
       this.rumbleOscA.frequency.setTargetAtTime(rumble.freqA + organicWave * 2.4, now, 0.09);
@@ -1096,7 +1147,27 @@ export class EarthquakeAudioEngine {
         );
         this.rumbleFilter.Q.setTargetAtTime(rumble.lowpassQ, now, 0.14);
       }
-      this.rumbleOscGain.gain.setTargetAtTime(rumble.oscGain, now, 0.09);
+      this.rumbleOscGain.gain.setTargetAtTime(rumble.oscGain * tectonicPulse, now, 0.09);
+    }
+
+    if (this.rumbleSubOsc && this.rumbleSubGain) {
+      this.rumbleSubOsc.frequency.setTargetAtTime(
+        Math.max(14, rumble.subHarmonicHz + organicWave * 1.4),
+        now,
+        0.1,
+      );
+      if (this.rumbleSubFilter) {
+        this.rumbleSubFilter.frequency.setTargetAtTime(
+          Math.max(36, rumble.deepCutoffHz),
+          now,
+          0.12,
+        );
+      }
+      this.rumbleSubGain.gain.setTargetAtTime(
+        rumble.subHarmonicGain * tectonicPulse,
+        now,
+        0.1,
+      );
     }
 
     if (this.brownNoiseGain && this.brownNoiseFilter) {
@@ -1276,6 +1347,20 @@ export class EarthquakeAudioEngine {
     const safeFreq = Math.max(24, Math.min(95, freqHz));
     const safeGain = Math.max(0.02, Math.min(0.45, gain));
 
+    // Sub-octave structural foundation boom
+    const subFloor = this.ctx.createOscillator();
+    subFloor.type = 'sine';
+    subFloor.frequency.setValueAtTime(Math.max(20, safeFreq * 0.62), now);
+    subFloor.frequency.exponentialRampToValueAtTime(18, now + 0.85);
+    const subFloorGain = this.ctx.createGain();
+    subFloorGain.gain.setValueAtTime(0.001, now);
+    subFloorGain.gain.linearRampToValueAtTime(safeGain * 0.88, now + 0.08);
+    subFloorGain.gain.exponentialRampToValueAtTime(0.001, now + 0.92);
+    subFloor.connect(subFloorGain);
+    this.connectSpatialOutput(subFloorGain, pan * 0.35, false);
+    subFloor.start(now);
+    subFloor.stop(now + 0.95);
+
     // Deep structural slab/frame jolt
     const sub = this.ctx.createOscillator();
     sub.type = 'sine';
@@ -1298,18 +1383,18 @@ export class EarthquakeAudioEngine {
     const lp = this.ctx.createBiquadFilter();
     lp.type = 'lowpass';
     lp.frequency.setValueAtTime(160 + safeFreq * 1.4, now);
-    lp.frequency.exponentialRampToValueAtTime(58, now + 0.78);
-    lp.Q.value = 1.8;
+    lp.frequency.exponentialRampToValueAtTime(52, now + 0.84);
+    lp.Q.value = 1.9;
 
     const nGain = this.ctx.createGain();
     nGain.gain.setValueAtTime(0.001, now);
-    nGain.gain.linearRampToValueAtTime(safeGain * 0.65, now + 0.08);
-    nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.82);
+    nGain.gain.linearRampToValueAtTime(safeGain * 0.7, now + 0.08);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.88);
 
     noise.connect(lp);
     lp.connect(nGain);
     this.connectSpatialOutput(nGain, pan, true);
-    noise.start(now, Math.random() * 1.1, 0.85);
+    noise.start(now, Math.random() * 1.1, 0.9);
   }
 
   public playSpatialCreak(
@@ -2290,6 +2375,7 @@ export class EarthquakeAudioEngine {
       this.humOscB?.stop();
       this.rumbleOscA?.stop();
       this.rumbleOscB?.stop();
+      this.rumbleSubOsc?.stop();
       this.lfoOscA?.stop();
       this.lfoOscB?.stop();
       this.brownSource?.stop();
@@ -2307,6 +2393,7 @@ export class EarthquakeAudioEngine {
     this.sfxBank.clear();
     this.footstepBuffers.clear();
     this.footstepPending.clear();
+    this.masterCompressor = null;
     this.ctx = null;
     this.initialized = false;
   }

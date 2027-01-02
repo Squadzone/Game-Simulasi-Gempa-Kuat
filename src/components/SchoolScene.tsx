@@ -17,12 +17,15 @@ import {
   computeLayeredCameraShake,
 } from '../game/shakeAndDust';
 import {
+  computeAssemblySlotOffset,
+  computeArrivalDecelFactor,
   stepNpcVisualMotion,
   type NpcVisualMotionState,
 } from '../game/npcCrowdMotion';
 import {
   computeHudEmitInterval,
   computeOptimalAnisotropy,
+  createFrameRatePacer,
   disposeSceneResources,
 } from '../game/renderPerf';
 import {
@@ -74,6 +77,7 @@ import {
   type AftershockWarningInfo,
   type AxisBox,
   type FloorId,
+  type FloorPathPoint,
   type GameMode,
   type InteractableNode,
   type MinimapHazardPin,
@@ -129,6 +133,12 @@ import {
   computeCameraPullDampRate,
   dampScalarExp,
 } from '../game/cascadingHazards';
+import {
+  computeTransitionFollowDampRate,
+  createCameraTransitionState,
+  snapCameraTransition,
+  stepCameraTransition,
+} from '../game/cameraTransition';
 import { recordSplitPoint } from '../game/progression';
 import { stepDynamicScatterProp } from '../game/quakeDamageSystem';
 import {
@@ -137,6 +147,10 @@ import {
   type CharacterRig,
   type CharacterRole,
 } from '../game/playerCharacter';
+import {
+  SCHOOL_COURTYARD_CROWD,
+  type AmbientCrowdNpcDef,
+} from '../game/ambientCrowd';
 import {
   EarthquakeAudioEngine,
   type NpcPanicType,
@@ -165,6 +179,7 @@ import {
 } from '../game/sceneTypes';
 import {
   advanceAftershockPreTremorState,
+  clampSchoolPostSeparationDoorBarriers,
   computeScreenProjectionCoords,
   computeVisualHudPostEffects,
   resolveLowObstacleAxisSlide,
@@ -181,6 +196,7 @@ import {
   createPlasterDustEmitter,
   createSceneMaterialKit,
   createTextureWarmupQueue,
+  detectDeviceQuality,
   detectSoftwareWebGL,
   freezeStaticSubtree,
 } from '../utils/webglSceneHelper';
@@ -379,14 +395,13 @@ export default function SchoolScene({
     if (!mount) return;
 
     const isSoftwareGl = detectSoftwareWebGL();
-    const isMobile = Boolean(
-      window.matchMedia?.('(pointer: coarse)').matches || window.innerWidth < 768,
-    );
+    const { tier: deviceTier, profile: qualityProfile, isMobileOrTablet: isMobile } =
+      detectDeviceQuality(isSoftwareGl);
 
     let renderer: THREE.WebGLRenderer;
     try {
       renderer = new THREE.WebGLRenderer({
-        antialias: !isSoftwareGl && !isMobile,
+        antialias: qualityProfile.antialias,
         powerPreference: 'high-performance',
         stencil: false,
         preserveDrawingBuffer: false,
@@ -420,17 +435,16 @@ export default function SchoolScene({
     let studentCharsQueued = false;
     let studentCharsTotal = 0;
     let studentCharsDone = 0;
-    let waitingSecondaryForStudentChars = false;
-    let studentCharsRemaining = 0;
     let progressQueued = false;
     let assetSource: 'procedural' | 'polyhaven' = 'procedural';
 
-    const dprCtrl = createAdaptiveDprController(isSoftwareGl, isMobile);
+    const dprCtrl = createAdaptiveDprController(isSoftwareGl, isMobile, qualityProfile);
     configureMountedWebGLRenderer(renderer, mount, dprCtrl.getInitialDpr());
 
     const maxAnisotropy = computeOptimalAnisotropy({
       isMobile,
       isSoftwareGl,
+      deviceTier,
       deviceMax: renderer.capabilities.getMaxAnisotropy?.() || 1,
     });
 
@@ -444,7 +458,7 @@ export default function SchoolScene({
       (mount.clientWidth || window.innerWidth) /
         Math.max(1, mount.clientHeight || window.innerHeight),
       0.08,
-      isMobile ? 65 : 105,
+      qualityProfile.indoorFar,
     );
 
     const texQueue = createTextureWarmupQueue();
@@ -453,21 +467,25 @@ export default function SchoolScene({
       progressQueued = false;
       const envTotal = matKit.envTotal;
       const envDone = matKit.getEnvDone();
-      const structureReady = firstFrameRendered && loadInitComplete;
+      const texturesReady = isSoftwareGl || texQueue.pendingCount() === 0;
+      const shadersReady = isSoftwareGl || fullSceneCompiled;
+      const structureReady = firstFrameRendered && loadInitComplete && shadersReady;
       const environmentReady = matKit.isEnvQueued() && envDone >= envTotal;
       const propsReady =
         loadInitComplete &&
-        !waitingSecondaryForStudentChars &&
         schoolPropsQueued &&
-        schoolPropsDone >= schoolPropsTotal;
+        schoolPropsDone >= schoolPropsTotal &&
+        texturesReady;
       const charactersReady =
         studentCharsQueued && studentCharsTotal > 0 && studentCharsDone >= studentCharsTotal;
 
       const total =
-        2 + envTotal + Math.max(1, schoolPropsTotal) + Math.max(1, studentCharsTotal);
+        4 + envTotal + Math.max(1, schoolPropsTotal) + Math.max(1, studentCharsTotal);
       const loaded =
         (firstFrameRendered ? 1 : 0) +
         (fontsReady ? 1 : 0) +
+        (texturesReady ? 1 : 0) +
+        (shadersReady ? 1 : 0) +
         Math.min(envDone, envTotal) +
         Math.min(schoolPropsDone, schoolPropsTotal) +
         Math.min(studentCharsDone, studentCharsTotal);
@@ -481,11 +499,13 @@ export default function SchoolScene({
         : 0;
       const weightedRatio = Math.min(
         1,
-        (firstFrameRendered ? 0.05 : 0) +
-          (fontsReady ? 0.03 : 0) +
-          charPart * 0.38 +
+        (firstFrameRendered ? 0.04 : 0) +
+          (fontsReady ? 0.02 : 0) +
+          charPart * 0.36 +
           envPart * 0.16 +
-          propPart * 0.38,
+          propPart * 0.34 +
+          (texturesReady ? 0.04 : 0) +
+          (shadersReady ? 0.04 : 0),
       );
       const allLoaded =
         structureReady &&
@@ -593,12 +613,6 @@ export default function SchoolScene({
 
     const onStudentCharSettled = () => {
       studentCharsDone += 1;
-      studentCharsRemaining = Math.max(0, studentCharsRemaining - 1);
-      if (studentCharsRemaining === 0 && waitingSecondaryForStudentChars) {
-        waitingSecondaryForStudentChars = false;
-        matKit.kickOffEnvironmentAssets();
-        ensureSchoolAssetsQueued();
-      }
       scheduleAssetProgress();
     };
 
@@ -664,28 +678,45 @@ export default function SchoolScene({
       studentNpcRigs.set(def.id, { rig, marker });
     }
 
-    let studentCharsSafetyTimer = 0;
+    // 6 ambient evacuating teachers, staff & student NPCs around exterior school courtyard (counted in preload, separate from 6 classmate counter)
+    const schoolAmbientRigs: Array<{ def: AmbientCrowdNpcDef; rig: CharacterRig; yaw: number }> = [];
+    for (const def of SCHOOL_COURTYARD_CROWD) {
+      const rig = buildPlayerCharacter(
+        mats,
+        false,
+        def.role,
+        onStudentCharSettled,
+        true,
+        def.modelUrl,
+        def.phaseOffset,
+      );
+      rig.root.position.set(def.x, def.y, def.z);
+      rig.root.rotation.y = def.yaw;
+      rig.root.scale.setScalar(def.scale);
+      rig.setVisible(true);
+      scene.add(rig.root);
+      schoolAmbientRigs.push({ def, rig, yaw: def.yaw });
+    }
+    let schoolAmbientQueued = false;
+    function ensureSchoolAmbientLoaded() {
+      if (schoolAmbientQueued || disposed) return;
+      schoolAmbientQueued = true;
+      for (const item of schoolAmbientRigs) item.rig.ensureLoaded();
+    }
+
     const ensureStudentCharsLoaded = () => {
       if (studentCharsQueued) return;
       studentCharsQueued = true;
-      waitingSecondaryForStudentChars = true;
-      const batchCount = 1 + studentNpcRigs.size;
-      studentCharsRemaining += batchCount;
+      const batchCount = 1 + studentNpcRigs.size + schoolAmbientRigs.length;
       studentCharsTotal += batchCount;
       scheduleAssetProgress();
       studentCharacter.ensureLoaded();
       for (const { rig } of studentNpcRigs.values()) rig.ensureLoaded();
-
-      studentCharsSafetyTimer = window.setTimeout(() => {
-        if (!disposed && waitingSecondaryForStudentChars) {
-          waitingSecondaryForStudentChars = false;
-          matKit.kickOffEnvironmentAssets();
-          ensureSchoolAssetsQueued();
-          scheduleAssetProgress();
-        }
-      }, 3500);
+      ensureSchoolAmbientLoaded();
     };
 
+    matKit.kickOffEnvironmentAssets();
+    ensureSchoolAssetsQueued();
     ensureStudentCharsLoaded();
     loadInitComplete = true;
     scheduleAssetProgress();
@@ -817,6 +848,7 @@ export default function SchoolScene({
     let bobPhase = 0;
     let footstepAccum = 0;
     let playerTrail: TrailPoint[] = [];
+    const schoolEvacTrails = new Map<string, { wps: FloorPathPoint[]; cursor: number }>();
 
     let elapsed = 0;
     let totalTime = 0;
@@ -836,7 +868,7 @@ export default function SchoolScene({
     let doorOpenAngle = 0;
     let charYaw = school.spawnPos.yaw;
     let prevCamMode: 'third' | 'first' = cameraModeRef.current;
-    let camModeBlend = cameraModeRef.current === 'first' ? 0 : 1;
+    const camTransition = createCameraTransitionState(cameraModeRef.current, groundY, 'school');
     let camLookSnapped = true;
     let camSnapped = true;
     let hapticCooldown = 0;
@@ -1440,10 +1472,8 @@ export default function SchoolScene({
       camZoom = 1.12;
       const gradeCfg = getStudentGradeConfig(studentGradeRef.current);
       ensureStudentCharsLoaded();
-      if (!waitingSecondaryForStudentChars) {
-        matKit.kickOffEnvironmentAssets();
-        ensureSchoolAssetsQueued();
-      }
+      matKit.kickOffEnvironmentAssets();
+      ensureSchoolAssetsQueued();
 
       keys.clear();
       quizzedFloors = new Set<FloorId>();
@@ -1476,7 +1506,7 @@ export default function SchoolScene({
       crouchToggle = false;
       interactLockedUntilRelease = false;
       lastInteractNodeId = null;
-      camModeBlend = cameraModeRef.current === 'first' ? 0 : 1;
+      snapCameraTransition(camTransition, cameraModeRef.current, groundY, 'school');
       camLookSnapped = true;
       camSnapped = true;
       hapticCooldown = 0;
@@ -1568,6 +1598,7 @@ export default function SchoolScene({
       charYaw = yaw;
       visualGroundY = 0;
       playerTrail = [{ x: playerX, y: 0, z: playerZ }];
+      schoolEvacTrails.clear();
 
       const makeNpc = (
         id: string,
@@ -1991,11 +2022,14 @@ export default function SchoolScene({
     document.addEventListener('pointerlockchange', onPointerLockChange);
     renderer.domElement.addEventListener('mousedown', onPointerDown);
     renderer.domElement.addEventListener('webglcontextlost', onContextLost);
-    renderer.domElement.addEventListener('webglcontextrestored', onContextRestored);
-
-    if (!isSoftwareGl) renderer.compile(scene, camera);
+    try {
+      if (!isSoftwareGl) renderer.compile(scene, camera);
+    } catch {
+      // Safe fallback if driver rejects compile pass
+    }
 
     const afterDrawPacer = createAfterDrawPacer(renderer, () => disposed);
+    const framePacer = createFrameRatePacer(qualityProfile.targetFps);
     let lastTime = performance.now();
     let rafId = 0;
     let softwareStaticRendered = false;
@@ -2007,15 +2041,25 @@ export default function SchoolScene({
       if (disposed) return;
 
       const now = performance.now();
+      const currentMode = modeRef.current;
+      const isBriefing = currentMode === 'playing' && briefingPausedRef.current;
+      const isIdleStatic =
+        currentMode === 'paused' ||
+        currentMode === 'victory' ||
+        currentMode === 'gameover' ||
+        ended ||
+        isBriefing;
+      const activeTargetFps = isIdleStatic ? qualityProfile.idleFps : qualityProfile.targetFps;
+
+      if (!isSoftwareGl && firstFrameRendered && !framePacer.shouldRender(now, activeTargetFps)) {
+        rafId = requestAnimationFrame(tick);
+        return;
+      }
+
       const rawDt = (now - lastTime) / 1000;
       lastTime = now;
       const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
       totalTime += dt;
-
-      dprCtrl.step(rawDt, dt, renderer);
-
-      const currentMode = modeRef.current;
-      const isBriefing = currentMode === 'playing' && briefingPausedRef.current;
       const audioShouldPause =
         currentMode === 'paused' ||
         currentMode === 'victory' ||
@@ -2028,18 +2072,22 @@ export default function SchoolScene({
       }
 
       if (texQueue.pendingCount() > 0 && !isSoftwareGl) {
-        texQueue.flushBatch(renderer, currentMode === 'title' || isBriefing ? 8 : 4);
+        texQueue.flushBatch(renderer, currentMode === 'title' || isBriefing ? 16 : 4);
+        if (texQueue.pendingCount() === 0) {
+          scheduleAssetProgress();
+        }
       }
 
       if (
         !fullSceneCompiled &&
         !isSoftwareGl &&
         loadInitComplete &&
-        !waitingSecondaryForStudentChars &&
         matKit.isEnvQueued() &&
         matKit.getEnvDone() >= matKit.envTotal &&
         schoolPropsQueued &&
         schoolPropsDone >= schoolPropsTotal &&
+        studentCharsQueued &&
+        studentCharsDone >= studentCharsTotal &&
         texQueue.pendingCount() === 0 &&
         (currentMode === 'title' || isBriefing)
       ) {
@@ -2049,6 +2097,7 @@ export default function SchoolScene({
           // Safe fallback if driver rejects compile pass
         }
         fullSceneCompiled = true;
+        scheduleAssetProgress();
       }
 
       if (currentMode === 'title') {
@@ -2396,6 +2445,8 @@ export default function SchoolScene({
               if (injuredTarget) {
                 injuredTarget.hp = Math.min(100, injuredTarget.hp + 38);
                 injuredTarget.status = 'following';
+                const wpsInjured = computeSchoolPathWaypoints(injuredTarget.x, injuredTarget.z, school.assemblyZone);
+                schoolEvacTrails.set(injuredTarget.id, { wps: wpsInjured, cursor: 0 });
                 npcPanicLevels.set(
                   injuredTarget.id,
                   applyPlayerCalmAction(npcPanicLevels.get(injuredTarget.id) ?? 65),
@@ -2436,7 +2487,8 @@ export default function SchoolScene({
                 }
                 tryEmitNpcDialogue(targetNpc, 'rescued', 'high', 4.2);
                 targetNpc.followSlotIndex = followingCount;
-                targetNpc.trailCursor = Math.max(0, playerTrail.length - 1);
+                const wps = computeSchoolPathWaypoints(targetNpc.x, targetNpc.z, school.assemblyZone);
+                schoolEvacTrails.set(targetNpc.id, { wps, cursor: 0 });
                 audio.playNpcRescueChime();
                 actionPulsePose = 'help_npc';
                 actionPulseDur = 0.95;
@@ -2446,7 +2498,7 @@ export default function SchoolScene({
                 recordTimeline(
                   'rescue',
                   `Selamatkan ${targetNpc.name}`,
-                  `${targetNpc.roleLabel} bergabung ke rombongan kelas`,
+                  `${targetNpc.roleLabel} dievakuasi & menuju lapangan sekolah`,
                   1.5,
                 );
               }
@@ -3039,6 +3091,36 @@ export default function SchoolScene({
         }
       }
 
+      // Update ambient exterior school courtyard crowd every frame
+      ensureSchoolAmbientLoaded();
+      for (let ai = 0; ai < schoolAmbientRigs.length; ai++) {
+        const amb = schoolAmbientRigs[ai];
+        const distPlayer = Math.hypot(playerX - amb.def.x, playerZ - amb.def.z);
+        const targetYaw =
+          distPlayer < 6.5
+            ? Math.atan2(-(playerX - amb.def.x), -(playerZ - amb.def.z))
+            : amb.def.yaw + Math.sin(totalTime * 0.42 + amb.def.phaseOffset) * 0.14;
+        amb.yaw = dampAngleRad(amb.yaw, targetYaw, 3.2, dt);
+        amb.rig.root.rotation.y = amb.yaw;
+        amb.rig.update({
+          dt,
+          speed: 0,
+          isMoving: false,
+          stumbling: false,
+          isInjured: false,
+          isCrouching: false,
+          inShelter: false,
+          isHoldingOn: false,
+          isProtectingHead: effectiveIntensity > 0.34 && quake.phase !== 'calm',
+          isPushingDoor: false,
+          breachPulse: totalTime * 1.9 + amb.def.phaseOffset,
+          shakeIntensity: effectiveIntensity * 0.28,
+          trappedPose: 'none',
+          urgency: quake.phase === 'calm' ? 0.18 : 0.45,
+          turnRate: 0,
+        });
+      }
+
       let npcLoopIdx = 0;
       for (const npc of npcs) {
         npcLoopIdx += 1;
@@ -3052,32 +3134,149 @@ export default function SchoolScene({
         let moved = false;
         let actualMovedDist = 0;
         if (isPlayingActive && npc.status !== 'trapped') {
-          if (area === 'courtyard') {
+          const npcInBuilding = npc.x >= -5.0;
+          if (!npcInBuilding) {
             npc.hp = Math.min(100, npc.hp + dt * 2.5);
           }
           const prevNpcStatus = npc.status;
-          const stepRes = stepNpcCompanion3D(
-            npc,
-            playerX,
-            groundY,
-            playerZ,
-            charYaw,
-            false,
-            isProtectingHead || isCrouching,
-            dt,
-            school.walkableZones,
-            activeSolidObstacles,
-            playerTrail,
-            school.assemblyZone,
-          );
+
+          if (aftershockActive && npcInBuilding) {
+            if (isProtectingHead || isCrouching) {
+              npc.status = 'crouching';
+              npc.isProtecting = true;
+            } else {
+              npc.isProtecting = false;
+              npc.hp = Math.max(20, npc.hp - dt * 3.0);
+              if (npc.hp < 50) npc.status = 'injured';
+            }
+          } else {
+            npc.isProtecting = false;
+            if (npc.status === 'crouching') {
+              npc.status = npc.hp >= 40 ? 'following' : 'injured';
+            }
+          }
+
+          if (npc.status === 'crouching') {
+            moved = false;
+            actualMovedDist = 0;
+          } else if (!npcInBuilding) {
+            // Sudah berada di Lapangan Sekolah: berbaris tertib di slot Titik Kumpul
+            const slot = computeAssemblySlotOffset(
+              npc.followSlotIndex,
+              6,
+              1.15,
+              Math.max(1.8, school.assemblyZone.radius - 0.35),
+              npc.followSlotIndex * 1.05 + 0.3,
+            );
+            const targetX = school.assemblyZone.x + slot.x;
+            const targetZ = school.assemblyZone.z + slot.z;
+            const dx = targetX - npc.x;
+            const dz = targetZ - npc.z;
+            const dist = Math.hypot(dx, dz);
+            if (dist <= 0.34) {
+              npc.yaw = dampAngleRad(npc.yaw, slot.faceInwardYaw, 5.0, dt);
+              moved = false;
+              actualMovedDist = 0;
+            } else {
+              const decel = computeArrivalDecelFactor(dist, 2.2, 0.32);
+              const speed = (npc.status === 'injured' ? 2.2 : 3.4) * Math.max(0.28, decel);
+              const step = Math.min(dist, speed * dt);
+              const dirX = dx / dist;
+              const dirZ = dz / dist;
+              const res = resolveWalkablePosition3D(
+                npc.x,
+                npc.y,
+                npc.z,
+                npc.x + dirX * step,
+                npc.z + dirZ * step,
+                0.24,
+                school.walkableZones,
+                activeSolidObstacles,
+              );
+              actualMovedDist = Math.hypot(res.x - npc.x, res.z - npc.z);
+              npc.x = res.x;
+              npc.z = res.z;
+              npc.yaw = dampAngleRad(npc.yaw, Math.atan2(-dirX, -dirZ), 8.0, dt);
+              moved = actualMovedDist > 0.001;
+            }
+          } else {
+            // Masih di dalam gedung sekolah: evakuasi mandiri menyusuri rute kelas/koridor menuju lapangan
+            let trailEntry = schoolEvacTrails.get(npc.id);
+            if (!trailEntry || trailEntry.cursor >= trailEntry.wps.length) {
+              const wps = computeSchoolPathWaypoints(npc.x, npc.z, school.assemblyZone);
+              trailEntry = { wps, cursor: 0 };
+              schoolEvacTrails.set(npc.id, trailEntry);
+            }
+            while (trailEntry.cursor < trailEntry.wps.length - 1) {
+              const wp = trailEntry.wps[trailEntry.cursor];
+              if (Math.hypot(wp.x - npc.x, wp.z - npc.z) < 0.65) {
+                trailEntry.cursor++;
+              } else {
+                break;
+              }
+            }
+            const curWp = trailEntry.wps[trailEntry.cursor] ?? school.assemblyZone;
+            const dx = curWp.x - npc.x;
+            const dz = curWp.z - npc.z;
+            const dist = Math.hypot(dx, dz);
+            if (dist > 0.08) {
+              const speed = (npc.status === 'injured' ? 2.15 : 3.45) * (npc.roleSpeedMult ?? 1);
+              const step = Math.min(dist, speed * dt);
+              const dirX = dx / dist;
+              const dirZ = dz / dist;
+              let res = resolveWalkablePosition3D(
+                npc.x,
+                npc.y,
+                npc.z,
+                npc.x + dirX * step,
+                npc.z + dirZ * step,
+                0.24,
+                school.walkableZones,
+                activeSolidObstacles,
+              );
+              actualMovedDist = Math.hypot(res.x - npc.x, res.z - npc.z);
+              if (actualMovedDist < step * 0.3 && step > 0.008) {
+                const bias: 1 | -1 = npc.followSlotIndex % 2 === 0 ? 1 : -1;
+                for (const ang of [0.52, 1.05, 1.57]) {
+                  const ca = Math.cos(ang * bias);
+                  const sa = Math.sin(ang * bias);
+                  const tx = dirX * ca - dirZ * sa;
+                  const tz = dirX * sa + dirZ * ca;
+                  const cand = resolveWalkablePosition3D(
+                    npc.x,
+                    npc.y,
+                    npc.z,
+                    npc.x + tx * step,
+                    npc.z + tz * step,
+                    0.24,
+                    school.walkableZones,
+                    activeSolidObstacles,
+                  );
+                  const candDist = Math.hypot(cand.x - npc.x, cand.z - npc.z);
+                  if (candDist > actualMovedDist) {
+                    res = cand;
+                    actualMovedDist = candDist;
+                    break;
+                  }
+                }
+              }
+              npc.x = res.x;
+              npc.z = res.z;
+              npc.yaw = dampAngleRad(npc.yaw, Math.atan2(-dirX, -dirZ), 8.0, dt);
+              moved = actualMovedDist > 0.001;
+
+              if (npc.x < -4.8 && !flags.mainDoorOpened) {
+                flags.mainDoorOpened = true;
+              }
+            }
+          }
+
           if (prevNpcStatus !== 'injured' && npc.status === 'injured') {
             const pan = computeSpatialAudioPan(playerX, playerZ, charYaw, npc.x, npc.z);
             const voice = getNpcVoiceProfile(npc.id, true);
             audio.playNpcPanicReaction(voice.gender, 'shout', pan, voice.voiceSeed);
             npcPanicGlobalCooldown = Math.max(npcPanicGlobalCooldown, 1.4);
           }
-          moved = stepRes.moved;
-          actualMovedDist = stepRes.movedDist;
         }
 
         const npcUnderLow = isPointUnderLowHazard(npc.x, npc.z, [school.lowCeilingZone], 0.45);
@@ -3249,8 +3448,17 @@ export default function SchoolScene({
           school.walkableZones,
           activeSolidObstacles,
         );
-        playerX = pClamp.x;
-        playerZ = pClamp.z;
+        const pDoorSafe = clampSchoolPostSeparationDoorBarriers({
+          prevX: playerX,
+          prevZ: playerZ,
+          nextX: pClamp.x,
+          nextZ: pClamp.z,
+          doorBreached,
+          mainDoorOpened: flags.mainDoorOpened,
+          mainExitDoorLineX: school.mainExitDoorLineX,
+        });
+        playerX = pDoorSafe.x;
+        playerZ = pDoorSafe.z;
         for (let i = 0; i < npcs.length; i++) {
           const n = npcs[i];
           if (n.status === 'trapped') continue;
@@ -3580,18 +3788,22 @@ export default function SchoolScene({
         }
       }
 
-      visualGroundY = THREE.MathUtils.damp(visualGroundY, groundY, 20, dt);
       const isThirdPerson = cameraModeRef.current === 'third';
       if (prevCamMode !== cameraModeRef.current) {
         prevCamMode = cameraModeRef.current;
         camLookSnapped = false;
       }
-      const targetBlend = isThirdPerson ? 1 : 0;
-      const isPerspectiveTransitioning = Math.abs(camModeBlend - targetBlend) > 0.015;
-      camModeBlend = camSnapped
-        ? targetBlend
-        : dampScalarExp(camModeBlend, targetBlend, 8.2, dt);
-      const blendT = camModeBlend * camModeBlend * (3 - 2 * camModeBlend);
+      stepCameraTransition(camTransition, {
+        mode: cameraModeRef.current,
+        targetElevationY: groundY,
+        floorKey: 'school',
+        dt,
+        snap: camSnapped,
+        slopeFollowLambda: 20,
+      });
+      visualGroundY = camTransition.cameraElevationY;
+      const isPerspectiveTransitioning = camTransition.isPerspectiveTransitioning;
+      const blendT = camTransition.perspectiveBlend;
       const playerWorldY = visualGroundY + jumpOffsetY;
       studentCharacter.root.position.set(playerX, playerWorldY, playerZ);
 
@@ -3812,13 +4024,16 @@ export default function SchoolScene({
         camSnapped = false;
         camLookSnapped = true;
       } else {
-        const posDamp = isPerspectiveTransitioning ? 10.5 : 13.5;
+        const posDamp = computeTransitionFollowDampRate(
+          isPerspectiveTransitioning,
+          camTransition.floorTransitionActive,
+        );
         _smoothCamPos.lerp(_desiredCamPos, 1 - Math.exp(-posDamp * dt));
         _gSmoothLook.lerp(_lookTarget, 1 - Math.exp(-(camLookSnapped ? 18 : 11.5) * dt));
         camLookSnapped = false;
       }
 
-      if (blendT <= 0.01) {
+      if (blendT <= 0.005) {
         camera.position.set(
           _g1pPos.x + noise.x * holdDamp + layeredShake.offsetX,
           _g1pPos.y + noise.y * holdDamp + layeredShake.offsetY,
@@ -4297,6 +4512,10 @@ export default function SchoolScene({
           softwareStaticRendered = true;
         }
       }
+      if (!isSoftwareGl) {
+        const workMs = performance.now() - now;
+        dprCtrl.step(rawDt, dt, renderer, workMs, activeTargetFps);
+      }
       if (!firstFrameRendered) {
         firstFrameRendered = true;
         scheduleAssetProgress();
@@ -4310,8 +4529,8 @@ export default function SchoolScene({
     return () => {
       disposed = true;
       clearPendingQuizTimers();
+      school.clearAssetTimers();
       cancelAnimationFrame(rafId);
-      window.clearTimeout(studentCharsSafetyTimer);
       afterDrawPacer.clear();
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('keydown', onKeyDown);
@@ -4337,6 +4556,7 @@ export default function SchoolScene({
       matKit.dispose();
       studentCharacter.dispose();
       for (const { rig } of studentNpcRigs.values()) rig.dispose();
+      for (const amb of schoolAmbientRigs) amb.rig.dispose();
       npcMarkerGeo.dispose();
       npcMarkerMatReady.dispose();
       npcMarkerMatInjured.dispose();

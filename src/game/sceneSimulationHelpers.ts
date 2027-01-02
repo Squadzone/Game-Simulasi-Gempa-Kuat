@@ -256,3 +256,75 @@ export function resolveBuildingFloorShortLabel(floor: FloorId): string {
       return 'Lt. 1';
   }
 }
+
+export function clampBuildingPostSeparationDoorBarriers(params: {
+  floor: FloorId;
+  prevX: number;
+  prevZ: number;
+  nextX: number;
+  nextZ: number;
+  doorBreached: boolean;
+  fireExtinguished: boolean;
+  mainDoorOpened: boolean;
+  roomHalfD: number;
+  mainExitDoorLineX: number;
+}): { x: number; z: number } {
+  let x = params.nextX;
+  let z = params.nextZ;
+
+  if (
+    params.floor === 'floor5' &&
+    !params.doorBreached &&
+    params.prevZ <= params.roomHalfD + 0.05 &&
+    z > params.roomHalfD - 0.16
+  ) {
+    z = params.roomHalfD - 0.16;
+  } else if (
+    params.floor === 'floor2' &&
+    !params.fireExtinguished &&
+    Math.abs(z) < 1.15 &&
+    ((params.prevX <= -1.45 && x > -1.75) || (params.prevX >= -1.75 && x < -1.45))
+  ) {
+    x = params.prevX;
+  } else if (
+    params.floor === 'floor1' &&
+    !params.mainDoorOpened &&
+    params.prevX >= params.mainExitDoorLineX &&
+    x < params.mainExitDoorLineX + 0.25
+  ) {
+    x = Math.max(x, params.mainExitDoorLineX + 0.25);
+  }
+
+  return { x, z };
+}
+
+export function clampSchoolPostSeparationDoorBarriers(params: {
+  prevX: number;
+  prevZ: number;
+  nextX: number;
+  nextZ: number;
+  doorBreached: boolean;
+  mainDoorOpened: boolean;
+  mainExitDoorLineX: number;
+}): { x: number; z: number } {
+  let x = params.nextX;
+  let z = params.nextZ;
+
+  if (!params.doorBreached) {
+    if (params.prevX > 18.2 && params.prevX < 19.8 && params.prevZ <= -1.65 && z > -1.98) {
+      z = -1.98;
+    }
+    if (params.prevX >= 15.5 && x < 15.7) {
+      x = 15.7;
+    }
+  }
+  if (
+    !params.mainDoorOpened &&
+    params.prevX >= params.mainExitDoorLineX &&
+    x < params.mainExitDoorLineX + 0.25
+  ) {
+    x = Math.max(x, params.mainExitDoorLineX + 0.25);
+  }
+
+  return { x, z };
+}

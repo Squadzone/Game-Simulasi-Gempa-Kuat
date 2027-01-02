@@ -296,7 +296,7 @@ export type CharacterRole =
   | 'npc_boy'
   | 'npc_girl';
 
-function getRocketboxUrlForRole(role: CharacterRole): string {
+export function getRocketboxUrlForRole(role: CharacterRole): string {
   switch (role) {
     case 'player_child':
     case 'npc_boy':
@@ -308,24 +308,26 @@ function getRocketboxUrlForRole(role: CharacterRole): string {
     case 'npc_it':
       return ROCKETBOX_NPC_URLS.floor4;
     case 'npc_medic':
-      return ROCKETBOX_NPC_URLS.floor3;
+      return ROCKETBOX_NPC_URLS.medic;
     case 'npc_archive':
       return ROCKETBOX_NPC_URLS.floor2;
     case 'npc_lobby':
       return ROCKETBOX_NPC_URLS.floor1;
     case 'npc_tech':
-      return ROCKETBOX_NPC_URLS.male07;
+      return ROCKETBOX_NPC_URLS.tech;
     case 'npc_exec':
+      return ROCKETBOX_NPC_URLS.exec;
     case 'npc_admin':
-      return ROCKETBOX_NPC_URLS.female01;
+      return ROCKETBOX_NPC_URLS.admin;
     case 'npc_noc':
+      return ROCKETBOX_NPC_URLS.noc;
     case 'npc_guest':
       return ROCKETBOX_NPC_URLS.female02;
     case 'npc_patient':
       return ROCKETBOX_NPC_URLS.male03;
     case 'npc_worker':
     default:
-      return ROCKETBOX_NPC_URLS.male08;
+      return ROCKETBOX_NPC_URLS.worker;
   }
 }
 
@@ -931,8 +933,6 @@ export function buildPlayerCharacter(
         loadFailed = true;
         retryCount += 1;
         console.warn(`Failed to load Rocketbox GLB for ${role}, keeping procedural fallback.`, err);
-        // Procedural articulated rig is fully constructed and ready to render
-        markSettled();
         const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
         if (!disposed && !isOffline && retryCount < MAX_AUTO_RETRIES) {
           const delayMs = Math.min(8000, 1500 * retryCount);
@@ -940,6 +940,9 @@ export function buildPlayerCharacter(
             retryTimer = null;
             if (!disposed && !loadSucceeded) ensureLoaded();
           }, delayMs);
+        } else {
+          // Only fall back to settled procedural rig once offline or all auto-retries exhausted
+          markSettled();
         }
       })
       .finally(() => {

@@ -131,12 +131,12 @@ test('tsunami state transitions cover normal, quake, receding, approaching, inun
   );
 });
 
-test('uses all 15 unique Rocketbox NPCs split cleanly into 6 task and 9 crowd', () => {
+test('uses all 26 unique Rocketbox NPCs split cleanly into 6 task and 20 crowd', () => {
   assert.equal(TSUNAMI_TASK_NPCS.length, 6);
-  assert.equal(TSUNAMI_CROWD_NPCS.length, 9);
-  assert.equal(ALL_TSUNAMI_NPCS.length, 15);
+  assert.equal(TSUNAMI_CROWD_NPCS.length, 20);
+  assert.equal(ALL_TSUNAMI_NPCS.length, 26);
   const uniqueUrls = new Set(ALL_TSUNAMI_NPCS.map((n) => n.url));
-  assert.equal(uniqueUrls.size, 15);
+  assert.equal(uniqueUrls.size, 26);
   assert.ok(TSUNAMI_TASK_NPCS.every((n) => n.isTaskNpc));
   assert.ok(TSUNAMI_CROWD_NPCS.every((n) => !n.isTaskNpc));
 });
@@ -180,7 +180,7 @@ test('tsunami quiz bank and scoring logic are consistent', () => {
   assert.equal(fail.safetyRank, 'C');
 });
 
-test('tsunami houses and all 15 NPCs have zero overlaps and clean spacing', () => {
+test('tsunami houses and all 26 NPCs have zero overlaps and clean spacing', () => {
   const colliders = getTsunamiHouseColliders();
   for (let i = 0; i < colliders.length; i++) {
     for (let j = i + 1; j < colliders.length; j++) {
@@ -224,6 +224,7 @@ test('tsunami houses and all 15 NPCs have zero overlaps and clean spacing', () =
       [8.8, 19.5, 'lamp_R'],
       [-8.8, 19.5, 'lamp_L'],
       [15, 19, 'palm_R'],
+      ...TSUNAMI_MITIGATION_TASKS.map((m): [number, number, string] => [m.x, m.z, m.id]),
     ];
     for (const [px, pz, label] of coastalProps) {
       assert.ok(
@@ -687,6 +688,73 @@ test('TES vertical evacuation shelter and 5 independent mitigation tasks work cl
     protectedDuringQuake: true,
   });
   assert.ok(tl.some((e) => e.id === 'ts_mitigation_self'));
+});
+
+test('TES guardrails block walking off Floor 2 balcony, Rooftop west parapet, and Ground East Landing north edge', () => {
+  const s = TSUNAMI_VERTICAL_SHELTER;
+  const radius = 0.58;
+
+  // Floor 2 inspection balcony: push hard West past x=-26.2
+  {
+    let x = -21.2;
+    let z = 29.0;
+    let y: number = s.midDeckY;
+    for (let i = 0; i < 40; i++) {
+      const cols = getTsunamiVerticalShelterColliders(y);
+      const next = stepTsunamiPosition(x, z, x - 0.35, z, radius, cols);
+      x = next.x;
+      z = next.z;
+      y = getTsunamiWalkableSurfaceY(x, z, y);
+      assert.equal(y, s.midDeckY, `player fell off Floor 2 west balcony at (${x.toFixed(2)}, ${z.toFixed(2)}) -> y=${y}`);
+    }
+    assert.ok(x > -26.2, `player clipped through Floor 2 west rail: x=${x.toFixed(2)}`);
+  }
+
+  // Floor 2 inspection balcony: push hard South past z=27.2
+  {
+    let x = -23.0;
+    let z = 29.0;
+    let y: number = s.midDeckY;
+    for (let i = 0; i < 40; i++) {
+      const cols = getTsunamiVerticalShelterColliders(y);
+      const next = stepTsunamiPosition(x, z, x, z - 0.35, radius, cols);
+      x = next.x;
+      z = next.z;
+      y = getTsunamiWalkableSurfaceY(x, z, y);
+      assert.equal(y, s.midDeckY, `player fell off Floor 2 south balcony at (${x.toFixed(2)}, ${z.toFixed(2)}) -> y=${y}`);
+    }
+    assert.ok(z > s.southLaneMaxZ, `player clipped through Floor 2 south rail: z=${z.toFixed(2)}`);
+  }
+
+  // Rooftop safe deck: push hard West past x=-29.2
+  {
+    let x = -24.0;
+    let z = 27.6;
+    let y: number = s.roofDeckY;
+    for (let i = 0; i < 40; i++) {
+      const cols = getTsunamiVerticalShelterColliders(y);
+      const next = stepTsunamiPosition(x, z, x - 0.35, z, radius, cols);
+      x = next.x;
+      z = next.z;
+      y = getTsunamiWalkableSurfaceY(x, z, y);
+      assert.equal(y, s.roofDeckY, `player fell off Rooftop west parapet at (${x.toFixed(2)}, ${z.toFixed(2)}) -> y=${y}`);
+    }
+    assert.ok(x > s.westLandingMaxX, `player clipped through Rooftop west parapet: x=${x.toFixed(2)}`);
+  }
+
+  // Ground East Landing: push hard North past z=27.2 at groundDeckY
+  {
+    let x = -17.4;
+    let z = 25.8;
+    const y = s.groundDeckY;
+    for (let i = 0; i < 30; i++) {
+      const cols = getTsunamiVerticalShelterColliders(y);
+      const next = stepTsunamiPosition(x, z, x, z + 0.35, radius, cols);
+      x = next.x;
+      z = next.z;
+    }
+    assert.ok(z < s.southLaneMaxZ, `player walked past Ground East Landing north rail: z=${z.toFixed(2)}`);
+  }
 });
 
 

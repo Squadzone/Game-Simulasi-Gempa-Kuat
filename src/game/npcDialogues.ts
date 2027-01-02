@@ -37,50 +37,60 @@ const DIALOGUE_BANK: Record<NpcDialogueTrigger, readonly NpcDialogueLine[]> = {
     { emotion: 'panicked', text: 'Tolong! Lemari mau jatuh!' },
     { emotion: 'panicked', text: 'Guncangan makin keras! Ayo keluar!' },
     { emotion: 'urgent', text: 'Bahaya di sini! Pandu aku keluar!' },
+    { emotion: 'panicked', text: 'Awas kaca pecah! Jangan dekat jendela!' },
   ],
   trapped_calm: [
     { emotion: 'urgent', text: 'Syukurlah! Ayo turun ke titik kumpul.' },
     { emotion: 'cautious', text: 'Tunggu, aku ikut keluar!' },
     { emotion: 'helpful', text: 'Koridor depan berantakan, hati-hati.' },
+    { emotion: 'relieved', text: 'Aku sudah siap, ayo lewat jalur aman.' },
   ],
   rescued: [
     { emotion: 'relieved', text: 'Makasih! Aku ikut di belakangmu.' },
     { emotion: 'helpful', text: 'Siap ikut! Jangan naik lift ya!' },
     { emotion: 'relieved', text: 'Untung datang! Ke tangga hijau!' },
+    { emotion: 'helpful', text: 'Ayo bareng, pastikan tidak ada yang tertinggal!' },
   ],
   aftershock_duck: [
     { emotion: 'panicked', text: 'Susulan! Merunduk, lindungi kepala!' },
     { emotion: 'urgent', text: 'Tahan dulu! Jangan lari saat goyang!' },
     { emotion: 'cautious', text: 'Jauhi kaca sampai guncangan reda!' },
+    { emotion: 'panicked', text: 'Lindungi leher dan kepala, tunggu reda!' },
   ],
   smoke_hazard: [
     { emotion: 'cautious', text: 'Asap tebal! Membungkuk rendah!' },
     { emotion: 'urgent', text: 'Uhuk... asap pekat! Lewat bawah!' },
     { emotion: 'cautious', text: 'Tutup hidung, terus jalan keluar!' },
+    { emotion: 'urgent', text: 'Udara bersih di dekat lantai, merangkak!' },
   ],
   electric_hazard: [
     { emotion: 'urgent', text: 'Awas korsleting! Jauhi logam & air!' },
     { emotion: 'panicked', text: 'Kabel memercik! Matikan panel dulu!' },
     { emotion: 'cautious', text: 'Awas kabel putus, ambil sisi aman.' },
+    { emotion: 'urgent', text: 'Jangan injak genangan dekat kabel itu!' },
   ],
   fire_hazard: [
     { emotion: 'panicked', text: 'Ada api! Semprot pakai APAR!' },
     { emotion: 'urgent', text: 'Panas! Jangan sampai jalan tertutup!' },
     { emotion: 'helpful', text: 'Ambil APAR di dinding dekat sini!' },
+    { emotion: 'urgent', text: 'Arahkan semprotan ke pangkal api!' },
   ],
   injured_slow: [
     { emotion: 'injured', text: 'Kakiku terkilir, jangan ditinggal...' },
     { emotion: 'injured', text: 'Lututku nyeri, beri ruang menyusul.' },
     { emotion: 'cautious', text: 'Pelan-pelan ya, aku masih bisa jalan.' },
+    { emotion: 'injured', text: 'Tolong bantu perlahan ke arah tangga.' },
   ],
   stairs_reminder: [
     { emotion: 'helpful', text: 'Tangga darurat di tanda hijau!' },
     { emotion: 'cautious', text: 'Tangga licin, pegang susuran.' },
+    { emotion: 'helpful', text: 'Satu baris di tangga, jangan dorong-dorongan!' },
   ],
   reached_safe: [
     { emotion: 'relieved', text: 'Akhirnya sampai titik kumpul! Lega.' },
     { emotion: 'relieved', text: 'Syukurlah semua selamat keluar!' },
     { emotion: 'helpful', text: 'Jauhi gedung, waspada susulan.' },
+    { emotion: 'relieved', text: 'Lapor absen tim dulu biar lengkap semua.' },
   ],
 };
 
@@ -200,32 +210,58 @@ export type TsunamiCitizenDialogueTrigger =
   | 'approaching_wave'
   | 'joined'
   | 'reached_hill'
-  | 'breaker_warning';
+  | 'breaker_warning'
+  | 'crowd_warning'
+  | 'tes_shelter';
 
 const TSUNAMI_CITIZEN_DIALOGUES: Record<TsunamiCitizenDialogueTrigger, readonly NpcDialogueLine[]> = {
   quake_alert: [
     { emotion: 'panicked', text: 'Gempa kuat! Waspada tsunami!' },
     { emotion: 'urgent', text: 'Tahan dulu, lalu jauhi pantai!' },
+    { emotion: 'panicked', text: 'Guncangan panjang! Siap lari ke tempat tinggi!' },
+    { emotion: 'urgent', text: 'Ajak anak-anak dan lansia menjauh dari bibir pantai!' },
   ],
   receding_sea: [
     { emotion: 'urgent', text: 'Air laut surut! Lari ke bukit!' },
     { emotion: 'panicked', text: 'Jangan rekam di pantai! Naik bukit!' },
+    { emotion: 'urgent', text: 'Tanda tsunami jelas! Jangan berhenti di jalan!' },
+    { emotion: 'panicked', text: 'Cepat! Air bakal balik jauh lebih tinggi!' },
   ],
   approaching_wave: [
     { emotion: 'panicked', text: 'Ombak bergemuruh! Terus naik!' },
     { emotion: 'urgent', text: 'Jangan menoleh! Lari ke atas!' },
+    { emotion: 'panicked', text: 'Suara laut makin keras! Ke puncak bukit sekarang!' },
+    { emotion: 'urgent', text: 'Jangan kembali ambil barang! Selamatkan diri!' },
   ],
   joined: [
     { emotion: 'relieved', text: 'Makasih! Ayo naik bukit bareng!' },
     { emotion: 'helpful', text: 'Aku ikut! Awas kabel & puing!' },
+    { emotion: 'relieved', text: 'Syukurlah kamu ajak aku! Ikut di belakangmu!' },
+    { emotion: 'helpful', text: 'Siap! Kita lewat jalur hijau terus ke atas!' },
   ],
   reached_hill: [
     { emotion: 'relieved', text: 'Sampai bukit! Tunggu info resmi.' },
     { emotion: 'cautious', text: 'Jangan turun, waspada ombak susulan.' },
+    { emotion: 'relieved', text: 'Alhamdulillah tinggi dan aman di sini!' },
+    { emotion: 'helpful', text: 'Bantu cek keluarga lain yang belum sampai.' },
   ],
   breaker_warning: [
     { emotion: 'urgent', text: 'Tiang listrik tumbang! Putus MCB!' },
     { emotion: 'cautious', text: 'Awas kabel menjuntai, merunduk!' },
+    { emotion: 'urgent', text: 'Jangan injak kabel basah sebelum listrik diputus!' },
+    { emotion: 'cautious', text: 'Matikan panel listrik pantai dulu supaya aman!' },
+  ],
+  crowd_warning: [
+    { emotion: 'urgent', text: 'Ikut arus ke bukit! Jangan dorong-dorongan!' },
+    { emotion: 'panicked', text: 'Cepat semuanya, naik ke jalur evakuasi hijau!' },
+    { emotion: 'helpful', text: 'Jaga jarak aman, utamakan anak dan lansia!' },
+    { emotion: 'urgent', text: 'Gedung TES di kiri atau Bukit Aman di depan!' },
+  ],
+  tes_shelter: [
+    { emotion: 'helpful', text: 'Gedung TES kuat! Naik ramp sampai dek atap!' },
+    { emotion: 'urgent', text: 'Terus naik ke atas 21 meter, jangan berhenti di bawah!' },
+    { emotion: 'relieved', text: 'Rute vertikal TES aman kalau bukit terlalu jauh!' },
+    { emotion: 'cautious', text: 'Pegang susuran ramp saat naik ke dek atap TES!' },
   ],
 };
 

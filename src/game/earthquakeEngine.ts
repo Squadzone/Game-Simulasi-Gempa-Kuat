@@ -2461,27 +2461,30 @@ export function stepNpcCompanion3D(
     }
   }
 
-  // Once both player and companion reach the open courtyard, fan out naturally across
-  // distinct golden-angle slots around the Titik Kumpul instead of bunching behind the player.
+  // Rescued companion moves autonomously to the assembly slot in courtyard without needing player to lead
   const hasPendingCornerTrail = trail.length > 0 && (npc.trailCursor ?? 0) < trail.length - 1;
+  const inCourtyardArea = npc.x < -5.0;
   if (
     assemblyTarget &&
-    !hasPendingCornerTrail &&
-    Math.abs(playerY - npc.y) < 0.65 &&
-    playerX < -5.2 &&
-    npc.x < -5.0
+    (inCourtyardArea || (!hasPendingCornerTrail && (playerX < -5.2 || (Math.abs(npc.y) <= 0.8 && playerY > 2.0))))
   ) {
-    const slot = computeAssemblySlotOffset(
-      npc.followSlotIndex,
-      11,
-      1.25,
-      Math.max(2.3, assemblyTarget.radius - 0.35),
-      npc.followSlotIndex * 1.17 + 0.4,
-    );
-    targetX = assemblyTarget.x + slot.x;
-    targetZ = assemblyTarget.z + slot.z;
-    assemblyFaceYaw = slot.faceInwardYaw;
-    headingToAssemblySlot = true;
+    if (inCourtyardArea || playerX < -5.2) {
+      const slot = computeAssemblySlotOffset(
+        npc.followSlotIndex,
+        11,
+        1.25,
+        Math.max(2.3, assemblyTarget.radius - 0.35),
+        npc.followSlotIndex * 1.17 + 0.4,
+      );
+      targetX = assemblyTarget.x + slot.x;
+      targetZ = assemblyTarget.z + slot.z;
+      assemblyFaceYaw = slot.faceInwardYaw;
+      headingToAssemblySlot = true;
+    } else if (Math.abs(npc.y) <= 0.8 && playerY > 2.0) {
+      targetX = -5.1;
+      targetZ = 0.0;
+      headingToAssemblySlot = true;
+    }
   }
 
   // Keep natural personal spacing once the NPC has caught up to the player's latest waypoint
@@ -4543,21 +4546,24 @@ export function evaluateSplashProgress(
   minDurationMs: number,
   allLoaded: boolean,
   assetRatio: number,
+  safetyVerified = true,
 ): { readyToFinish: boolean; displayRatio: number; percent: number } {
   const safeMin = Math.max(1, minDurationMs);
   const safeElapsed = Math.max(0, elapsedMs);
   const safeAsset = clamp(assetRatio, 0, 1);
   const timeRatio = Math.min(1, safeElapsed / safeMin);
-  const readyToFinish = safeElapsed >= safeMin && allLoaded;
+  const readyToFinish =
+    safeElapsed >= safeMin && Boolean(allLoaded) && safeAsset >= 1 && Boolean(safetyVerified);
   const displayRatio = readyToFinish
     ? 1
     : safeElapsed < safeMin
       ? Math.min(0.96, safeAsset * 0.42 + timeRatio * 0.54)
-      : Math.min(0.98, Math.max(safeAsset, 0.54 + safeAsset * 0.44));
+      : Math.min(0.99, Math.max(safeAsset * 0.99, 0.54 + safeAsset * 0.44));
+  const rawPercent = Math.round(displayRatio * 100);
   return {
     readyToFinish,
     displayRatio,
-    percent: Math.round(displayRatio * 100),
+    percent: readyToFinish ? 100 : Math.min(99, rawPercent),
   };
 }
 

@@ -9,6 +9,7 @@ import {
   type StudentGrade,
   type TimelineEventEntry,
 } from './earthquakeEngine';
+import type { AssetLoadProgress } from './sceneTypes';
 import { getTsunamiPreset, type TsunamiMagnitude } from './tsunamiEngine';
 
 /**
@@ -327,22 +328,175 @@ export function buildHouseResultTimeline(res: {
 }
 
 /**
+ * Verifies every 3D loading gate in AssetLoadProgress before allowing SplashScreen
+ * to exit into the game loop:
+ * - allLoaded flag and ratio >= 1.0
+ * - all 4 stage flags (structure, environment, props, characters)
+ * - concrete loaded counters for characters, props, and environment assets
+ */
+export function verifySplashAssetSafety(progress: AssetLoadProgress | null | undefined): boolean {
+  if (!progress || !progress.allLoaded) return false;
+  if (!Number.isFinite(progress.ratio) || progress.ratio < 1) return false;
+  if (!Number.isFinite(progress.total) || progress.total <= 0) return false;
+  if (!Number.isFinite(progress.loaded) || progress.loaded < progress.total) return false;
+
+  const { stages } = progress;
+  if (
+    !stages ||
+    !stages.structure ||
+    !stages.environment ||
+    !stages.props ||
+    !stages.characters
+  ) {
+    return false;
+  }
+
+  const charsTotal = progress.charsTotal ?? 0;
+  const charsLoaded = progress.charsLoaded ?? 0;
+  if (charsTotal <= 0 || charsLoaded < charsTotal) return false;
+
+  if (progress.propsTotal !== undefined && progress.propsTotal > 0) {
+    if ((progress.propsLoaded ?? 0) < progress.propsTotal) return false;
+  }
+
+  if (progress.envTotal !== undefined && progress.envTotal > 0) {
+    if ((progress.envLoaded ?? 0) < progress.envTotal) return false;
+  }
+
+  return true;
+}
+
+/**
  * Deterministic SplashScreen completion readiness check:
- * finishes once minDuration has passed and all assets loaded,
- * or 1s after minDuration when >= 75% loaded, or at hard failsafe (6.5s).
+ * strictly waits until minDuration has elapsed AND every 3D model, texture,
+ * and environment asset in the active scene has settled safely (`allLoaded === true`).
  */
 export function isSplashReadyToComplete(
   elapsedMs: number,
   minDurationMs: number,
   allLoaded: boolean,
-  ratio: number,
+  ratio = 0,
+  progress?: AssetLoadProgress,
 ): boolean {
   const safeElapsed = Math.max(0, Number.isFinite(elapsedMs) ? elapsedMs : 0);
-  const safeRatio = Math.max(0, Math.min(1, Number.isFinite(ratio) ? ratio : 0));
-  return (
-    (safeElapsed >= minDurationMs && allLoaded) ||
-    (safeElapsed >= minDurationMs + 1000 && safeRatio >= 0.75) ||
-    safeElapsed >= 6500
-  );
+  const safeMin = Math.max(0, Number.isFinite(minDurationMs) ? minDurationMs : 0);
+  const safeRatio = Number.isFinite(ratio) ? ratio : 0;
+  if (progress) {
+    return (
+      safeElapsed >= safeMin &&
+      Boolean(allLoaded) &&
+      safeRatio >= 1 &&
+      verifySplashAssetSafety(progress)
+    );
+  }
+  return safeElapsed >= safeMin && Boolean(allLoaded) && safeRatio >= 1;
 }
+
+export interface FloatingHudRectInput {
+  visible: boolean;
+  onScreen: boolean;
+  x: number; // normalized 0..1
+  y: number; // normalized 0..1
+  npcId?: string;
+}
+
+export interface FloatingHudOffsets {
+  /** Extra upward pixel lift applied to the on-screen NPC panic card so it clears the waypoint pill. */
+  panicLiftPx: number;
+  /** Normalized Y anchor used for panic indicator when lifted above a higher waypoint. */
+  panicAnchorY: number;
+  /** Extra upward pixel lift applied to the on-screen NPC speech bubble so it clears waypoint & panic cards. */
+  bubbleLiftPx: number;
+  /** Normalized Y anchor used for speech bubble when lifted above a higher marker. */
+  bubbleAnchorY: number;
+  /** Whether the panic card should dock cleanly into the bottom-left safe corner to avoid crowding. */
+  dockPanicBottom: boolean;
+  /** Whether the speech bubble should dock cleanly into the bottom-left safe corner to avoid crowding. */
+  dockBubbleBottom: boolean;
+}
+
+/**
+ * Pure screen-space anti-overlap solver for projected 3D HUD badges:
+ * keeps waypoint pill (`Ajak Rina 9m`), panic bar (`Rina / Cemas 38%`), and speech bubble
+ * cleanly separated without colliding on top of the same character head or top-right minimap.
+ */
+export function computeNonOverlappingHudOffsets(params: {
+  waypoint?: FloatingHudRectInput | null;
+  panic?: FloatingHudRectInput | null;
+  bubble?: FloatingHudRectInput | null;
+  isTouchDevice: boolean;
+  isCompactLandscape: boolean;
+}): FloatingHudOffsets {
+  const { waypoint, panic, bubble, isTouchDevice, isCompactLandscape } = params;
+  const xOverlap = 0.16;
+  const yOverlap = isTouchDevice ? 0.14 : 0.11;
+
+  const isClose = (a: FloatingHudRectInput, b: FloatingHudRectInput): boolean =>
+    Math.abs(a.x - b.x) < xOverlap && Math.abs(a.y - b.y) < yOverlap;
+
+  let dockPanicBottom = false;
+  let panicLiftPx = 0;
+  let panicAnchorY = panic?.y ?? 0.5;
+
+  if (panic?.visible) {
+    const sameAsBubble = Boolean(bubble?.visible && bubble.npcId && panic.npcId === bubble.npcId);
+    if (!panic.onScreen || sameAsBubble) {
+      dockPanicBottom = true;
+    } else if (waypoint?.visible && waypoint.onScreen && isClose(panic, waypoint)) {
+      const topY = Math.min(panic.y, waypoint.y);
+      const nearTopRightMinimap = !isTouchDevice && panic.x > 0.7 && topY < 0.36;
+      const nearTopEdge = isTouchDevice && topY < 0.34;
+      if (isCompactLandscape || nearTopRightMinimap || nearTopEdge) {
+        dockPanicBottom = true;
+      } else {
+        // Waypoint uses -translate-y-1/2 (~15px top half) + 13-15px clean gap
+        panicAnchorY = topY;
+        panicLiftPx = isTouchDevice ? 28 : 30;
+      }
+    }
+  }
+
+  let dockBubbleBottom = false;
+  let bubbleLiftPx = 0;
+  let bubbleAnchorY = bubble?.y ?? 0.5;
+
+  if (bubble?.visible) {
+    if (!bubble.onScreen) {
+      dockBubbleBottom = true;
+    } else {
+      const hitsWaypoint = Boolean(waypoint?.visible && waypoint.onScreen && isClose(bubble, waypoint));
+      const hitsPanic = Boolean(
+        panic?.visible && panic.onScreen && !dockPanicBottom && isClose(bubble, panic),
+      );
+      if (hitsPanic) {
+        const topY = Math.min(bubble.y, panicAnchorY, hitsWaypoint && waypoint ? waypoint.y : bubble.y);
+        if (isCompactLandscape || topY < 0.3) {
+          dockBubbleBottom = true;
+        } else {
+          bubbleAnchorY = topY;
+          bubbleLiftPx = panicLiftPx + (isTouchDevice ? 70 : 76);
+        }
+      } else if (hitsWaypoint && waypoint) {
+        const topY = Math.min(bubble.y, waypoint.y);
+        const nearTopRightMinimap = !isTouchDevice && bubble.x > 0.7 && topY < 0.36;
+        if (isCompactLandscape || nearTopRightMinimap || topY < 0.28) {
+          dockBubbleBottom = true;
+        } else {
+          bubbleAnchorY = topY;
+          bubbleLiftPx = isTouchDevice ? 30 : 32;
+        }
+      }
+    }
+  }
+
+  return {
+    panicLiftPx,
+    panicAnchorY,
+    bubbleLiftPx,
+    bubbleAnchorY,
+    dockPanicBottom,
+    dockBubbleBottom,
+  };
+}
+
 

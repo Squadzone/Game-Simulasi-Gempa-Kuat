@@ -1,6 +1,13 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import type { FloorId } from '../game/earthquakeEngine';
+import {
+  classifyDeviceTier,
+  getRenderQualityProfile,
+  IDEAL_GAME_FPS,
+  type DeviceTier,
+  type RenderQualityProfile,
+} from '../game/renderPerf';
 import type { OfficeMaterials } from '../game/sceneBuilders';
 import {
   createProceduralPBR,
@@ -38,6 +45,30 @@ export function detectSoftwareWebGL(): boolean {
   }
 }
 
+export function detectDeviceQuality(isSoftwareGl: boolean): {
+  tier: DeviceTier;
+  profile: RenderQualityProfile;
+  isMobileOrTablet: boolean;
+  isPhone: boolean;
+} {
+  const hasCoarsePointer = Boolean(window.matchMedia?.('(pointer: coarse)').matches);
+  const maxTouchPoints = typeof navigator !== 'undefined' ? (navigator.maxTouchPoints ?? 0) : 0;
+  const tier = classifyDeviceTier({
+    width: window.innerWidth,
+    height: window.innerHeight,
+    hasCoarsePointer,
+    maxTouchPoints,
+    isSoftwareGl,
+  });
+  const profile = getRenderQualityProfile(tier, window.devicePixelRatio || 1);
+  return {
+    tier,
+    profile,
+    isMobileOrTablet: tier === 'phone' || tier === 'tablet',
+    isPhone: tier === 'phone',
+  };
+}
+
 export function configureMountedWebGLRenderer(
   renderer: THREE.WebGLRenderer,
   mount: HTMLDivElement,
@@ -52,7 +83,7 @@ export function configureMountedWebGLRenderer(
     mount.clientHeight || window.innerHeight,
   );
   renderer.shadowMap.enabled = false;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.domElement.style.display = 'block';
   renderer.domElement.style.width = '100%';
   renderer.domElement.style.height = '100%';
@@ -60,33 +91,52 @@ export function configureMountedWebGLRenderer(
   mount.appendChild(renderer.domElement);
 }
 
-export function createAdaptiveDprController(isSoftwareGl: boolean, isMobile: boolean) {
-  const baseMaxDpr = isSoftwareGl
-    ? 1
-    : isMobile
-      ? Math.min(window.devicePixelRatio || 1, 1.25)
-      : Math.min(window.devicePixelRatio || 1, 1.5);
-  const minAdaptiveDpr = isSoftwareGl ? 1 : isMobile ? 0.85 : 1.0;
-  let currentDpr = isSoftwareGl ? 0.8 : baseMaxDpr;
-  let ewmaFrameMs = 16.6;
-  let dprAdjustCooldown = 0;
+export function createAdaptiveDprController(
+  isSoftwareGl: boolean,
+  isMobile: boolean,
+  profile?: RenderQualityProfile,
+) {
+  const fallbackProfile =
+    profile ?? getRenderQualityProfile(isSoftwareGl ? 'software' : isMobile ? 'phone' : 'desktop', window.devicePixelRatio || 1);
+  const baseMaxDpr = fallbackProfile.maxDpr;
+  const minAdaptiveDpr = fallbackProfile.minDpr;
+  let currentDpr = fallbackProfile.initialDpr;
+  let ewmaFrameMs = 1000 / Math.max(1, fallbackProfile.targetFps);
+  let ewmaWorkMs = 8.0;
+  let dprAdjustCooldown = 3.5;
 
   return {
     getInitialDpr: () => currentDpr,
-    step: (rawDt: number, dt: number, renderer: THREE.WebGLRenderer) => {
-      if (!isSoftwareGl && rawDt > 0.001 && rawDt < 0.12) {
-        ewmaFrameMs = ewmaFrameMs * 0.94 + rawDt * 1000 * 0.06;
-        dprAdjustCooldown -= dt;
-        if (dprAdjustCooldown <= 0) {
-          if (ewmaFrameMs > 28 && currentDpr > minAdaptiveDpr) {
-            currentDpr = Math.max(minAdaptiveDpr, Number((currentDpr - 0.15).toFixed(2)));
-            renderer.setPixelRatio(currentDpr);
-            dprAdjustCooldown = 4.0;
-          } else if (ewmaFrameMs < 18 && currentDpr < baseMaxDpr) {
-            currentDpr = Math.min(baseMaxDpr, Number((currentDpr + 0.1).toFixed(2)));
-            renderer.setPixelRatio(currentDpr);
-            dprAdjustCooldown = 6.0;
-          }
+    getCurrentDpr: () => currentDpr,
+    step: (
+      rawDt: number,
+      dt: number,
+      renderer: THREE.WebGLRenderer,
+      workMs?: number,
+      targetFps = IDEAL_GAME_FPS,
+    ) => {
+      if (isSoftwareGl || rawDt <= 0.001 || rawDt >= 0.14) return;
+      const targetFrameMs = 1000 / Math.max(1, targetFps);
+      ewmaFrameMs = ewmaFrameMs * 0.92 + rawDt * 1000 * 0.08;
+      if (typeof workMs === 'number' && Number.isFinite(workMs)) {
+        ewmaWorkMs = ewmaWorkMs * 0.9 + Math.min(80, Math.max(0, workMs)) * 0.1;
+      }
+      dprAdjustCooldown -= dt;
+      if (dprAdjustCooldown <= 0) {
+        const droppingFrames = ewmaFrameMs > targetFrameMs * 1.28;
+        const heavyWork = typeof workMs === 'number' && ewmaWorkMs > targetFrameMs * 0.68;
+        const smoothHeadroom =
+          ewmaFrameMs <= targetFrameMs * 1.1 &&
+          (typeof workMs !== 'number' || ewmaWorkMs < targetFrameMs * 0.36);
+
+        if ((droppingFrames || heavyWork) && currentDpr > minAdaptiveDpr + 0.02) {
+          currentDpr = Math.max(minAdaptiveDpr, Number((currentDpr - 0.12).toFixed(2)));
+          renderer.setPixelRatio(currentDpr);
+          dprAdjustCooldown = 3.5;
+        } else if (smoothHeadroom && currentDpr < baseMaxDpr - 0.02) {
+          currentDpr = Math.min(baseMaxDpr, Number((currentDpr + 0.08).toFixed(2)));
+          renderer.setPixelRatio(currentDpr);
+          dprAdjustCooldown = 5.5;
         }
       }
     },
@@ -808,7 +858,7 @@ export function createNavigationVisuals(scene: THREE.Scene) {
 }
 
 export function createPlasterDustEmitter(scene: THREE.Scene, isMobile: boolean) {
-  const count = isMobile ? 64 : 112;
+  const count = isMobile ? 48 : 84;
   const positions = new Float32Array(count * 3);
   const speeds = new Float32Array(count);
   for (let i = 0; i < count; i++) {
@@ -897,7 +947,7 @@ export function createAmbientAndBreachDust(
   baseFloorY: number,
   roomHeight: number,
 ) {
-  const dustCount = isMobile ? 76 : 185;
+  const dustCount = isMobile ? 56 : 128;
   const dustPositions = new Float32Array(dustCount * 3);
   const dustSpeeds = new Float32Array(dustCount * 3);
   for (let i = 0; i < dustCount; i++) {
@@ -922,7 +972,7 @@ export function createAmbientAndBreachDust(
   const ambientPoints = new THREE.Points(dustGeo, dustMat);
   scene.add(ambientPoints);
 
-  const breachCount = isMobile ? 28 : 56;
+  const breachCount = isMobile ? 22 : 42;
   const breachPos = new Float32Array(breachCount * 3);
   const breachVel = new Float32Array(breachCount * 3);
   const breachLife = new Float32Array(breachCount);

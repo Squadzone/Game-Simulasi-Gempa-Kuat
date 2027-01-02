@@ -23,6 +23,7 @@ import {
 import {
   computeHudEmitInterval,
   computeOptimalAnisotropy,
+  createFrameRatePacer,
   disposeSceneResources,
 } from '../game/renderPerf';
 import {
@@ -151,6 +152,12 @@ import {
   computeCameraPullDampRate,
   dampScalarExp,
 } from '../game/cascadingHazards';
+import {
+  computeTransitionFollowDampRate,
+  createCameraTransitionState,
+  snapCameraTransition,
+  stepCameraTransition,
+} from '../game/cameraTransition';
 import { recordSplitPoint } from '../game/progression';
 import { stepDynamicScatterProp } from '../game/quakeDamageSystem';
 import { populateBuildingOfficeFurniture } from '../game/officeFurniture';
@@ -160,6 +167,10 @@ import {
   type CharacterRig,
   type CharacterRole,
 } from '../game/playerCharacter';
+import {
+  BUILDING_EXTERIOR_CROWD,
+  type AmbientCrowdNpcDef,
+} from '../game/ambientCrowd';
 import {
   EarthquakeAudioEngine,
   type NpcPanicType,
@@ -196,6 +207,7 @@ import {
 } from '../game/sceneTypes';
 import {
   advanceAftershockPreTremorState,
+  clampBuildingPostSeparationDoorBarriers,
   computeScreenProjectionCoords,
   computeVisualHudPostEffects,
   resolveBuildingFloorShortLabel,
@@ -215,6 +227,7 @@ import {
   createPlasterDustEmitter,
   createSceneMaterialKit,
   createTextureWarmupQueue,
+  detectDeviceQuality,
   detectSoftwareWebGL,
   freezeStaticSubtree,
 } from '../utils/webglSceneHelper';
@@ -450,14 +463,13 @@ export default function GameScene({
     if (!mount) return;
 
     const isSoftwareGl = detectSoftwareWebGL();
-    const isMobile = Boolean(
-      window.matchMedia?.('(pointer: coarse)').matches || window.innerWidth < 768,
-    );
+    const { tier: deviceTier, profile: qualityProfile, isMobileOrTablet: isMobile } =
+      detectDeviceQuality(isSoftwareGl);
 
     let renderer: THREE.WebGLRenderer;
     try {
       renderer = new THREE.WebGLRenderer({
-        antialias: !isSoftwareGl && !isMobile,
+        antialias: qualityProfile.antialias,
         powerPreference: 'high-performance',
         stencil: false,
         preserveDrawingBuffer: false,
@@ -491,17 +503,16 @@ export default function GameScene({
     let adultCharsQueued = false;
     let adultCharsTotal = 0;
     let adultCharsDone = 0;
-    let waitingSecondaryForAdultChars = false;
-    let adultCharsRemaining = 0;
     let progressQueued = false;
     let assetSource: 'procedural' | 'polyhaven' = 'procedural';
 
-    const dprCtrl = createAdaptiveDprController(isSoftwareGl, isMobile);
+    const dprCtrl = createAdaptiveDprController(isSoftwareGl, isMobile, qualityProfile);
     configureMountedWebGLRenderer(renderer, mount, dprCtrl.getInitialDpr());
 
     const maxAnisotropy = computeOptimalAnisotropy({
       isMobile,
       isSoftwareGl,
+      deviceTier,
       deviceMax: renderer.capabilities.getMaxAnisotropy?.() || 1,
     });
 
@@ -520,7 +531,7 @@ export default function GameScene({
       (mount.clientWidth || window.innerWidth) /
         Math.max(1, mount.clientHeight || window.innerHeight),
       0.08,
-      isMobile ? 65 : 105,
+      qualityProfile.indoorFar,
     );
 
     const hemiLight = new THREE.HemisphereLight(0xa4bad2, 0x473a30, 0.6);
@@ -540,20 +551,25 @@ export default function GameScene({
     const envTotal = SCENE_TEXTURE_KINDS.length + 1;
     const emitAssetProgressNow = () => {
       progressQueued = false;
-      const structureReady = firstFrameRendered && loadInitComplete;
+      const structureReady =
+        firstFrameRendered && loadInitComplete && (isSoftwareGl || fullSceneCompiled);
       const environmentReady = matKit.isEnvQueued() && matKit.getEnvDone() >= envTotal;
+      const texturesReady = isSoftwareGl || texWarmup.pendingCount() === 0;
+      const shadersReady = isSoftwareGl || fullSceneCompiled;
       const propsReady =
         loadInitComplete &&
-        !waitingSecondaryForAdultChars &&
         officePropsQueued &&
-        officePropsDone >= officePropsTotal;
+        officePropsDone >= officePropsTotal &&
+        texturesReady;
       const charactersReady =
         adultCharsQueued && adultCharsTotal > 0 && adultCharsDone >= adultCharsTotal;
-      const total = 2 + envTotal + Math.max(1, officePropsTotal) + Math.max(1, adultCharsTotal);
+      const total = 4 + envTotal + Math.max(1, officePropsTotal) + Math.max(1, adultCharsTotal);
       const envDone = matKit.getEnvDone();
       const loaded =
         (firstFrameRendered ? 1 : 0) +
         (fontsReady ? 1 : 0) +
+        (texturesReady ? 1 : 0) +
+        (shadersReady ? 1 : 0) +
         Math.min(envDone, envTotal) +
         Math.min(officePropsDone, officePropsTotal) +
         Math.min(adultCharsDone, adultCharsTotal);
@@ -566,11 +582,13 @@ export default function GameScene({
         : 0;
       const weightedRatio = Math.min(
         1,
-        (firstFrameRendered ? 0.05 : 0) +
-          (fontsReady ? 0.03 : 0) +
-          charPart * 0.38 +
+        (firstFrameRendered ? 0.04 : 0) +
+          (fontsReady ? 0.02 : 0) +
+          charPart * 0.36 +
           envPart * 0.16 +
-          propPart * 0.38,
+          propPart * 0.34 +
+          (texturesReady ? 0.04 : 0) +
+          (shadersReady ? 0.04 : 0),
       );
       const allLoaded =
         structureReady &&
@@ -709,9 +727,8 @@ export default function GameScene({
 
     const navVisuals = createNavigationVisuals(scene);
 
-    let onAdultCharSettled = () => {
+    const onAdultCharSettled = () => {
       adultCharsDone += 1;
-      adultCharsRemaining = Math.max(0, adultCharsRemaining - 1);
       scheduleAssetProgress();
     };
 
@@ -777,26 +794,41 @@ export default function GameScene({
       npcRigs.set(def.id, { rig, marker });
     }
 
-    let adultCharsSafetyTimer = 0;
+    // 6 ambient evacuating crowd NPCs at Floor 1 exterior Titik Kumpul plaza (counted in preload, separate from 11 rescuable counter)
+    const buildingAmbientRigs: Array<{ def: AmbientCrowdNpcDef; rig: CharacterRig; yaw: number }> = [];
+    for (const def of BUILDING_EXTERIOR_CROWD) {
+      const rig = buildPlayerCharacter(
+        mats,
+        false,
+        def.role,
+        onAdultCharSettled,
+        true,
+        def.modelUrl,
+        def.phaseOffset,
+      );
+      rig.root.position.set(def.x, FLOOR_ELEVATION.floor1 + def.y, def.z);
+      rig.root.rotation.y = def.yaw;
+      rig.root.scale.setScalar(def.scale);
+      rig.setVisible(false);
+      scene.add(rig.root);
+      buildingAmbientRigs.push({ def, rig, yaw: def.yaw });
+    }
+    let buildingAmbientQueued = false;
+    const ensureBuildingAmbientLoaded = () => {
+      if (buildingAmbientQueued || disposed) return;
+      buildingAmbientQueued = true;
+      for (const item of buildingAmbientRigs) item.rig.ensureLoaded();
+    };
+
     const ensureAdultCharsLoaded = () => {
       if (adultCharsQueued) return;
       adultCharsQueued = true;
-      waitingSecondaryForAdultChars = true;
-      const batchCount = 1 + npcRigs.size;
-      adultCharsRemaining += batchCount;
+      const batchCount = 1 + npcRigs.size + buildingAmbientRigs.length;
       adultCharsTotal += batchCount;
       scheduleAssetProgress();
       character.ensureLoaded();
       for (const { rig } of npcRigs.values()) rig.ensureLoaded();
-
-      adultCharsSafetyTimer = window.setTimeout(() => {
-        if (!disposed && waitingSecondaryForAdultChars) {
-          waitingSecondaryForAdultChars = false;
-          matKit.kickOffEnvironmentAssets();
-          ensureOfficeAssetsQueued();
-          scheduleAssetProgress();
-        }
-      }, 3500);
+      ensureBuildingAmbientLoaded();
     };
 
     // Collect opaque structural wall/slab/stair meshes only so 3P camera raycast skips interior small furniture/boxes
@@ -1145,12 +1177,15 @@ export default function GameScene({
     };
 
     let officeAssetsQueued = false;
+    let officeFurnitureHandle: {
+      updateSurfaceTopY: (floor: 'floor5' | 'floor4' | 'floor3' | 'floor2' | 'floor1', x: number, z: number, actualTopY: number) => void;
+      clearRetryTimers: () => void;
+    } | null = null;
     const ensureOfficeAssetsQueued = () => {
       if (officeAssetsQueued || disposed) return;
       officeAssetsQueued = true;
       officePropsQueued = true;
       let meetTableActualTopY: number | null = null;
-      let officeFurnitureHandle: { updateSurfaceTopY: (floor: 'floor5' | 'floor4' | 'floor3' | 'floor2' | 'floor1', x: number, z: number, actualTopY: number) => void } | null = null;
       swapGroupWithModel(office.chairGroup, 'SchoolChair_01', 0.56, 0.86, 0.56, 0, undefined, 'high');
     swapGroupWithModel(office.plantGroup, 'potted_plant_01', 0.78, 1.26, 0.78, 0, undefined, 'high');
     swapGroupWithModel(office.bookshelfGroup, 'modern_wooden_cabinet', 0.56, 2.25, 1.85, -Math.PI / 2, undefined, 'high');
@@ -1354,10 +1389,12 @@ export default function GameScene({
       },
     });
     if (meetTableActualTopY !== null) {
-      officeFurnitureHandle.updateSurfaceTopY('floor5', 3.65, 9.72, meetTableActualTopY);
+      officeFurnitureHandle?.updateSurfaceTopY('floor5', 3.65, 9.72, meetTableActualTopY);
     }
     };
 
+    matKit.kickOffEnvironmentAssets();
+    ensureOfficeAssetsQueued();
     ensureAdultCharsLoaded();
     loadInitComplete = true;
     scheduleAssetProgress();
@@ -1550,7 +1587,7 @@ export default function GameScene({
     let doorOpenAngle = 0;
     let charYaw = SPAWN_YAW;
     let prevCamMode: 'third' | 'first' = cameraModeRef.current;
-    let camModeBlend = cameraModeRef.current === 'first' ? 0 : 1;
+    const camTransition = createCameraTransitionState(cameraModeRef.current, groundY, activeFloor);
     let camLookSnapped = true;
     let camSnapped = true;
     let hapticCooldown = 0;
@@ -2273,17 +2310,6 @@ export default function GameScene({
       return nodes;
     };
 
-    onAdultCharSettled = () => {
-      adultCharsDone += 1;
-      adultCharsRemaining = Math.max(0, adultCharsRemaining - 1);
-      if (adultCharsRemaining === 0 && waitingSecondaryForAdultChars) {
-        waitingSecondaryForAdultChars = false;
-        matKit.kickOffEnvironmentAssets();
-        ensureOfficeAssetsQueued();
-      }
-      scheduleAssetProgress();
-    };
-
     const setBuildingHierarchyVisible = (cullRankVal = 0) => {
       office.stairW54.group.visible = true;
       floor4.stairE43.group.visible = true;
@@ -2398,7 +2424,7 @@ export default function GameScene({
       crouchToggle = false;
       interactLockedUntilRelease = false;
       lastInteractNodeId = null;
-      camModeBlend = cameraModeRef.current === 'first' ? 0 : 1;
+      snapCameraTransition(camTransition, cameraModeRef.current, groundY, activeFloor);
       camLookSnapped = true;
       camSnapped = true;
       hapticCooldown = 0;
@@ -2466,10 +2492,8 @@ export default function GameScene({
       floor1.applyTaskLayout(activeRunLayout.buildingTasks);
 
       ensureAdultCharsLoaded();
-      if (!waitingSecondaryForAdultChars) {
-        matKit.kickOffEnvironmentAssets();
-        ensureOfficeAssetsQueued();
-      }
+      matKit.kickOffEnvironmentAssets();
+      ensureOfficeAssetsQueued();
       flags = {
         evacuationOpen: startFloor !== 'floor5',
         gasValveClosed: startFloor !== 'floor5',
@@ -3513,9 +3537,11 @@ export default function GameScene({
     document.addEventListener('pointerlockchange', onPointerLockChange);
     renderer.domElement.addEventListener('mousedown', onPointerDown);
     renderer.domElement.addEventListener('webglcontextlost', onContextLost);
-    renderer.domElement.addEventListener('webglcontextrestored', onContextRestored);
-
-    if (!isSoftwareGl) renderer.compile(scene, camera);
+    try {
+      if (!isSoftwareGl) renderer.compile(scene, camera);
+    } catch {
+      // Safe fallback if driver rejects compile pass
+    }
 
     let lastTime = performance.now();
     let rafId = 0;
@@ -3523,6 +3549,7 @@ export default function GameScene({
     let softwareTitleStaticKey = '';
 
     const afterDrawPacer = createAfterDrawPacer(renderer, () => disposed);
+    const framePacer = createFrameRatePacer(qualityProfile.targetFps);
 
     let lastAudioShouldPause: boolean | null = null;
 
@@ -3530,15 +3557,25 @@ export default function GameScene({
       if (disposed) return;
 
       const now = performance.now();
+      const currentMode = modeRef.current;
+      const isBriefing = currentMode === 'playing' && briefingPausedRef.current;
+      const isIdleStatic =
+        currentMode === 'paused' ||
+        currentMode === 'victory' ||
+        currentMode === 'gameover' ||
+        ended ||
+        isBriefing;
+      const activeTargetFps = isIdleStatic ? qualityProfile.idleFps : qualityProfile.targetFps;
+
+      if (!isSoftwareGl && firstFrameRendered && !framePacer.shouldRender(now, activeTargetFps)) {
+        rafId = requestAnimationFrame(tick);
+        return;
+      }
+
       const rawDt = (now - lastTime) / 1000;
       lastTime = now;
       const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
       totalTime += dt;
-
-      dprCtrl.step(rawDt, dt, renderer);
-
-      const currentMode = modeRef.current;
-      const isBriefing = currentMode === 'playing' && briefingPausedRef.current;
       const scenId = scenarioIdRef.current;
       const audioShouldPause =
         currentMode === 'paused' ||
@@ -3552,8 +3589,11 @@ export default function GameScene({
       }
 
       // Incrementally pre-upload queued GLB/PBR textures so newly revealed floors never hitch
-      if (!isSoftwareGl) {
-        texWarmup.flushBatch(renderer, currentMode === 'title' || isBriefing ? 8 : 4);
+      if (!isSoftwareGl && texWarmup.pendingCount() > 0) {
+        texWarmup.flushBatch(renderer, currentMode === 'title' || isBriefing ? 16 : 4);
+        if (texWarmup.pendingCount() === 0) {
+          scheduleAssetProgress();
+        }
       }
 
       // Progressive time-sliced shader warmup across the 5-story building
@@ -3561,11 +3601,12 @@ export default function GameScene({
         !fullSceneCompiled &&
         !isSoftwareGl &&
         loadInitComplete &&
-        !waitingSecondaryForAdultChars &&
         matKit.isEnvQueued() &&
         matKit.getEnvDone() >= envTotal &&
         officePropsQueued &&
         officePropsDone >= officePropsTotal &&
+        adultCharsQueued &&
+        adultCharsDone >= adultCharsTotal &&
         texWarmup.pendingCount() === 0 &&
         (currentMode === 'title' || isBriefing)
       ) {
@@ -3584,6 +3625,7 @@ export default function GameScene({
         if (warmupFloorCursor >= floorGroupList.length) {
           fullSceneCompiled = true;
           lastCullRank = -1;
+          scheduleAssetProgress();
         }
       }
 
@@ -5450,7 +5492,8 @@ export default function GameScene({
             coworkerNode.z = npc.z;
           }
         } else if (isPlayingActive && npc.status !== 'trapped') {
-          if (area === 'courtyard') {
+          const npcInBuilding = npc.x >= -5.0;
+          if (!npcInBuilding) {
             npc.hp = Math.min(100, npc.hp + dt * 2.5);
           }
           const prevNpcStatus = npc.status;
@@ -5460,7 +5503,7 @@ export default function GameScene({
             groundY,
             playerZ,
             charYaw,
-            aftershockActive && area !== 'courtyard',
+            aftershockActive && npcInBuilding,
             isProtectingHead || isCrouching,
             dt,
             activeWalkableZones,
@@ -5663,6 +5706,44 @@ export default function GameScene({
         }
       }
 
+      // Update ambient exterior evacuating crowd at Floor 1 Titik Kumpul plaza
+      const showBuildingAmbient = floor1.floor1Group.visible;
+      if (showBuildingAmbient) {
+        ensureBuildingAmbientLoaded();
+      }
+      for (let i = 0; i < buildingAmbientRigs.length; i++) {
+        const amb = buildingAmbientRigs[i];
+        amb.rig.setVisible(showBuildingAmbient);
+        if (!showBuildingAmbient) continue;
+        const distPlayer =
+          activeFloor === 'floor1'
+            ? Math.hypot(playerX - amb.def.x, playerZ - amb.def.z)
+            : 99;
+        const targetYaw =
+          distPlayer < 6.5
+            ? Math.atan2(-(playerX - amb.def.x), -(playerZ - amb.def.z))
+            : amb.def.yaw + Math.sin(totalTime * 0.45 + amb.def.phaseOffset) * 0.14;
+        amb.yaw = dampAngleRad(amb.yaw, targetYaw, 3.2, dt);
+        amb.rig.root.rotation.y = amb.yaw;
+        amb.rig.update({
+          dt,
+          speed: 0,
+          isMoving: false,
+          stumbling: false,
+          isInjured: false,
+          isCrouching: false,
+          inShelter: false,
+          isHoldingOn: false,
+          isProtectingHead: effectiveIntensity > 0.32 && quake.phase !== 'calm',
+          isPushingDoor: false,
+          breachPulse: totalTime * 1.9 + amb.def.phaseOffset,
+          shakeIntensity: effectiveIntensity * 0.25,
+          trappedPose: 'none',
+          urgency: quake.phase === 'calm' ? 0.15 : 0.45,
+          turnRate: 0,
+        });
+      }
+
       // Solid actor-to-actor separation (Player <-> NPCs & NPC <-> NPC) on the same floor, followed by walkable re-clamp
       if (isPlayingActive && npcs.length > 0) {
         const bActors = [
@@ -5687,8 +5768,20 @@ export default function GameScene({
             activeWalkableZones,
             activeSolidObstacles,
           );
-          playerX = pClamp.x;
-          playerZ = pClamp.z;
+          const pDoorSafe = clampBuildingPostSeparationDoorBarriers({
+            floor: activeFloor,
+            prevX: playerX,
+            prevZ: playerZ,
+            nextX: pClamp.x,
+            nextZ: pClamp.z,
+            doorBreached,
+            fireExtinguished: flags.fireExtinguished,
+            mainDoorOpened: flags.mainDoorOpened,
+            roomHalfD: ROOM_HALF_D,
+            mainExitDoorLineX: floor1.mainExitDoorLineX,
+          });
+          playerX = pDoorSafe.x;
+          playerZ = pDoorSafe.z;
           groundY = pClamp.y;
         }
         for (let i = 0; i < npcs.length; i++) {
@@ -6400,8 +6493,6 @@ export default function GameScene({
         }
       }
 
-      visualGroundY = THREE.MathUtils.damp(visualGroundY, groundY, 20, dt);
-
       // Player Character Rig & Omnidirectional Free-Look Camera
       const activePlayerRig = character;
       const isThirdPerson = cameraModeRef.current === 'third';
@@ -6409,12 +6500,18 @@ export default function GameScene({
         prevCamMode = cameraModeRef.current;
         camLookSnapped = false;
       }
-      const targetBlend = isThirdPerson ? 1 : 0;
-      const isPerspectiveTransitioning = Math.abs(camModeBlend - targetBlend) > 0.015;
-      camModeBlend = camSnapped
-        ? targetBlend
-        : dampScalarExp(camModeBlend, targetBlend, 8.2, dt);
-      const blendT = camModeBlend * camModeBlend * (3 - 2 * camModeBlend);
+      stepCameraTransition(camTransition, {
+        mode: cameraModeRef.current,
+        targetElevationY: groundY,
+        floorKey: activeFloor,
+        dt,
+        snap: camSnapped,
+        slopeFollowLambda: 20,
+      });
+      visualGroundY = camTransition.cameraElevationY;
+      const isPerspectiveTransitioning = camTransition.isPerspectiveTransitioning;
+      const blendT = camTransition.perspectiveBlend;
+      const floorCamArcY = camTransition.floorTransitionArcY;
       const playerWorldY = visualGroundY + jumpOffsetY;
       activePlayerRig.root.position.set(playerX, playerWorldY, playerZ);
 
@@ -6660,10 +6757,15 @@ export default function GameScene({
         camSnapped = false;
         camLookSnapped = true;
       } else {
-        const posDamp = isPerspectiveTransitioning ? 10.5 : 13.5;
+        const posDamp = computeTransitionFollowDampRate(
+          isPerspectiveTransitioning,
+          camTransition.floorTransitionActive,
+        );
         const posAlpha = 1 - Math.exp(-posDamp * dt);
         _smoothCamPos.lerp(_desiredCamPos, posAlpha);
-        const lookAlpha = 1 - Math.exp(-(camLookSnapped ? 18 : 11.5) * dt);
+        const lookAlpha = 1 - Math.exp(
+          -(camLookSnapped ? 18 : camTransition.floorTransitionActive ? 10.5 : 11.5) * dt,
+        );
         _gSmoothLook.lerp(_lookTarget, lookAlpha);
         camLookSnapped = false;
       }
@@ -6674,10 +6776,10 @@ export default function GameScene({
           ? Math.sin(totalTime * 4.5) * THREE.MathUtils.lerp(0.04, 0.03, blendT)
           : 0;
 
-      if (blendT <= 0.01) {
+      if (blendT <= 0.005) {
         camera.position.set(
           _g1pPos.x + noise.x * holdDamp + layeredShake.offsetX,
-          _g1pPos.y + noise.y * holdDamp + layeredShake.offsetY,
+          _g1pPos.y + floorCamArcY + noise.y * holdDamp + layeredShake.offsetY,
           _g1pPos.z + noise.z * holdDamp + layeredShake.offsetZ,
         );
         camera.rotation.order = 'YXZ';
@@ -6689,7 +6791,7 @@ export default function GameScene({
       } else {
         camera.position.set(
           _smoothCamPos.x + noise.x * holdDamp + layeredShake.offsetX,
-          _smoothCamPos.y + noise.y * holdDamp + layeredShake.offsetY,
+          _smoothCamPos.y + floorCamArcY + noise.y * holdDamp + layeredShake.offsetY,
           _smoothCamPos.z + noise.z * holdDamp + layeredShake.offsetZ,
         );
         camera.lookAt(_gSmoothLook);
@@ -6721,8 +6823,6 @@ export default function GameScene({
           challengeModeRef.current === 'night_aftershock' ||
           activePowerState === 'emergency';
         const isPanicTrail = focus < 45 || effectiveIntensity > 0.35;
-        const chevY = FLOOR_ELEVATION[activeFloor] + 0.045;
-        const ribbonY = FLOOR_ELEVATION[activeFloor] + 0.036;
 
         navVisuals.updateNavigationVisuals({
           showObjective: currentMode === 'playing' && !ended && !workActive,
@@ -7257,6 +7357,10 @@ export default function GameScene({
           softwareStaticRendered = true;
         }
       }
+      if (!isSoftwareGl) {
+        const workMs = performance.now() - now;
+        dprCtrl.step(rawDt, dt, renderer, workMs, activeTargetFps);
+      }
       if (!firstFrameRendered) {
         firstFrameRendered = true;
         scheduleAssetProgress();
@@ -7271,8 +7375,8 @@ export default function GameScene({
       disposed = true;
       clearPendingAssetTimers();
       clearPendingQuizTimers();
+      officeFurnitureHandle?.clearRetryTimers();
       cancelAnimationFrame(rafId);
-      window.clearTimeout(adultCharsSafetyTimer);
       afterDrawPacer.clear();
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('keydown', onKeyDown);
@@ -7298,6 +7402,7 @@ export default function GameScene({
       matKit.dispose();
       character.dispose();
       for (const { rig } of npcRigs.values()) rig.dispose();
+      for (const amb of buildingAmbientRigs) amb.rig.dispose();
       for (const anx of Object.values(annexRooms)) anx.dispose();
       npcMarkerGeo.dispose();
       npcMarkerMatReady.dispose();

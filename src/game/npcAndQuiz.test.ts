@@ -147,13 +147,16 @@ test('pickTsunamiCitizenDialogue returns coastal warnings and cycles by seed', (
     'joined',
     'reached_hill',
     'breaker_warning',
+    'crowd_warning',
+    'tes_shelter',
   ];
   for (const t of triggers) {
-    const a = pickTsunamiCitizenDialogue(t, 0);
-    const b = pickTsunamiCitizenDialogue(t, 1);
-    assert.ok(a.text.length > 10);
-    assert.ok(b.text.length > 10);
-    assert.notEqual(a.text, b.text);
+    const lines = [0, 1, 2, 3].map((seed) => pickTsunamiCitizenDialogue(t, seed));
+    for (const line of lines) {
+      assert.ok(line.text.length > 10, `${t} line should be expressive Indonesian`);
+    }
+    const uniqueTexts = new Set(lines.map((l) => l.text));
+    assert.ok(uniqueTexts.size >= 4, `${t} should provide at least 4 distinct lines, got ${uniqueTexts.size}`);
   }
 });
 

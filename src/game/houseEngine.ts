@@ -9,7 +9,7 @@ export type HouseLightingMode = 'day' | 'night';
 export type HousePhase = 'prep_bag' | 'calm' | 'shaking' | 'evacuation' | 'aftershock' | 'resolved';
 
 export const HOUSE_PREP_DURATION_SEC = 120;
-export const TAS_SIAGA_MODEL_URL = '/assets/polyhaven/models/vintage_suitcase/vintage_suitcase.glb';
+export const TAS_SIAGA_MODEL_KIND = 'lowpoly_tas_siaga_backpack' as const;
 export const TAS_SIAGA_POS = { x: -1.65, y: 0, z: 4.25 } as const;
 
 export interface EmergencyBagItemDef {

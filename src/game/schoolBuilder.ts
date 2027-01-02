@@ -116,6 +116,7 @@ export interface SchoolSceneObjects {
     onQueued: () => void,
     onSettled: () => void,
   ) => void;
+  clearAssetTimers: () => void;
 }
 
 const SCHOOL_HEIGHT = 3.35;
@@ -1713,6 +1714,20 @@ export function buildSchoolScene(
 
   // 7. Async Loader: GPU-Instanced Poly Haven Classroom Props + Focal Accent Props
   let assetsLoadedOnce = false;
+  const pendingRetryTimers = new Set<number>();
+  const clearAssetTimers = () => {
+    for (const tid of pendingRetryTimers) {
+      window.clearTimeout(tid);
+    }
+    pendingRetryTimers.clear();
+  };
+  const scheduleRetry = (fn: () => void, delayMs: number, isDisposed: () => boolean) => {
+    const tid = window.setTimeout(() => {
+      pendingRetryTimers.delete(tid);
+      if (!isDisposed()) fn();
+    }, delayMs);
+    pendingRetryTimers.add(tid);
+  };
   const loadSchoolAssets = (
     allowShadows: boolean,
     isDisposed: () => boolean,
@@ -1744,7 +1759,7 @@ export function buildSchoolScene(
             if (!model) {
               const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
               if (!isOffline && attempt < maxPropAttempts) {
-                window.setTimeout(() => attemptSingle(attempt + 1), 1500 * attempt);
+                scheduleRetry(() => attemptSingle(attempt + 1), 1500 * attempt, isDisposed);
                 return;
               }
               onSettled();
@@ -1765,7 +1780,7 @@ export function buildSchoolScene(
             if (isDisposed()) return;
             const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
             if (!isOffline && attempt < maxPropAttempts) {
-              window.setTimeout(() => attemptSingle(attempt + 1), 1500 * attempt);
+              scheduleRetry(() => attemptSingle(attempt + 1), 1500 * attempt, isDisposed);
               return;
             }
             onSettled();
@@ -1794,7 +1809,7 @@ export function buildSchoolScene(
             if (!parts) {
               const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
               if (!isOffline && attempt < maxPropAttempts) {
-                window.setTimeout(() => attemptBatch(attempt + 1), 1500 * attempt);
+                scheduleRetry(() => attemptBatch(attempt + 1), 1500 * attempt, isDisposed);
                 return;
               }
               onSettled();
@@ -1838,7 +1853,7 @@ export function buildSchoolScene(
             if (isDisposed()) return;
             const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
             if (!isOffline && attempt < maxPropAttempts) {
-              window.setTimeout(() => attemptBatch(attempt + 1), 1500 * attempt);
+              scheduleRetry(() => attemptBatch(attempt + 1), 1500 * attempt, isDisposed);
               return;
             }
             onSettled();
@@ -1988,5 +2003,6 @@ export function buildSchoolScene(
       npc6: { x: 12.0, z: -5.8 }, // Putri in Kelas 2 open aisle
     },
     loadSchoolAssets,
+    clearAssetTimers,
   };
 }

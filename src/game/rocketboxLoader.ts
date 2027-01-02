@@ -6,15 +6,22 @@ import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 export const ROCKETBOX_PLAYER_URL = '/assets/rocketbox/Construction_Male_06.low.glb';
 
 export const ROCKETBOX_NPC_URLS = {
-  male08: '/assets/rocketbox/Construction_Male_08.low.glb',
-  male07: '/assets/rocketbox/Construction_Male_07.low.glb',
+  worker: '/assets/rocketbox/Business_Male_03.low.glb',
   floor4: '/assets/rocketbox/Business_Male_02.low.glb',
-  floor3: '/assets/rocketbox/Business_Male_06.low.glb',
+  medic: '/assets/rocketbox/Medical_Male_01.low.glb',
   floor2: '/assets/rocketbox/Security_Male_01.low.glb',
   floor1: '/assets/rocketbox/Male_Adult_17.low.glb',
-  female01: '/assets/rocketbox/Female_Adult_01.low.glb',
-  female02: '/assets/rocketbox/Female_Adult_02.low.glb',
+  tech: '/assets/rocketbox/Business_Male_06.low.glb',
+  exec: '/assets/rocketbox/Business_Female_01.low.glb',
+  noc: '/assets/rocketbox/Business_Female_02.low.glb',
   male03: '/assets/rocketbox/Male_Adult_03.low.glb',
+  admin: '/assets/rocketbox/Business_Female_03.low.glb',
+  female02: '/assets/rocketbox/Female_Adult_02.low.glb',
+  // Legacy aliases kept for reference/backward compatibility
+  floor3: '/assets/rocketbox/Business_Male_06.low.glb',
+  female01: '/assets/rocketbox/Female_Adult_01.low.glb',
+  male07: '/assets/rocketbox/Construction_Male_07.low.glb',
+  male08: '/assets/rocketbox/Construction_Male_08.low.glb',
 } as const;
 
 export const ROCKETBOX_CHILD_URLS = {
@@ -109,7 +116,7 @@ function getRocketboxMaxConcurrent(): number {
   return isSmallOrTouch ? 2 : 4;
 }
 
-const ROCKETBOX_MAX_ATTEMPTS = 4;
+const ROCKETBOX_MAX_ATTEMPTS = 3;
 let activeRocketboxLoads = 0;
 interface QueuedRocketboxTask {
   highPriority: boolean;
@@ -204,7 +211,7 @@ function delayMs(ms: number): Promise<void> {
 async function fetchRocketboxGltf(
   url: string,
   highPriority = false,
-  timeoutMs = 45000,
+  timeoutMs = 20000,
 ): Promise<GLTF> {
   let cached = gltfCache.get(url);
   if (!cached) {

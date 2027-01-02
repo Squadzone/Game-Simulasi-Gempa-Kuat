@@ -13,10 +13,9 @@ import SplashScreen from './components/SplashScreen';
 import HouseScene, { type HouseRunResult } from './components/HouseScene';
 import TsunamiScene, { type TsunamiController } from './components/TsunamiScene';
 import {
-  TSUNAMI_QUIZ_BANK,
+  computeTsunamiHazardCounts,
   getActiveTsunamiProtocolStations,
   getTsunamiPreset,
-  isTsunamiBreakerRequired,
   type TsunamiRunResult,
 } from './game/tsunamiEngine';
 import {
@@ -254,9 +253,7 @@ function createInitialHud(
           ? 4
           : 3
         : isTsunami
-          ? TSUNAMI_QUIZ_BANK.length +
-            (isTsunamiBreakerRequired(targetMagnitude) ? 1 : 0) +
-            getActiveTsunamiProtocolStations(targetMagnitude).length
+          ? computeTsunamiHazardCounts({ magnitude: targetMagnitude }).hazardsTotal
           : 15,
     contextualPrompt: null,
     medkitHealedAt: 0,
@@ -671,7 +668,7 @@ export default function App() {
   }, []);
 
   const ensureSplashIfLoading = useCallback(
-    (targetChallengeMode: ChallengeMode = challengeMode) => {
+    (targetChallengeMode: ChallengeMode = challengeMode, forceSceneRemount = false) => {
       const neededGroup: 'building' | 'school' | 'tsunami' | 'house' =
         targetChallengeMode === 'tsunami'
           ? 'tsunami'
@@ -681,28 +678,22 @@ export default function App() {
               ? 'school'
               : 'building';
       const cur = loadProgressRef.current;
-      if (!cur.allLoaded || cur.modeGroup !== neededGroup) {
-        if (cur.modeGroup !== neededGroup) {
-          const resetProgress: AssetLoadProgress = {
-            ...cur,
-            modeGroup: neededGroup,
-            allLoaded: false,
-            ratio: Math.min(cur.ratio, 0.25),
-            stages: {
-              ...cur.stages,
-              characters: false,
-              props: false,
-            },
-          };
-          loadProgressRef.current = resetProgress;
-          setLoadProgress(resetProgress);
-        }
+      const sceneCurrentlyUnmounted = mode !== 'playing' && mode !== 'paused';
+      if (
+        forceSceneRemount ||
+        sceneCurrentlyUnmounted ||
+        !cur.allLoaded ||
+        cur.modeGroup !== neededGroup
+      ) {
+        const resetProgress = createInitialLoadProgress(targetChallengeMode);
+        loadProgressRef.current = resetProgress;
+        setLoadProgress(resetProgress);
         if (!nosplashParam) {
           setSplashVisible(true);
         }
       }
     },
-    [challengeMode, nosplashParam],
+    [challengeMode, mode, nosplashParam],
   );
 
   const handleStart = useCallback(() => {
@@ -787,7 +778,8 @@ export default function App() {
     setSubtitle(INITIAL_SUBTITLE);
     setActiveQuizFloor(null);
     setHud(createInitialHud(challengeMode, studentGrade, targetMagnitude));
-    ensureSplashIfLoading(challengeMode);
+    // HouseScene rebuilds its WebGL scene when restartToken changes, so require SplashScreen preload again
+    ensureSplashIfLoading(challengeMode, challengeMode === 'house');
     setRestartToken((n) => n + 1);
     setMode('playing');
   }, [resetTouchInputs, challengeMode, studentGrade, targetMagnitude, ensureSplashIfLoading]);
@@ -1027,6 +1019,9 @@ export default function App() {
       saveCampaignProgress(nextCampaign);
       setCampaignProgress(nextCampaign);
 
+      const resetProgress = createInitialLoadProgress(challengeMode);
+      loadProgressRef.current = resetProgress;
+      setLoadProgress(resetProgress);
       setMode(finalStats.completed ? 'victory' : 'gameover');
     },
     [challengeMode, targetMagnitude, studentGrade],
@@ -1051,16 +1046,15 @@ export default function App() {
         safetyGrade: resolveRankGradeLabel(mappedRank),
         npcsSaved: res.taskNpcsSaved,
         npcsTotal: res.taskNpcsTotal,
-        hazardsCleared:
-          res.quizCorrect +
-          (isTsunamiBreakerRequired(res.magnitude) && res.breakerCut ? 1 : 0) +
-          (res.protocolDone ?? 0) +
-          (res.mitigationDone ?? 0),
-        hazardsTotal:
-          TSUNAMI_QUIZ_BANK.length +
-          (isTsunamiBreakerRequired(res.magnitude) ? 1 : 0) +
-          (res.protocolTotal ?? getActiveTsunamiProtocolStations(res.magnitude).length) +
-          (res.mitigationTotal ?? 5),
+        ...computeTsunamiHazardCounts({
+          magnitude: res.magnitude,
+          quizCorrect: res.quizCorrect,
+          breakerCut: Boolean(res.breakerCut),
+          protocolDone: res.protocolDone ?? 0,
+          protocolTotal: res.protocolTotal,
+          mitigationDone: res.mitigationDone ?? 0,
+          mitigationTotal: res.mitigationTotal ?? 5,
+        }),
         workTasksCompleted: 0,
         reachedFloor: 'floor1',
         checklist: {

@@ -4,6 +4,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   computeHudEmitInterval,
   computeShadowRefreshInterval,
+  createFrameRatePacer,
 } from '../game/renderPerf';
 import {
   hasBlockingOverlayModal,
@@ -80,7 +81,7 @@ import {
   dampScalarExp,
   evaluateCascadingExposure,
 } from '../game/cascadingHazards';
-import { HOUSE_WORLD_PROP_TOTAL, buildHouseWorld } from '../game/houseWorldBuilder';
+import { buildHouseWorld } from '../game/houseWorldBuilder';
 import { buildPlayerCharacter, type ActionPose, type CharacterRig } from '../game/playerCharacter';
 import type { OfficeMaterials } from '../game/sceneBuilders';
 import {
@@ -103,6 +104,11 @@ import {
   getPlayfieldPinchTouches,
   isPlayfieldZoomTarget,
 } from '../game/cameraZoom';
+import {
+  computeTransitionFollowDampRate,
+  createCameraTransitionState,
+  stepCameraTransition,
+} from '../game/cameraTransition';
 import { recordSplitPoint, shuffleQuizOptions } from '../game/progression';
 import {
   applyPlayerCalmAction,
@@ -121,6 +127,12 @@ import { disposeSceneResources } from '../game/renderPerf';
 import { EarthquakeAudioEngine } from '../utils/audioEngine';
 import { playNpcDialogCueMp3, preloadNpcDialogCueMp3s } from '../utils/npcCueAudio';
 import { createProceduralPBR, disposePBRSet } from '../utils/polyHavenLoader';
+import {
+  createAdaptiveDprController,
+  createTextureWarmupQueue,
+  detectDeviceQuality,
+  detectSoftwareWebGL,
+} from '../utils/webglSceneHelper';
 import {
   RadioAlertSystem,
   resolveMagnitudeRadioAlert,
@@ -453,36 +465,24 @@ export default function HouseScene({
     audio.setPaused(modeRef.current !== 'playing' || !isPlayingRef.current);
     audioRef.current = audio;
 
-    const isMobile =
-      window.innerWidth < 768 ||
-      Boolean(window.matchMedia?.('(pointer: coarse)')?.matches);
+    const isSoftwareGl = detectSoftwareWebGL();
+    const { profile: qualityProfile, isMobileOrTablet: isMobile } =
+      detectDeviceQuality(isSoftwareGl);
 
     const renderer = new THREE.WebGLRenderer({
-      antialias: !isMobile,
+      antialias: qualityProfile.antialias,
       powerPreference: 'high-performance',
+      stencil: false,
       preserveDrawingBuffer: false,
     });
-    const gl = renderer.getContext();
-    const dbg = gl.getExtension('WEBGL_debug_renderer_info');
-    const glRenderer = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) : '';
-    const isSoftwareGl = /swiftshader|llvmpipe|software/i.test(glRenderer);
-
-    const baseMaxDpr = isSoftwareGl
-      ? 1.0
-      : isMobile
-        ? Math.min(window.devicePixelRatio || 1, 1.2)
-        : Math.min(window.devicePixelRatio || 1, 1.5);
-    const minAdaptiveDpr = isSoftwareGl ? 1.0 : isMobile ? 0.85 : 1.0;
-    let currentDpr = baseMaxDpr;
-    let ewmaFrameMs = 16.6;
-    let dprAdjustCooldown = 3.5;
+    const dprCtrl = createAdaptiveDprController(isSoftwareGl, isMobile, qualityProfile);
     let frameCount = 0;
-    const allowShadows = !isSoftwareGl && !isMobile;
-    renderer.setPixelRatio(currentDpr);
+    const allowShadows = qualityProfile.allowShadows;
+    renderer.setPixelRatio(dprCtrl.getInitialDpr());
     renderer.setSize(container.clientWidth || window.innerWidth, Math.max(1, container.clientHeight || window.innerHeight));
     renderer.shadowMap.enabled = allowShadows;
     if (allowShadows) {
-      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      renderer.shadowMap.type = THREE.PCFShadowMap;
       renderer.shadowMap.autoUpdate = false;
       renderer.shadowMap.needsUpdate = true;
     }
@@ -543,7 +543,7 @@ export default function HouseScene({
     sun.position.set(12, 22, 16);
     sun.castShadow = allowShadows;
     if (allowShadows) {
-      sun.shadow.mapSize.set(1024, 1024);
+      sun.shadow.mapSize.set(qualityProfile.shadowMapSize, qualityProfile.shadowMapSize);
       sun.shadow.camera.near = 2;
       sun.shadow.camera.far = 52;
       sun.shadow.camera.left = -16;
@@ -563,28 +563,79 @@ export default function HouseScene({
     scene.add(fillRimLight);
 
     let propsLoaded = 0;
-    const propsTotal = HOUSE_WORLD_PROP_TOTAL;
+    let propsTotal = 0;
     let charsLoaded = 0;
     const charsTotal = 1 + HOUSE_FAMILY_NPCS.length;
+    let initFinished = false;
+    let firstFrameRendered = false;
+    let fontsReady = typeof document === 'undefined' || !document.fonts?.ready;
+    let sceneTexEnqueued = false;
+    let shaderCompiledAfterLoad = isSoftwareGl;
+    const texWarmup = createTextureWarmupQueue();
+
     const emitLoad = () => {
       if (disposed) return;
-      const total = charsTotal + propsTotal;
-      const loaded = charsLoaded + propsLoaded;
+      if (
+        initFinished &&
+        propsLoaded >= propsTotal &&
+        charsLoaded >= charsTotal &&
+        !sceneTexEnqueued &&
+        !isSoftwareGl
+      ) {
+        sceneTexEnqueued = true;
+        texWarmup.enqueueObjectTextures(scene);
+        texWarmup.flushBatch(renderer, 16);
+        if (texWarmup.pendingCount() === 0 && !shaderCompiledAfterLoad) {
+          try {
+            renderer.compile(scene, camera);
+          } catch {
+            // Safe fallback if driver rejects compile pass
+          }
+          shaderCompiledAfterLoad = true;
+        }
+      }
+      const texturesReady = isSoftwareGl || (sceneTexEnqueued && texWarmup.pendingCount() === 0);
+      const structureReady = initFinished && firstFrameRendered && shaderCompiledAfterLoad;
+      const environmentReady = initFinished && fontsReady && texturesReady;
+      const propsReady = initFinished && propsLoaded >= propsTotal && texturesReady;
+      const charactersReady = initFinished && charsLoaded >= charsTotal;
+      const extraTotal = 3;
+      const extraDone =
+        (firstFrameRendered ? 1 : 0) +
+        (fontsReady ? 1 : 0) +
+        (shaderCompiledAfterLoad && texturesReady ? 1 : 0);
+      const total = Math.max(1, extraTotal + charsTotal + propsTotal);
+      const loaded = Math.min(total, extraDone + charsLoaded + propsLoaded);
+      const allLoaded =
+        structureReady && environmentReady && propsReady && charactersReady;
       onLoadProgressRef.current({
         modeGroup: 'house',
         loaded,
         total,
-        ratio: total > 0 ? Math.min(1, loaded / total) : 1,
+        ratio: allLoaded ? 1 : Math.min(0.99, loaded / total),
         charsLoaded,
         charsTotal,
+        propsLoaded,
+        propsTotal,
         stages: {
-          structure: true,
-          environment: true,
-          props: propsLoaded >= propsTotal,
-          characters: charsLoaded >= charsTotal,
+          structure: structureReady,
+          environment: environmentReady,
+          props: propsReady,
+          characters: charactersReady,
         },
-        allLoaded: loaded >= total,
+        allLoaded,
       });
+    };
+
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      void document.fonts.ready.finally(() => {
+        fontsReady = true;
+        emitLoad();
+      });
+    }
+
+    const onPropQueued = () => {
+      propsTotal += 1;
     };
 
     const onPropSettled = () => {
@@ -597,18 +648,9 @@ export default function HouseScene({
       emitLoad();
     };
 
-    const world = buildHouseWorld({ isMobile, onPropSettled });
+    const world = buildHouseWorld({ isMobile, onPropQueued, onPropSettled });
     world.applyLighting(lightingModeRef.current, false);
     scene.add(world.group);
-
-    // Safety fallback: ensure all props & characters settle even on slow network
-    const houseLoadSafetyTimer = window.setTimeout(() => {
-      if (!disposed && (charsLoaded < charsTotal || propsLoaded < propsTotal)) {
-        charsLoaded = charsTotal;
-        propsLoaded = propsTotal;
-        emitLoad();
-      }
-    }, 3800);
 
     // Player flashlight (illuminates interior clearly at night or when MCB is turned off)
     const flashlight = new THREE.SpotLight(0xfffbeb, 0, 14, Math.PI / 5.2, 0.48, 1.3);
@@ -708,6 +750,7 @@ export default function HouseScene({
       };
     });
 
+    initFinished = true;
     emitLoad();
 
     // Reusable diegetic 3D ground ring directly under the active objective target
@@ -767,7 +810,8 @@ export default function HouseScene({
     const houseCamWalls = HOUSE_COLLIDERS.filter((c) => c.kind === 'wall');
     let houseCamPullDist = 5.4;
     let houseCamInit = false;
-    let houseCamBlend = cameraModeRef.current === 'first' ? 0 : 1;
+    const houseCamTransition = createCameraTransitionState(cameraModeRef.current, 0, 'house');
+    let houseCamBlend = houseCamTransition.perspectiveBlend;
     let houseCrouchCamBlend = 0;
     const _houseSmoothCam = new THREE.Vector3();
     const _houseSmoothLook = new THREE.Vector3();
@@ -1249,7 +1293,7 @@ export default function HouseScene({
           !hasBlockingOverlayModal() &&
           !isInteractiveFormElement(e.target) &&
           modeRef.current !== 'title' &&
-          isPlayingRef.current &&
+          (isPlayingRef.current || modeRef.current === 'paused') &&
           !quizOpenRef.current
         ) {
           onRequestRestartRef.current?.();
@@ -1450,36 +1494,47 @@ export default function HouseScene({
       }
     };
 
+    const framePacer = createFrameRatePacer(qualityProfile.targetFps);
+
     const tick = (now: number) => {
       if (disposed) return;
+      const activeRun =
+        modeRef.current === 'playing' &&
+        isPlayingRef.current &&
+        !quizOpenRef.current &&
+        !finishHandledRef.current;
+      const isIdleStatic =
+        modeRef.current === 'paused' ||
+        modeRef.current === 'victory' ||
+        modeRef.current === 'gameover' ||
+        finishHandledRef.current ||
+        quizOpenRef.current;
+      const activeTargetFps = isIdleStatic ? qualityProfile.idleFps : qualityProfile.targetFps;
+
+      if (!isSoftwareGl && firstFrameRendered && !framePacer.shouldRender(now, activeTargetFps)) {
+        rafId = requestAnimationFrame(tick);
+        return;
+      }
+
+      const frameStartMs = performance.now();
       const elapsedFrameMs = Math.max(4, now - lastTs);
       const rawDt = Math.min(0.05, Math.max(0.004, elapsedFrameMs / 1000));
       lastTs = now;
       visualTimeSec += rawDt;
       frameCount += 1;
 
-      // Adaptive DPR scaler to keep mobile & integrated GPUs smooth without frame drops
-      if (!isSoftwareGl && !isContextLost) {
-        ewmaFrameMs = ewmaFrameMs * 0.92 + Math.min(80, elapsedFrameMs) * 0.08;
-        dprAdjustCooldown = Math.max(0, dprAdjustCooldown - rawDt);
-        if (dprAdjustCooldown <= 0) {
-          if (ewmaFrameMs > 28 && currentDpr > minAdaptiveDpr + 0.04) {
-            currentDpr = Math.max(minAdaptiveDpr, Number((currentDpr - 0.15).toFixed(2)));
-            renderer.setPixelRatio(currentDpr);
-            dprAdjustCooldown = 2.5;
-          } else if (ewmaFrameMs < 18 && currentDpr < baseMaxDpr - 0.04) {
-            currentDpr = Math.min(baseMaxDpr, Number((currentDpr + 0.1).toFixed(2)));
-            renderer.setPixelRatio(currentDpr);
-            dprAdjustCooldown = 3.0;
+      if (!isSoftwareGl && sceneTexEnqueued && texWarmup.pendingCount() > 0) {
+        texWarmup.flushBatch(renderer, activeRun ? 4 : 16);
+        if (texWarmup.pendingCount() === 0 && !shaderCompiledAfterLoad) {
+          try {
+            renderer.compile(scene, camera);
+          } catch {
+            // Safe fallback if driver rejects compile pass
           }
+          shaderCompiledAfterLoad = true;
+          emitLoad();
         }
       }
-
-      const activeRun =
-        modeRef.current === 'playing' &&
-        isPlayingRef.current &&
-        !quizOpenRef.current &&
-        !finishHandledRef.current;
 
       const bagEval = prepDone ? liveBagEval : bagEvalRef.current;
       const isNight = lightingModeRef.current === 'night';
@@ -2587,8 +2642,8 @@ export default function HouseScene({
         // Flashlight beam
         houseCrouchCamBlend = dampScalarExp(
           houseCrouchCamBlend,
-          isCrouching ? 1 : 0,
-          isCrouching ? 6.8 : 5.4,
+          effectiveCrouching ? 1 : 0,
+          effectiveCrouching ? 6.8 : 5.4,
           rawDt,
         );
         const needsLight = isNight || mcbTripped;
@@ -2784,7 +2839,14 @@ export default function HouseScene({
         }
         camZoom = THREE.MathUtils.damp(camZoom, targetCamZoom, 10, rawDt);
         const wantThird = cameraModeRef.current !== 'first';
-        houseCamBlend = dampScalarExp(houseCamBlend, wantThird ? 1 : 0, 8.5, rawDt);
+        stepCameraTransition(houseCamTransition, {
+          mode: wantThird ? 'third' : 'first',
+          targetElevationY: 0,
+          floorKey: 'house',
+          dt: rawDt,
+          snap: !houseCamInit,
+        });
+        houseCamBlend = houseCamTransition.perspectiveBlend;
         const targetFov = THREE.MathUtils.clamp(
           THREE.MathUtils.lerp(70, isMobile ? 64 : 58, houseCamBlend) +
             (camZoom - 1.0) * 16 -
@@ -2797,7 +2859,7 @@ export default function HouseScene({
           camera.fov = dampScalarExp(camera.fov, targetFov, 8.5, rawDt);
           camera.updateProjectionMatrix();
         }
-        const isPerspectiveBlending = houseCamBlend > 0.02 && houseCamBlend < 0.98;
+        const isPerspectiveBlending = houseCamTransition.isPerspectiveTransitioning;
         // 1P camera pose
         const eyeY1p = THREE.MathUtils.lerp(1.54, 0.72, houseCrouchCamBlend);
         _house1pPos.set(px, eyeY1p, pz);
@@ -2837,7 +2899,7 @@ export default function HouseScene({
           _houseSmoothLook.copy(desiredLook);
           houseCamInit = true;
         } else {
-          const camFollow = isPerspectiveBlending ? 9.5 : 12.5;
+          const camFollow = computeTransitionFollowDampRate(isPerspectiveBlending, false);
           const k = 1 - Math.exp(-camFollow * rawDt);
           _houseSmoothCam.lerp(desiredPos, k);
           _houseSmoothLook.lerp(desiredLook, k);
@@ -3528,10 +3590,10 @@ export default function HouseScene({
           world.applyLighting(lightingModeRef.current, false);
         } else if (cameraModeRef.current === 'first') {
           world.setFrontCutaway(false);
-          camera.position.set(px, isCrouching ? 0.72 : 1.54, pz);
+          camera.position.set(px, THREE.MathUtils.lerp(1.54, 0.72, houseCrouchCamBlend), pz);
           camera.lookAt(
             px - Math.sin(camYaw) * 4,
-            (isCrouching ? 0.65 : 1.4) - Math.sin(camPitch - 0.3) * 2.2,
+            THREE.MathUtils.lerp(1.4, 0.65, houseCrouchCamBlend) - Math.sin(camPitch - 0.3) * 2.2,
             pz - Math.cos(camYaw) * 4,
           );
           playerRig.setVisible(false);
@@ -3567,6 +3629,14 @@ export default function HouseScene({
 
       if (!isContextLost) {
         renderer.render(scene, camera);
+        if (!firstFrameRendered) {
+          firstFrameRendered = true;
+          emitLoad();
+        }
+      }
+      if (!isSoftwareGl && !isContextLost) {
+        const workMs = performance.now() - frameStartMs;
+        dprCtrl.step(elapsedFrameMs / 1000, rawDt, renderer, workMs, activeTargetFps);
       }
       if (isSoftwareGl) afterDraw(tick);
       else rafId = requestAnimationFrame(tick);
@@ -3579,7 +3649,6 @@ export default function HouseScene({
       disposed = true;
       cancelAnimationFrame(rafId);
       clearPendingSync();
-      window.clearTimeout(houseLoadSafetyTimer);
       resizeObs.disconnect();
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);

@@ -79,6 +79,7 @@ export interface ExtraSurfaceSpec {
 
 export interface OfficeFurnitureHandle {
   updateSurfaceTopY: (floor: FloorId, x: number, z: number, actualTopY: number) => void;
+  clearRetryTimers: () => void;
 }
 
 export interface PopulateOfficeFurnitureParams {
@@ -1133,6 +1134,21 @@ export function populateBuildingOfficeFurniture(params: PopulateOfficeFurnitureP
     }
   };
 
+  const pendingRetryTimers = new Set<number>();
+  const clearRetryTimers = () => {
+    for (const tid of pendingRetryTimers) {
+      window.clearTimeout(tid);
+    }
+    pendingRetryTimers.clear();
+  };
+  const scheduleRetry = (fn: () => void, delayMs: number) => {
+    const tid = window.setTimeout(() => {
+      pendingRetryTimers.delete(tid);
+      if (!isDisposed()) fn();
+    }, delayMs);
+    pendingRetryTimers.add(tid);
+  };
+
   // 4. Place solid collision boxes + desktop PCs synchronously, then stream cached Poly Haven GLTFs
   OFFICE_FURNITURE_PLACEMENTS.forEach((item, idx) => {
     const parent = floorGroups[item.floor];
@@ -1246,7 +1262,7 @@ export function populateBuildingOfficeFurniture(params: PopulateOfficeFurnitureP
           if (!model) {
             const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
             if (!isOffline && attempt < maxPropAttempts) {
-              window.setTimeout(() => attemptLoad(attempt + 1), 1500 * attempt);
+              scheduleRetry(() => attemptLoad(attempt + 1), 1500 * attempt);
               return;
             }
             onModelSettled?.();
@@ -1300,7 +1316,7 @@ export function populateBuildingOfficeFurniture(params: PopulateOfficeFurnitureP
           if (isDisposed()) return;
           const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
           if (!isOffline && attempt < maxPropAttempts) {
-            window.setTimeout(() => attemptLoad(attempt + 1), 1500 * attempt);
+            scheduleRetry(() => attemptLoad(attempt + 1), 1500 * attempt);
             return;
           }
           onModelSettled?.();
@@ -1309,5 +1325,5 @@ export function populateBuildingOfficeFurniture(params: PopulateOfficeFurnitureP
     attemptLoad(1);
   });
 
-  return { updateSurfaceTopY };
+  return { updateSurfaceTopY, clearRetryTimers };
 }

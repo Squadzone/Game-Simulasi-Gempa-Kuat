@@ -27,6 +27,7 @@ import {
   createWallCrackTexture,
   type BuildingDamageLayer,
 } from './quakeDamageSystem';
+import { createTasSiagaBackpack } from './tasSiagaModel';
 
 const H = 3.35;
 
@@ -2333,67 +2334,17 @@ export function buildFloor1Scene(
     { id: 'f1-wall-w-s', minX: -5.28, maxX: -4.96, minZ: 2.62, maxZ: 8.35, minY: elev, maxY: elev + H, floor: 'floor1' },
   );
 
-  // Floor 1 Large Red Emergency Backpack (Tas Siaga Merah) beside Reception Desk (safe south edge)
+  // Floor 1 Large Red Multi-Pocket Emergency Backpack (Tas Siaga Bencana Merah-Kuning) beside Reception Desk
   const goBagPos = { x: -0.1, z: 3.65 };
   const goBagGroup = new THREE.Group();
   goBagGroup.position.set(goBagPos.x, 0, goBagPos.z);
   goBagGroup.rotation.y = 0.35;
-  const packRedMat = new THREE.MeshStandardMaterial({ color: 0xc81e1e, roughness: 0.78, metalness: 0.04 });
-  const packDarkRedMat = new THREE.MeshStandardMaterial({ color: 0x991b1b, roughness: 0.84, metalness: 0.04 });
-  const strapMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.88, metalness: 0.05 });
-  const reflectMat = new THREE.MeshStandardMaterial({
-    color: 0xe2e8f0,
-    emissive: 0x64748b,
-    emissiveIntensity: 0.28,
-    roughness: 0.28,
-    metalness: 0.45,
+  const goBagModel = createTasSiagaBackpack({
+    scale: 1.0,
+    castShadow: false,
+    receiveShadow: true,
   });
-  const whiteMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.45 });
-  const zipMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.35, metalness: 0.75 });
-  // Reinforced bottom base pad
-  addBoxMesh(goBagGroup, 0.44, 0.05, 0.26, strapMat, 0, 0.025, 0, false, true);
-  // Main tall upright backpack body + rounded dome top
-  addBoxMesh(goBagGroup, 0.42, 0.54, 0.24, packRedMat, 0, 0.32, 0, false, true);
-  const topDome = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.12, 0.12, 0.42, 12, 1, false, 0, Math.PI),
-    packRedMat,
-  );
-  topDome.rotation.z = Math.PI / 2;
-  topDome.rotation.y = Math.PI / 2;
-  topDome.scale.set(1, 1, 0.88);
-  topDome.position.set(0, 0.59, 0);
-  goBagGroup.add(topDome);
-  // Slightly darker back panel facing -Z
-  addBoxMesh(goBagGroup, 0.4, 0.52, 0.04, strapMat, 0, 0.31, -0.12, false, false);
-  // Top haul grab handle
-  const bagHandle = new THREE.Mesh(new THREE.TorusGeometry(0.065, 0.014, 6, 12, Math.PI), strapMat);
-  bagHandle.position.set(0, 0.69, -0.02);
-  goBagGroup.add(bagHandle);
-  // Large front zippered compartment pouch (+Z face)
-  addBoxMesh(goBagGroup, 0.34, 0.34, 0.08, packDarkRedMat, 0, 0.26, 0.14, false, true);
-  // Zipper tracks
-  addBoxMesh(goBagGroup, 0.34, 0.014, 0.015, zipMat, 0, 0.42, 0.18, false, false);
-  addBoxMesh(goBagGroup, 0.38, 0.014, 0.015, zipMat, 0, 0.54, 0.12, false, false);
-  // Reflective high-visibility safety strip
-  addBoxMesh(goBagGroup, 0.35, 0.04, 0.012, reflectMat, 0, 0.14, 0.182, false, false);
-  // Bold white emergency first-aid cross emblem on front pouch
-  addBoxMesh(goBagGroup, 0.11, 0.032, 0.012, whiteMat, 0, 0.31, 0.182, false, false);
-  addBoxMesh(goBagGroup, 0.032, 0.11, 0.012, whiteMat, 0, 0.31, 0.182, false, false);
-  // Side mesh pockets + water bottle peeking out right pocket
-  addBoxMesh(goBagGroup, 0.05, 0.24, 0.18, strapMat, -0.225, 0.22, 0.01, false, false);
-  addBoxMesh(goBagGroup, 0.05, 0.24, 0.18, strapMat, 0.225, 0.22, 0.01, false, false);
-  const bottleMesh = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.036, 0.036, 0.18, 10),
-    new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.22, metalness: 0.1, transparent: true, opacity: 0.85 }),
-  );
-  bottleMesh.position.set(0.24, 0.34, 0.01);
-  goBagGroup.add(bottleMesh);
-  // Two padded curved shoulder straps on back (-Z face)
-  for (const sx of [-0.11, 0.11]) {
-    addBoxMesh(goBagGroup, 0.065, 0.44, 0.035, packDarkRedMat, sx, 0.36, -0.155, false, false);
-    addBoxMesh(goBagGroup, 0.05, 0.14, 0.02, strapMat, sx, 0.14, -0.15, false, false);
-  }
-  addBoxMesh(goBagGroup, 0.24, 0.028, 0.025, strapMat, 0, 0.38, -0.17, false, false);
+  goBagGroup.add(goBagModel);
   g.add(goBagGroup);
 
   // Shattered glass hazard inside Lobby approaching Main Exit (walkable detour around north/south)

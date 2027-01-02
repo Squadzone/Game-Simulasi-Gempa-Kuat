@@ -9,16 +9,17 @@ Dibuat oleh **Yanuar Harry © Tahun 2026**.
 1. **Mode Gempa Kuat (Gedung 5 Lantai)**
    - Pilihan magnitudo: `M 6.0`, `M 7.4`, `M 8.2`, dan `M 9.1`.
    - Sub-mode tantangan: **Normal**, **Time Attack** (batas 7 menit / 420 detik), **Pemadaman** (senter darurat), **Susulan Malam**, dan **Gempa Acak**.
-   - Pengamanan bahaya tiap lantai (katup gas/uap, panel listrik, APAR, jalur tangga darurat hijau, larangan lift) dan evakuasi rekan kerja ke Titik Kumpul.
+   - Pengamanan bahaya tiap lantai (katup gas/uap, panel listrik, APAR, jalur tangga darurat hijau, larangan lift), evakuasi 11 rekan kerja, serta **6 NPC warga evakuasi tambahan** di plaza Titik Kumpul luar.
 2. **Mode Sekolah (8 Ruang Kelas · 1 Lantai)**
    - Pilihan jenjang **SD**, **SMP**, dan **SMA**.
-   - Mode belajar tanpa penalti HP dengan fokus berlindung di kolong meja, menjauhi kaca, mengajak teman sekelas, inspeksi struktur pasca-gempa, dan berkumpul di lapangan.
+   - Mode belajar tanpa penalti HP dengan fokus berlindung di kolong meja, menjauhi kaca, mengajak 6 teman sekelas, inspeksi struktur pasca-gempa, dan berkumpul di lapangan bersama **6 NPC guru/staf/warga sekolah tambahan**.
 3. **Mode Rumah Keluarga**
    - Fase persiapan **Tas Siaga** (2 menit) dengan pilihan pencahayaan **Siang / Malam**.
    - Berlindung saat guncangan, menutup regulator gas LPG, memadamkan api kompor, mematikan MCB, dan menuntun keluarga ke halaman aman.
 4. **Mode Tsunami Pesisir**
    - Pilihan magnitudo pesisir `M 7.4`, `M 8.2`, dan `M 9.1` (ETA gelombang 5 menit / 300 detik).
-   - Evakuasi dari pantai menuju **Bukit Aman (elevasi ≥ 20 m)** sambil memutus panel listrik pantai, melewati rintangan, dan mengajak warga naik.
+   - Evakuasi dari pantai menuju **Bukit Aman (elevasi ≥ 20 m)** atau shelter vertikal **Gedung TES Pesisir** (evakuasi multi-lantai hingga atap aman).
+   - **26 NPC Rocketbox unik** (6 warga tugas + 20 kerumunan warga yang ikut berlari ke tempat tinggi), 5 pos prosedur SOP, serta 5 tugas mitigasi mandiri di seluruh tingkat magnitudo.
 
 ## Fitur Utama
 
@@ -26,8 +27,9 @@ Dibuat oleh **Yanuar Harry © Tahun 2026**.
 - **Panduan Evakuasi Interaktif**: 4 langkah visual sebelum simulasi dimulai di setiap mode, ditambah layar pemuatan otomatis tanpa tombol ekstra.
 - **Kuis Mitigasi & Evaluasi Pasca-Sesi**: Kuis per lantai/pos dengan variasi soal, peta replay rute evakuasi, serta kuis adaptif yang menyesuaikan konteks mode dan kesalahan selama simulasi.
 - **Target Harian, Lencana K3, & Riwayat Sesi**: 15 misi harian bergilir, 14 lencana pencapaian K3, dan rekor pribadi per mode yang tersimpan di `localStorage`.
-- **Audio Narasi MP3 Sesuai Magnitudo & Efek Gempa Dinamis**: Narasi radio/interkom berbahasa Indonesia berbasis file `.mp3` (`public/audio/`) yang sinkron dengan magnitudo pilihan (`M 6.0 / M 7.4 / M 8.2 / M 9.1`), lengkap dengan efek guncangan dan derit bangunan.
-- **Responsif Multi-Perangkat & Optimalisasi WebGL**: Mendukung Desktop, Tablet (Portrait/Landscape), HP Portrait, dan HP Landscape dengan kontrol sentuh multitouch (analog + look-zone), zoom tombol/scroll/pinch, DPR adaptif, dan pembersihan resource GPU otomatis saat berpindah mode.
+- **Dialog, Reaksi, & Audio Warga Lebih Hidup**: Variasi dialog evakuasi berbahasa Indonesia (`crowd_warning`, `tes_shelter`, dll.) dan isyarat suara spasial MP3 sesuai jarak/arah warga, ditambah narasi radio/interkom sesuai magnitudo (`M 6.0 / M 7.4 / M 8.2 / M 9.1`).
+- **Transisi Kamera Halus & HUD Anti-Tumpuk**: Perpindahan lantai menggunakan kurva *easing* `cubic-bezier`, serta penataan otomatis penanda arah (*waypoint*), kartu kepanikan NPC, dan balon dialog agar tidak saling bertumpuk di Desktop, Tablet, HP Portrait, maupun HP Landscape.
+- **Responsif Multi-Perangkat & Optimalisasi WebGL**: Kontrol sentuh multitouch (analog + look-zone), zoom tombol/scroll/pinch, DPR adaptif, dan pembersihan resource GPU otomatis saat berpindah mode.
 
 ## Kontrol Bermain
 
@@ -54,7 +56,7 @@ Dibuat oleh **Yanuar Harry © Tahun 2026**.
 - **UI**: React 19, TypeScript, Tailwind CSS v4, Lucide Icons
 - **3D & WebGL**: Three.js (`0.188`)
 - **Build & Tooling**: Vite 8, `tsx` (`node:test`)
-- **Hosting**: Static SPA siap deploy di Vercel (`vercel.json`)
+- **CI/CD & Hosting**: GitHub Actions (`.github/workflows/ci.yml`), Static SPA siap deploy di Vercel (`vercel.json`)
 
 ## Menjalankan Secara Lokal
 
@@ -83,6 +85,14 @@ npm run dev
 | `npm run build` | Membangun bundle produksi ke folder `dist/` |
 | `npm run check` | Menjalankan `audit`, `lint`, `test`, dan `build` sekaligus sebelum rilis |
 | `npm run preview` | Menjalankan preview hasil build produksi |
+
+## GitHub Actions & Catatan Migrasi Node.js 24
+
+Workflow CI web tersedia di [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) untuk menjalankan `npm run check` otomatis pada setiap `push` dan `pull_request` dengan kompatibilitas runner **Node.js 24** (`FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'`, `actions/checkout@v5`, dan `actions/setup-node@v5`).
+
+Jika Anda menambahkan workflow build Android/Gradle di GitHub Actions:
+- Node.js 20 sudah *deprecated* di GitHub Actions runners; aksi versi lama (`actions/checkout@v4`, `actions/setup-java@v4`, `gradle/actions/setup-gradle@v4`) dipaksa berjalan di Node.js 24.
+- `actions/setup-java@v4` sudah *deprecated* dan tidak menerima pembaruan lagi — gunakan **`actions/setup-java@v5`** (bersama `actions/checkout@v5` dan versi terbaru `gradle/actions/setup-gradle`).
 
 ## Deploy ke Vercel
 
@@ -115,6 +125,9 @@ vercel --prod
 ## Struktur Proyek
 
 ```text
+├── .github/
+│   └── workflows/
+│       └── ci.yml       # Workflow CI otomatis (Node.js 24 compatible)
 ├── public/
 │   ├── assets/          # Aset 3D Rocketbox (.glb) dan lingkungan PolyHaven (.hdr)
 │   ├── audio/           # File audio narasi MP3 & manifest.json
@@ -124,7 +137,7 @@ vercel --prod
 ├── src/
 │   ├── assets/          # Tekstur dan gambar latar belakang menu
 │   ├── components/      # Scene 3D (GameScene, SchoolScene, HouseScene, TsunamiScene), HUD, Modal
-│   ├── game/            # Engine fisika, kolisi, kuis, progresi, misi harian, builder 3D, & unit test
+│   ├── game/            # Engine fisika, kolisi, kerumunan ambient, kuis, progresi, builder 3D, & unit test
 │   └── utils/           # Audio engine, radio alert, efek lingkungan, loader aset, helper WebGL
 ├── index.html
 ├── package.json

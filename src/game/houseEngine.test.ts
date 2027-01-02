@@ -17,7 +17,7 @@ import {
   HOUSE_STOVE_FIRE_POS,
   HOUSE_TASKS,
   HOUSE_WORLD,
-  TAS_SIAGA_MODEL_URL,
+  TAS_SIAGA_MODEL_KIND,
   TAS_SIAGA_POS,
   buildHouseCompassMarkers,
   buildHouseObjectives,
@@ -34,6 +34,7 @@ import {
   isInsideHouseShelter,
   resolveHouseCollision,
 } from './houseEngine';
+import { createTasSiagaBackpack } from './tasSiagaModel';
 import { cleanTouchControlText } from '../utils/deviceMode';
 
 test('emergency bag evaluation scores default 6 essentials at 100 readiness and penalizes distractors', () => {
@@ -211,10 +212,50 @@ test('house phase progression, compass, objectives, quizzes, and S-rank scoring 
   assert.ok(sRank.safetyScore >= 95);
 });
 
-test('all 10 emergency bag items and Tas Siaga have clear pickup positions and valid local Poly Haven GLBs', () => {
+test('all 10 emergency bag items and low-poly red/yellow Tas Siaga backpack have valid assets and geometry', () => {
+  assert.equal(TAS_SIAGA_MODEL_KIND, 'lowpoly_tas_siaga_backpack');
+  const trackedGeos: unknown[] = [];
+  const trackedMats: unknown[] = [];
+  const bag = createTasSiagaBackpack({
+    scale: 1,
+    trackGeo: (g) => {
+      trackedGeos.push(g);
+      return g;
+    },
+    trackMat: (m) => {
+      trackedMats.push(m);
+      return m;
+    },
+  });
+  const meshNames = new Set<string>();
+  const matColors = new Set<number>();
+  bag.traverse((obj) => {
+    const mesh = obj as { isMesh?: boolean; name?: string; material?: { color?: { getHex?: () => number } } };
+    if (mesh.isMesh) {
+      if (mesh.name) meshNames.add(mesh.name);
+      const hex = mesh.material?.color?.getHex?.();
+      if (typeof hex === 'number') matColors.add(hex);
+    }
+  });
+  assert.ok(trackedGeos.length >= 20, `expected rich multi-part low-poly backpack (>=20 geos), got ${trackedGeos.length}`);
+  assert.ok(trackedMats.length >= 8, `expected varied PBR materials (>=8), got ${trackedMats.length}`);
+  assert.ok(matColors.has(0xdc2626), 'Tas Siaga backpack must use emergency red primary body');
+  assert.ok(matColors.has(0xfacc15), 'Tas Siaga backpack must use yellow safety list stripes');
+  for (const requiredPart of [
+    'tas_siaga_main_body',
+    'tas_siaga_top_flap',
+    'tas_siaga_front_upper_pocket',
+    'tas_siaga_front_lower_pocket',
+    'tas_siaga_side_pouch_left_lower',
+    'tas_siaga_side_pouch_right',
+    'tas_siaga_shoulder_strap',
+    'tas_siaga_water_bottle',
+    'tas_siaga_badge',
+  ]) {
+    assert.ok(meshNames.has(requiredPart), `missing backpack part ${requiredPart}`);
+  }
+
   const publicDir = path.resolve(process.cwd(), 'public');
-  const suitcasePath = path.join(publicDir, TAS_SIAGA_MODEL_URL.replace(/^\//, ''));
-  assert.ok(fs.existsSync(suitcasePath), `missing Tas Siaga GLB at ${suitcasePath}`);
 
   const checkClear = (x: number, z: number, label: string, minClear = 0.16) => {
     for (const c of HOUSE_COLLIDERS) {

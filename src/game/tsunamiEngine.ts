@@ -453,7 +453,7 @@ export const TSUNAMI_TASK_NPCS: readonly TsunamiNpcDef[] = [
     id: 'ts_task_4',
     name: 'Pak Budi',
     roleLabel: 'Warga Perumahan',
-    url: '/assets/rocketbox/Business_Male_02.low.glb',
+    url: '/assets/rocketbox/Gardener_Male_01.low.glb',
     isTaskNpc: true,
     scale: 1.0,
     startX: -11.5,
@@ -467,7 +467,7 @@ export const TSUNAMI_TASK_NPCS: readonly TsunamiNpcDef[] = [
     id: 'ts_task_5',
     name: 'Pak Joko',
     roleLabel: 'Pekerja Bangunan',
-    url: '/assets/rocketbox/Construction_Male_06.low.glb',
+    url: '/assets/rocketbox/Construction_Male_07.low.glb',
     isTaskNpc: true,
     scale: 1.0,
     startX: 11.4,
@@ -498,7 +498,7 @@ export const TSUNAMI_CROWD_NPCS: readonly TsunamiNpcDef[] = [
     id: 'ts_crowd_1',
     name: 'Warga 1',
     roleLabel: 'Warga',
-    url: '/assets/rocketbox/Business_Male_06.low.glb',
+    url: '/assets/rocketbox/Sports_Male_01.low.glb',
     isTaskNpc: false,
     scale: 1.0,
     startX: -18.0,
@@ -512,7 +512,7 @@ export const TSUNAMI_CROWD_NPCS: readonly TsunamiNpcDef[] = [
     id: 'ts_crowd_2',
     name: 'Warga 2',
     roleLabel: 'Warga',
-    url: '/assets/rocketbox/Construction_Male_07.low.glb',
+    url: '/assets/rocketbox/Sports_Female_01.low.glb',
     isTaskNpc: false,
     scale: 1.0,
     startX: 17.5,
@@ -526,7 +526,7 @@ export const TSUNAMI_CROWD_NPCS: readonly TsunamiNpcDef[] = [
     id: 'ts_crowd_3',
     name: 'Warga 3',
     roleLabel: 'Warga',
-    url: '/assets/rocketbox/Construction_Male_08.low.glb',
+    url: '/assets/rocketbox/Female_Adult_05.low.glb',
     isTaskNpc: false,
     scale: 1.0,
     startX: -6.0,
@@ -619,6 +619,160 @@ export const TSUNAMI_CROWD_NPCS: readonly TsunamiNpcDef[] = [
     safeOffsetX: 0.0,
     safeOffsetZ: 5.6,
     runSpeed: 4.7,
+  },
+  {
+    id: 'ts_crowd_10',
+    name: 'Bu Sari',
+    roleLabel: 'Pengunjung Pantai',
+    url: '/assets/rocketbox/Female_Adult_01.low.glb',
+    isTaskNpc: false,
+    scale: 0.98,
+    startX: -14.5,
+    startZ: 10.0,
+    yaw: 0.9,
+    safeOffsetX: -8.5,
+    safeOffsetZ: -1.2,
+    runSpeed: 5.0,
+  },
+  {
+    id: 'ts_crowd_11',
+    name: 'Bu Ratna',
+    roleLabel: 'Pengunjung Pantai',
+    url: '/assets/rocketbox/Female_Adult_02.low.glb',
+    isTaskNpc: false,
+    scale: 0.97,
+    startX: 13.8,
+    startZ: 10.5,
+    yaw: -0.8,
+    safeOffsetX: 8.4,
+    safeOffsetZ: -0.8,
+    runSpeed: 4.9,
+  },
+  {
+    id: 'ts_crowd_12',
+    name: 'Pak Rahmat',
+    roleLabel: 'Warga Pesisir',
+    url: '/assets/rocketbox/Male_Adult_03.low.glb',
+    isTaskNpc: false,
+    scale: 1.0,
+    startX: 1.2,
+    startZ: 18.0,
+    yaw: Math.PI * 0.95,
+    safeOffsetX: -0.4,
+    safeOffsetZ: -3.2,
+    runSpeed: 5.2,
+  },
+  {
+    id: 'ts_crowd_13',
+    name: 'dr. Arman',
+    roleLabel: 'Relawan Medis',
+    url: '/assets/rocketbox/Medical_Male_01.low.glb',
+    isTaskNpc: false,
+    scale: 1.0,
+    startX: 16.2,
+    startZ: 29.0,
+    yaw: -1.2,
+    safeOffsetX: 0.4,
+    safeOffsetZ: -6.2,
+    runSpeed: 5.4,
+  },
+  {
+    id: 'ts_crowd_14',
+    name: 'Bu Maya',
+    roleLabel: 'Wisatawan',
+    url: '/assets/rocketbox/Business_Female_01.low.glb',
+    isTaskNpc: false,
+    scale: 0.98,
+    startX: -24.0,
+    startZ: 14.5,
+    yaw: 1.1,
+    safeOffsetX: -4.8,
+    safeOffsetZ: -6.0,
+    runSpeed: 5.1,
+  },
+  {
+    id: 'ts_crowd_15',
+    name: 'Bu Nina',
+    roleLabel: 'Warga Pesisir',
+    url: '/assets/rocketbox/Business_Female_02.low.glb',
+    isTaskNpc: false,
+    scale: 0.97,
+    startX: -2.0,
+    startZ: 29.5,
+    yaw: 0.35,
+    safeOffsetX: -8.2,
+    safeOffsetZ: 1.4,
+    runSpeed: 5.2,
+  },
+  {
+    id: 'ts_crowd_16',
+    name: 'Bu Dini',
+    roleLabel: 'Warga Desa',
+    url: '/assets/rocketbox/Business_Female_03.low.glb',
+    isTaskNpc: false,
+    scale: 0.97,
+    startX: 5.0,
+    startZ: 38.5,
+    yaw: -0.65,
+    safeOffsetX: 8.0,
+    safeOffsetZ: -5.0,
+    runSpeed: 5.0,
+  },
+  {
+    id: 'ts_crowd_17',
+    name: 'Pak Wahyu',
+    roleLabel: 'Warga Desa',
+    url: '/assets/rocketbox/Business_Male_02.low.glb',
+    isTaskNpc: false,
+    scale: 1.0,
+    startX: -9.5,
+    startZ: 51.0,
+    yaw: 1.0,
+    safeOffsetX: -8.0,
+    safeOffsetZ: 6.8,
+    runSpeed: 5.3,
+  },
+  {
+    id: 'ts_crowd_18',
+    name: 'Pak Dedi',
+    roleLabel: 'Warga Desa',
+    url: '/assets/rocketbox/Business_Male_03.low.glb',
+    isTaskNpc: false,
+    scale: 1.0,
+    startX: 12.5,
+    startZ: 63.0,
+    yaw: -1.1,
+    safeOffsetX: 8.2,
+    safeOffsetZ: 6.6,
+    runSpeed: 5.2,
+  },
+  {
+    id: 'ts_crowd_19',
+    name: 'Pak Agus',
+    roleLabel: 'Warga Bukit',
+    url: '/assets/rocketbox/Business_Male_06.low.glb',
+    isTaskNpc: false,
+    scale: 1.0,
+    startX: -8.5,
+    startZ: 78.0,
+    yaw: 0.7,
+    safeOffsetX: 4.6,
+    safeOffsetZ: -6.2,
+    runSpeed: 5.3,
+  },
+  {
+    id: 'ts_crowd_20',
+    name: 'Pak Tono',
+    roleLabel: 'Pekerja Desa',
+    url: '/assets/rocketbox/Construction_Male_08.low.glb',
+    isTaskNpc: false,
+    scale: 1.0,
+    startX: 7.8,
+    startZ: 82.0,
+    yaw: -0.9,
+    safeOffsetX: -2.8,
+    safeOffsetZ: -6.8,
+    runSpeed: 5.4,
   },
 ];
 
@@ -873,6 +1027,33 @@ export function getActiveTsunamiObstacles(magnitude: number): TsunamiObstacleDef
 
 export function isTsunamiBreakerRequired(magnitude: number): boolean {
   return magnitude >= 7.4;
+}
+
+export function computeTsunamiHazardCounts(params: {
+  magnitude: number;
+  quizCorrect?: number;
+  breakerCut?: boolean;
+  protocolDone?: number;
+  protocolTotal?: number;
+  mitigationDone?: number;
+  mitigationTotal?: number;
+}): { hazardsCleared: number; hazardsTotal: number } {
+  const breakerRequired = isTsunamiBreakerRequired(params.magnitude);
+  const protocolTotal =
+    params.protocolTotal ?? getActiveTsunamiProtocolStations(params.magnitude).length;
+  const mitigationTotal =
+    params.mitigationTotal ?? getActiveTsunamiMitigationTasks(params.magnitude).length;
+  const hazardsCleared =
+    Math.max(0, params.quizCorrect ?? 0) +
+    (breakerRequired && params.breakerCut ? 1 : 0) +
+    Math.max(0, params.protocolDone ?? 0) +
+    Math.max(0, params.mitigationDone ?? 0);
+  const hazardsTotal =
+    TSUNAMI_QUIZ_BANK.length +
+    (breakerRequired ? 1 : 0) +
+    protocolTotal +
+    mitigationTotal;
+  return { hazardsCleared, hazardsTotal };
 }
 
 export interface TsunamiMedkitDef {
@@ -1161,6 +1342,16 @@ export function getTsunamiVerticalShelterColliders(currentY: number): TsunamiCol
   const t = 0.22;
   const out: TsunamiColliderRect[] = [];
 
+  // Ground East Landing north rail (prevents slipping past the north columns right on entry)
+  if (currentY >= s.groundDeckY - 0.05 && currentY < s.groundDeckY + 0.25) {
+    out.push({
+      minX: s.eastLandingMinX,
+      maxX: s.maxX,
+      minZ: s.southLaneMaxZ - t * 0.5,
+      maxZ: s.southLaneMaxZ + t * 0.5,
+    });
+  }
+
   // Only enforce perimeter guardrails once player is actually inside/on the elevated shelter zone
   const onElevated = currentY >= s.groundDeckY + 0.25;
   if (onElevated) {
@@ -1176,19 +1367,28 @@ export function getTsunamiVerticalShelterColliders(currentY: number): TsunamiCol
     }
   }
 
+  const onMidDeckBand = currentY >= s.midDeckY - 0.9 && currentY <= s.midDeckY + 0.85;
+
   // Interior lane handrails on ramps (keep turning landings and Rooftop main deck open!)
   if (currentY >= s.groundDeckY + 0.15 && currentY < s.roofDeckY - 0.85) {
-    // Guardrail separating South ramp from central atrium
-    if (currentY < s.midDeckY - 0.9 || currentY > s.midDeckY + 0.85) {
+    // Guardrail separating South ramp / Floor 2 balcony from the atrium / lower Flight 1
+    out.push({
+      minX: s.westLandingMaxX + 0.05,
+      maxX: s.eastLandingMinX - 0.05,
+      minZ: s.southLaneMaxZ - t * 0.5,
+      maxZ: s.southLaneMaxZ + t * 0.5,
+    });
+    // Guardrail separating Floor 2 inspection balcony west edge from the central void
+    if (onMidDeckBand) {
       out.push({
-        minX: s.westLandingMaxX + 0.05,
-        maxX: s.eastLandingMinX - 0.05,
+        minX: -26.2 - t * 0.5,
+        maxX: -26.2 + t * 0.5,
         minZ: s.southLaneMaxZ - t * 0.5,
-        maxZ: s.southLaneMaxZ + t * 0.5,
+        maxZ: s.northLaneMinZ + t * 0.5,
       });
     }
-    // Guardrail separating North ramp from central atrium (except Floor 2 transit bridge x > -26.0)
-    const northBlockMaxX = currentY >= s.midDeckY - 0.9 && currentY <= s.midDeckY + 0.85 ? -26.3 : s.eastLandingMinX - 0.05;
+    // Guardrail separating North ramp from central atrium (except Floor 2 transit bridge x > -26.2)
+    const northBlockMaxX = onMidDeckBand ? -26.3 : s.eastLandingMinX - 0.05;
     if (northBlockMaxX > s.westLandingMaxX + 0.2) {
       out.push({
         minX: s.westLandingMaxX + 0.05,
@@ -1203,6 +1403,13 @@ export function getTsunamiVerticalShelterColliders(currentY: number): TsunamiCol
       minX: s.westLandingMaxX + 0.05,
       maxX: s.eastLandingMinX - 0.05,
       minZ: s.northLaneMinZ - t * 0.5,
+      maxZ: s.northLaneMinZ + t * 0.5,
+    });
+    // Rooftop west parapet matching the rendered 3D safety rail (prevents dropping to West Landing 2)
+    out.push({
+      minX: s.westLandingMaxX - t * 0.5,
+      maxX: s.westLandingMaxX + t * 0.5,
+      minZ: s.minZ - t * 0.5,
       maxZ: s.northLaneMinZ + t * 0.5,
     });
   }
