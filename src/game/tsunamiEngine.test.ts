@@ -7,25 +7,34 @@ import {
   TSUNAMI_MAGNITUDE_LIST,
   TSUNAMI_MAGNITUDE_PRESETS,
   TSUNAMI_MEDKITS,
+  TSUNAMI_MITIGATION_TASKS,
   TSUNAMI_OBSTACLES,
   TSUNAMI_PROTOCOL_STATIONS,
   TSUNAMI_QUIZ_BANK,
   TSUNAMI_TASK_NPCS,
+  TSUNAMI_VERTICAL_SHELTER,
   TSUNAMI_WORLD,
   buildTsunamiCompassMarkers,
   buildTsunamiObjectives,
   computeTsunamiScore,
   computeTsunamiPathWaypoints,
   evaluateTsunamiState,
+  getActiveTsunamiMitigationTasks,
   getActiveTsunamiObstacles,
   getActiveTsunamiProtocolStations,
   getEvacRoadCenterX,
   getTsunamiHouseColliders,
+  getTsunamiMitigationProfile,
   getTsunamiTerrainHeight,
+  getTsunamiVerticalShelterColliders,
+  getTsunamiWalkableSurfaceY,
   getTsunamiWaterSurfaceY,
   getTsunamiZoneLesson,
+  isInsideVerticalShelterFootprint,
+  isOnVerticalShelterRoof,
   isTsunamiBreakerRequired,
   resolveTsunamiCollision,
+  stepTsunamiPosition,
 } from './tsunamiEngine';
 
 test('tsunami presets exclude M 6.0, enforce 5-minute (300s) ETA across M 7.4/M 8.2/M 9.1, and scale obstacle density', () => {
@@ -458,6 +467,226 @@ test('5 tsunami SOP protocol stations are active across all magnitudes with zero
     protectedDuringQuake: true,
   });
   assert.ok(timeline.some((e) => e.id === 'ts_protocol_sop'));
+});
+
+test('TES vertical evacuation shelter and 5 independent mitigation tasks work cleanly across M 7.4/M 8.2/M 9.1', async () => {
+  const { buildTsunamiHazardMap } = await import('./cascadingHazards');
+  const { buildTsunamiResultTimeline } = await import('./uiGuards');
+
+  const s = TSUNAMI_VERTICAL_SHELTER;
+  // Rooftop clears every magnitude's peak wave height AND safe elevation requirement
+  for (const mag of TSUNAMI_MAGNITUDE_LIST) {
+    const preset = TSUNAMI_MAGNITUDE_PRESETS[mag];
+    assert.ok(s.roofDeckY >= preset.safeElevationM, `TES roof below safeElevationM for M ${mag}`);
+    assert.ok(s.roofDeckY > preset.peakWaveHeightM + 4, `TES roof margin too tight for M ${mag}`);
+    assert.equal(getActiveTsunamiMitigationTasks(mag).length, 5);
+    assert.ok(getTsunamiMitigationProfile(mag).targetMitigations >= 3);
+  }
+
+  // Footprint clear of houses, NPCs, protocol stations, medkits, breaker, and obstacles
+  const houseCols = getTsunamiHouseColliders();
+  for (const hc of houseCols) {
+    const overlapX = hc.maxX > s.minX - 0.5 && hc.minX < s.apronEndX + 0.5;
+    const overlapZ = hc.maxZ > s.minZ - 0.5 && hc.minZ < s.maxZ + 0.5;
+    assert.ok(!(overlapX && overlapZ), 'TES vertical shelter overlaps a village house collider');
+  }
+  for (const n of ALL_TSUNAMI_NPCS) {
+    assert.ok(
+      !isInsideVerticalShelterFootprint(n.startX, n.startZ, 0.4),
+      `NPC ${n.id} spawns inside TES footprint`,
+    );
+  }
+  for (const st of TSUNAMI_PROTOCOL_STATIONS) {
+    assert.ok(
+      !isInsideVerticalShelterFootprint(st.x, st.z, 0.4),
+      `protocol station ${st.id} inside TES footprint`,
+    );
+  }
+  for (const obs of TSUNAMI_OBSTACLES) {
+    assert.ok(
+      !isInsideVerticalShelterFootprint(obs.x, obs.z, 0.4),
+      `obstacle ${obs.id} inside TES footprint`,
+    );
+  }
+
+  // Check 5 mitigation tasks zero overlap against houses, protocol stations, obstacles, breaker, medkits
+  for (const mt of TSUNAMI_MITIGATION_TASKS) {
+    if (mt.elevationY === undefined) {
+      const r = resolveTsunamiCollision(mt.x, mt.z, 0.5, houseCols);
+      assert.ok(Math.hypot(r.x - mt.x, r.z - mt.z) < 0.05, `${mt.id} overlaps a house`);
+      assert.ok(
+        !isInsideVerticalShelterFootprint(mt.x, mt.z, 0.2),
+        `ground mitigation ${mt.id} overlaps TES footprint`,
+      );
+      for (const st of TSUNAMI_PROTOCOL_STATIONS) {
+        assert.ok(Math.hypot(mt.x - st.x, mt.z - st.z) >= 2.2, `${mt.id} too close to ${st.id}`);
+      }
+      for (const obs of TSUNAMI_OBSTACLES) {
+        assert.ok(Math.hypot(mt.x - obs.x, mt.z - obs.z) >= 2.2, `${mt.id} too close to ${obs.id}`);
+      }
+      for (const mk of TSUNAMI_MEDKITS) {
+        assert.ok(Math.hypot(mt.x - mk.x, mt.z - mk.z) >= 2.0, `${mt.id} too close to ${mk.id}`);
+      }
+      assert.ok(
+        Math.hypot(mt.x - TSUNAMI_COASTAL_BREAKER.x, mt.z - TSUNAMI_COASTAL_BREAKER.z) >= 2.0,
+        `${mt.id} too close to breaker`,
+      );
+    } else {
+      assert.ok(
+        isInsideVerticalShelterFootprint(mt.x, mt.z, -0.5),
+        `elevated mitigation ${mt.id} outside TES deck`,
+      );
+      assert.equal(mt.elevationY, s.midDeckY);
+    }
+  }
+
+  // Walk simulation from coastal road all the way up 4 switchback flights to TES rooftop deck
+  const waypoints: Array<[number, number]> = [
+    [-12.5, 25.8], // road
+    [-17.4, 25.8], // ground east landing
+    [-30.6, 25.8], // west landing 1 (south)
+    [-30.6, 32.2], // west landing 1 (north)
+    [-17.4, 32.2], // floor 2 east landing (north)
+    [-17.4, 29.0], // floor 2 east landing (mid)
+    [-21.2, 29.0], // visit Floor 2 TES checklist station!
+    [-17.4, 29.0], // back to floor 2 east landing
+    [-17.4, 25.8], // floor 2 east landing (south)
+    [-30.6, 25.8], // west landing 2 (south)
+    [-30.6, 32.2], // west landing 2 (north)
+    [-17.4, 32.2], // rooftop east terrace (north)
+    [-17.4, 27.6], // rooftop east terrace (center)
+    [-24.0, 27.6], // main rooftop safe assembly circle!
+  ];
+  let cx = waypoints[0][0];
+  let cz = waypoints[0][1];
+  let cy = getTsunamiWalkableSurfaceY(cx, cz, 0);
+  let sawFloor2ChecklistHeight = false;
+
+  for (let i = 1; i < waypoints.length; i++) {
+    const [tx, tz] = waypoints[i];
+    const dist = Math.hypot(tx - cx, tz - cz);
+    const steps = Math.max(1, Math.ceil(dist / 0.35));
+    for (let k = 1; k <= steps; k++) {
+      const nx = cx + (tx - cx) / (steps - k + 1);
+      const nz = cz + (tz - cz) / (steps - k + 1);
+      const cols = isInsideVerticalShelterFootprint(cx, cz, 1.4)
+        ? [...houseCols, ...getTsunamiVerticalShelterColliders(cy)]
+        : houseCols;
+      const moved = stepTsunamiPosition(cx, cz, nx, nz, 0.52, cols);
+      const prevY = cy;
+      cy = getTsunamiWalkableSurfaceY(moved.x, moved.z, cy);
+      assert.ok(
+        Math.abs(cy - prevY) <= 0.48,
+        `steep/discontinuous ramp step at (${moved.x.toFixed(2)}, ${moved.z.toFixed(2)}): ${prevY.toFixed(2)} -> ${cy.toFixed(2)}`,
+      );
+      cx = moved.x;
+      cz = moved.z;
+      if (Math.hypot(cx - -21.2, cz - 29.0) < 0.7 && Math.abs(cy - s.midDeckY) < 0.3) {
+        sawFloor2ChecklistHeight = true;
+      }
+    }
+    assert.ok(
+      Math.hypot(cx - tx, cz - tz) < 0.7,
+      `TES waypoint ${i} (${tx}, ${tz}) blocked; ended at (${cx.toFixed(2)}, ${cz.toFixed(2)}, y=${cy.toFixed(2)})`,
+    );
+  }
+  assert.ok(sawFloor2ChecklistHeight, 'walk path reached Floor 2 TES checklist deck at y=12m');
+  assert.ok(isOnVerticalShelterRoof(cx, cz, cy), `player should be on TES roof deck (y=${cy.toFixed(2)})`);
+  assert.ok(cy >= 20.5, `TES roof height too low: ${cy}`);
+
+  // Confirm dry & safe above M 9.1 peak inundation water level
+  const peakState = evaluateTsunamiState(360, TSUNAMI_MAGNITUDE_PRESETS[9.1]);
+  const waterY = getTsunamiWaterSurfaceY(cx, cz, peakState, 360);
+  assert.ok(waterY === null || cy > waterY + 3.0, `TES roof not safely above M 9.1 water (${waterY} vs ${cy})`);
+
+  // Objectives, compass, scoring, zone lesson, hazard map, timeline
+  assert.equal(getTsunamiZoneLesson('evakuasi_vertikal', 20).tone, 'info');
+  const obj = buildTsunamiObjectives({
+    phase: 'approaching',
+    taskSaved: 3,
+    taskTotal: 6,
+    elevationM: 21,
+    safeElevationM: 20,
+    distToHillM: 120,
+    protocolDone: 5,
+    protocolTotal: 5,
+    mitigationDone: 4,
+    mitigationTotal: 5,
+    onVerticalRoof: true,
+  });
+  assert.ok(obj.some((o) => o.id === 'ts_obj_mitigation' && o.status === 'active'));
+  assert.equal(obj.find((o) => o.id === 'ts_obj_hill')?.status, 'done');
+
+  const nav = buildTsunamiCompassMarkers({
+    playerX: 0,
+    playerZ: 24,
+    camYaw: 0,
+    pendingTaskNpcs: [],
+    pendingMitigationTasks: TSUNAMI_MITIGATION_TASKS,
+    includeVerticalShelter: true,
+  });
+  assert.ok(nav.markers.some((m) => m.id === s.id && m.label === 'Gedung TES'));
+  assert.ok(nav.markers.some((m) => m.id === 'ts_mit_radio_check'));
+
+  const scoreVert = computeTsunamiScore({
+    completed: true,
+    magnitude: 9.1,
+    healthLeft: 90,
+    taskNpcsSaved: 4,
+    quizCorrect: 2,
+    quizTotal: 3,
+    elapsedSimSec: 170,
+    protocolDone: 4,
+    protocolTotal: 5,
+    mitigationDone: 5,
+    mitigationTotal: 5,
+    evacuationRoute: 'vertical_shelter',
+  });
+  const scoreNoMit = computeTsunamiScore({
+    completed: true,
+    magnitude: 9.1,
+    healthLeft: 90,
+    taskNpcsSaved: 4,
+    quizCorrect: 2,
+    quizTotal: 3,
+    elapsedSimSec: 170,
+    protocolDone: 4,
+    protocolTotal: 5,
+    mitigationDone: 0,
+    mitigationTotal: 5,
+    evacuationRoute: 'hilltop',
+  });
+  assert.ok(scoreVert.score > scoreNoMit.score);
+
+  const map = buildTsunamiHazardMap({
+    magnitude: 8.2,
+    breakerCut: true,
+    completed: true,
+    completedMitigationIds: ['ts_mit_radio_check', 'ts_mit_tes_checklist'],
+    evacuationRoute: 'vertical_shelter',
+  });
+  assert.equal(map.find((p) => p.id === s.id)?.cleared, true);
+  assert.equal(map.find((p) => p.id === 'ts_safe')?.cleared, false);
+  assert.equal(map.find((p) => p.id === 'ts_mit_radio_check')?.cleared, true);
+
+  const tl = buildTsunamiResultTimeline({
+    elapsedSimSec: 195,
+    magnitude: 8.2,
+    completed: true,
+    maxElevationM: 21,
+    taskNpcsSaved: 5,
+    taskNpcsTotal: 6,
+    quizCorrect: 3,
+    quizTotal: 3,
+    breakerCut: true,
+    protocolDone: 5,
+    protocolTotal: 5,
+    mitigationDone: 5,
+    mitigationTotal: 5,
+    evacuationRoute: 'vertical_shelter',
+    protectedDuringQuake: true,
+  });
+  assert.ok(tl.some((e) => e.id === 'ts_mitigation_self'));
 });
 
 

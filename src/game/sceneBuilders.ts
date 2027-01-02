@@ -1615,7 +1615,7 @@ export function buildOfficeScene(
     crackGeo,
     new THREE.LineBasicMaterial({ color: 0xe6f2f8, transparent: true, opacity: 0.72 }),
   );
-  windowCrackMesh.position.set(0, 0, f5MinZ + 0.02);
+  windowCrackMesh.position.set(0, 0, f5MinZ - 0.01);
   windowCrackMesh.visible = false;
   scene.add(windowCrackMesh);
 
@@ -1660,9 +1660,9 @@ export function buildOfficeScene(
     [0.52, -0.42, 0.9, -0.55],
     [-0.5, 0.35, 0.7, 1.05],
   ]);
-  addCrackRibbon(2.05, 2.68, ROOM_HALF_D - 0.01, Math.PI, [
-    [-0.55, -0.15, 0.65, 0.95],
-    [0.55, -0.18, 0.62, -1.05],
+  addCrackRibbon(2.05, 2.86, ROOM_HALF_D - 0.01, Math.PI, [
+    [-0.55, -0.1, 0.65, 0.95],
+    [0.55, -0.12, 0.62, -1.05],
   ]);
   wallCracksGroup.visible = false;
   scene.add(wallCracksGroup);
@@ -1764,7 +1764,7 @@ export function buildOfficeScene(
 
   addF5WallDamage(2, ROOM_HALF_W - 0.03, 1.6, 1.85, 2.3, 2.2, -Math.PI / 2);
   addF5WallDamage(2, 2.9, 1.6, ROOM_HALF_D - 0.02, 2.1, 2.1, Math.PI);
-  addF5WallDamage(2, 2.2, 1.6, 4.06, 2.3, 2.2, 0);
+  addF5WallDamage(2, -1.4, 1.6, 4.06, 2.3, 2.2, 0);
 
   addF5WallDamage(3, -ROOM_HALF_W + 0.03, 1.5, 2.1, 2.6, 2.5, Math.PI / 2);
   addF5WallDamage(3, -0.6, 1.55, ROOM_HALF_D - 0.02, 2.5, 2.4, Math.PI);
@@ -1773,15 +1773,15 @@ export function buildOfficeScene(
   // MMI IX (M 9.1) severe wall breaches (tembok jebol + rebar + rubble pile)
   addF5WallDamage(4, -ROOM_HALF_W + 0.04, 1.48, -0.4, 2.45, 2.2, Math.PI / 2, { rx: -ROOM_HALF_W + 0.5, rz: -0.4, seed: 801 });
   addF5WallDamage(4, -0.8, 1.48, ROOM_HALF_D - 0.03, 2.4, 2.15, Math.PI, { rx: -0.8, rz: ROOM_HALF_D - 0.48, seed: 811 });
-  addF5WallDamage(4, 1.9, 1.45, 7.55, 2.2, 2.1, Math.PI, { rx: 1.9, rz: 7.05, seed: 823 });
+  addF5WallDamage(4, 0.9, 1.45, 7.57, 2.2, 2.1, Math.PI, { rx: 0.9, rz: 7.05, seed: 823 });
 
   // Panoramic North window escalating glass cracks + inward jagged glass shard fans
-  const f5WinZ = f5MinZ + 0.05;
+  const f5WinZ = f5MinZ - 0.015;
   for (const [tier, w, opacityOff] of [
-    [1, winW * 0.48, 0.01],
-    [2, winW * 0.72, 0.02],
-    [3, winW * 0.94, 0.03],
-    [4, winW * 0.98, 0.04],
+    [1, winW * 0.48, 0.004],
+    [2, winW * 0.72, 0.008],
+    [3, winW * 0.94, 0.012],
+    [4, winW * 0.98, 0.016],
   ] as const) {
     const gm = new THREE.Mesh(new THREE.PlaneGeometry(w, ROOM_HEIGHT - 0.74), f5GlassMats[tier - 1]);
     gm.position.set(tier === 1 ? -1.4 : 0, 1.7, f5WinZ + opacityOff);

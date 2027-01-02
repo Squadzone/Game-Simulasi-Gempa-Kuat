@@ -728,12 +728,12 @@ export default function HouseScene({
     // Progressive structural wall & floor cracks + plaster dust / collapse dust bursts
     const houseCracks = createStructuralCrackSystem(
       [
-        { x: -3.05, y: 1.55, z: -0.4, w: 1.8, h: 1.7, rotY: Math.PI / 2, threshold: 0.14 },
+        { x: -3.05, y: 1.55, z: 1.15, w: 1.4, h: 1.5, rotY: Math.PI / 2, threshold: 0.14 },
         { x: -3.05, y: 1.45, z: 4.4, w: 1.6, h: 1.5, rotY: Math.PI / 2, threshold: 0.28 },
-        { x: 0.8, y: 1.65, z: -6.32, w: 2.1, h: 1.6, rotY: 0, threshold: 0.2 },
-        { x: 4.2, y: 1.55, z: -6.32, w: 1.9, h: 1.5, rotY: 0, threshold: 0.36 },
+        { x: 0.0, y: 1.65, z: -6.32, w: 1.6, h: 1.5, rotY: 0, threshold: 0.2 },
+        { x: 4.2, y: 1.95, z: -6.32, w: 1.8, h: 1.1, rotY: 0, threshold: 0.36 },
         { x: 6.82, y: 1.5, z: 2.1, w: 1.9, h: 1.6, rotY: -Math.PI / 2, threshold: 0.26 },
-        { x: -2.2, y: 1.5, z: 5.32, w: 1.8, h: 1.4, rotY: Math.PI, threshold: 0.42 },
+        { x: -6.82, y: 1.5, z: 2.6, w: 1.8, h: 1.4, rotY: Math.PI / 2, threshold: 0.42 },
         { x: 0.5, y: 0.025, z: 2.3, w: 2.4, h: 2.1, rotX: -Math.PI / 2, threshold: 0.22 },
         { x: 3.1, y: 0.025, z: -1.8, w: 2.1, h: 1.9, rotX: -Math.PI / 2, threshold: 0.48 },
       ],

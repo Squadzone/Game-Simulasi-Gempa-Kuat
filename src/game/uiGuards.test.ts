@@ -430,4 +430,57 @@ test('Deep-audit UI, cache, audio, and Tsunami hazard guards are present', async
   });
 });
 
+test('3D cracks, glass shard fans, arc anchors, shared crack caches, slope pitch, and framed art remain aligned', async () => {
+  const { readFileSync } = await import('node:fs');
+  const floorBuildersSrc = readFileSync('src/game/floorBuilders.ts', 'utf8');
+  const envFxSrc = readFileSync('src/utils/environmentalFx.ts', 'utf8');
+  const schoolBuilderSrc = readFileSync('src/game/schoolBuilder.ts', 'utf8');
+  const sceneBuildersSrc = readFileSync('src/game/sceneBuilders.ts', 'utf8');
+  const gameSceneSrc = readFileSync('src/components/GameScene.tsx', 'utf8');
+  const schoolSceneSrc = readFileSync('src/components/SchoolScene.tsx', 'utf8');
+  const houseSceneSrc = readFileSync('src/components/HouseScene.tsx', 'utf8');
+  const tsunamiSceneSrc = readFileSync('src/components/TsunamiScene.tsx', 'utf8');
 
+  // Shared floor crack textures and materials must be protected from scene disposal
+  assert.match(floorBuildersSrc, /tex\.userData\.__sharedCache\s*=\s*true/);
+  assert.match(floorBuildersSrc, /mat\.userData\.__sharedCache\s*=\s*true/);
+
+  // Short-circuit arcs must follow randomized panel/breaker positions after applyTaskLayout
+  assert.match(envFxSrc, /setSourcePosition:\s*\(id:\s*string,\s*x:\s*number,\s*y:\s*number,\s*z:\s*number\)\s*=>\s*void/);
+  assert.match(gameSceneSrc, /buildingArcs\.setSourcePosition\(\s*'f4_breaker_arc'/);
+  assert.match(schoolSceneSrc, /schoolArcs\.setSourcePosition\(\s*'sch_power_arc'/);
+
+  // School corridor glass shard fan must mirror cleanly around z=0 when schoolGlassSide === 'south'
+  assert.match(
+    schoolBuilderSrc,
+    /if\s*\(variant\.schoolGlassSide\s*===\s*'south'\)\s*\{[\s\S]*?corridorGlassFan\.position\.set\(0,\s*0,\s*0\);[\s\S]*?corridorGlassFan\.scale\.z\s*=\s*-1;/,
+  );
+
+  // Floor 5 glass crack overlays and LineSegments must sit flush on the glass pane (f5MinZ - 0.04)
+  assert.match(sceneBuildersSrc, /windowCrackMesh\.position\.set\(0,\s*0,\s*f5MinZ\s*-\s*0\.01\)/);
+  assert.match(sceneBuildersSrc, /const\s+f5WinZ\s*=\s*f5MinZ\s*-\s*0\.015/);
+
+  // Tsunami road crack pitch must align uphill (+ slopePitch), not inverted
+  assert.match(tsunamiSceneSrc, /rotX:\s*-Math\.PI\s*\/\s*2\s*\+\s*slopePitch/);
+
+  // Ensure previously floating / doorway-spanning / cutaway-wall cracks do not regress
+  const gameCracksBlock = gameSceneSrc.match(/const buildingCracks = createStructuralCrackSystem\([\s\S]*?\);/)?.[0] ?? '';
+  assert.ok(gameCracksBlock.length > 0, 'buildingCracks block missing');
+  assert.doesNotMatch(gameCracksBlock, /z:\s*-3\.45/);
+  assert.doesNotMatch(gameCracksBlock, /z:\s*3\.72/);
+  assert.doesNotMatch(gameCracksBlock, /z:\s*3\.45/);
+
+  const schoolCracksBlock = schoolSceneSrc.match(/const schoolCracks = createStructuralCrackSystem\([\s\S]*?\);/)?.[0] ?? '';
+  assert.ok(schoolCracksBlock.length > 0, 'schoolCracks block missing');
+  assert.doesNotMatch(schoolCracksBlock, /z:\s*-5\.45/);
+  assert.doesNotMatch(schoolCracksBlock, /z:\s*1\.85/);
+  assert.doesNotMatch(schoolCracksBlock, /z:\s*-1\.85/);
+
+  const houseCracksBlock = houseSceneSrc.match(/const houseCracks = createStructuralCrackSystem\([\s\S]*?\);/)?.[0] ?? '';
+  assert.ok(houseCracksBlock.length > 0, 'houseCracks block missing');
+  assert.doesNotMatch(houseCracksBlock, /z:\s*-0\.4\b/);
+  assert.doesNotMatch(houseCracksBlock, /z:\s*5\.32\b/);
+
+  // Floor 5 framed artwork must not be clobbered by an undersized hanging_picture_frame_01 swap
+  assert.doesNotMatch(gameSceneSrc, /swapGroupWithModel\(\s*office\.framedArtInner\s*,/);
+});

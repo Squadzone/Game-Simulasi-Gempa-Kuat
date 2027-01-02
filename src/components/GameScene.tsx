@@ -1170,20 +1170,7 @@ export default function GameScene({
     swapGroupWithModel(office.clockGroup, 'wall_clock', 0.48, 0.48, 0.08, 0, () => {
       office.clockGroup.position.y = 2.14;
     }, 'high');
-    const savedArtwork = office.framedArtInner.children.find(
-      (c) => (c as THREE.Mesh).geometry?.type === 'PlaneGeometry',
-    );
-    swapGroupWithModel(office.framedArtInner, 'hanging_picture_frame_01', 1.38, 1.04, 0.08, 0, (box) => {
-      office.framedArtInner.position.y = -0.52;
-      if (savedArtwork) {
-        savedArtwork.position.set(
-          (box.min.x + box.max.x) * 0.5,
-          (box.min.y + box.max.y) * 0.5,
-          box.max.z + 0.008,
-        );
-        office.framedArtInner.add(savedArtwork);
-      }
-    }, 'high');
+    // Keep office.framedArtInner's crisp 1.38x1.04 procedural frame + 1.24x0.90 artwork so the canvas never overflows or misaligns with an undersized GLB frame.
     office.pendants.forEach((p) => {
       swapGroupWithModel(p.fixtureGroup, 'mounted_fluorescent_lights', 1.55, 0.14, 0.22, 0, undefined, 'high');
     });
@@ -1387,15 +1374,15 @@ export default function GameScene({
     // Progressive structural wall & floor cracks across 5 building floors
     const buildingCracks = createStructuralCrackSystem(
       [
-        { x: -3.2, y: FLOOR_ELEVATION.floor5 + 1.55, z: -3.45, w: 1.9, h: 1.6, rotY: 0, threshold: 0.14 },
-        { x: 2.1, y: FLOOR_ELEVATION.floor5 + 1.45, z: 3.45, w: 1.7, h: 1.5, rotY: Math.PI, threshold: 0.24 },
+        { x: -4.47, y: FLOOR_ELEVATION.floor5 + 1.55, z: -3.6, w: 1.9, h: 1.6, rotY: Math.PI / 2, threshold: 0.14 },
+        { x: -2.2, y: FLOOR_ELEVATION.floor5 + 1.45, z: 3.77, w: 1.7, h: 1.5, rotY: Math.PI, threshold: 0.24 },
         { x: 0.2, y: FLOOR_ELEVATION.floor5 + 0.025, z: 1.1, w: 2.3, h: 2.0, rotX: -Math.PI / 2, threshold: 0.3 },
-        { x: -1.6, y: FLOOR_ELEVATION.floor4 + 1.55, z: 3.72, w: 2.0, h: 1.6, rotY: 0, threshold: 0.22 },
+        { x: 0.4, y: FLOOR_ELEVATION.floor4 + 1.55, z: 3.93, w: 2.0, h: 1.6, rotY: 0, threshold: 0.22 },
         { x: 1.4, y: FLOOR_ELEVATION.floor4 + 0.025, z: 6.0, w: 2.6, h: 2.2, rotX: -Math.PI / 2, threshold: 0.34 },
-        { x: 0.6, y: FLOOR_ELEVATION.floor3 + 1.5, z: 8.22, w: 2.1, h: 1.6, rotY: Math.PI, threshold: 0.28 },
+        { x: 0.6, y: FLOOR_ELEVATION.floor3 + 1.5, z: 8.17, w: 2.1, h: 1.6, rotY: Math.PI, threshold: 0.28 },
         { x: -1.2, y: FLOOR_ELEVATION.floor3 + 0.025, z: 6.0, w: 2.4, h: 2.1, rotX: -Math.PI / 2, threshold: 0.42 },
-        { x: 1.2, y: FLOOR_ELEVATION.floor2 + 1.5, z: 3.72, w: 1.9, h: 1.5, rotY: 0, threshold: 0.36 },
-        { x: -0.8, y: FLOOR_ELEVATION.floor1 + 1.55, z: 3.72, w: 2.0, h: 1.6, rotY: 0, threshold: 0.46 },
+        { x: 1.2, y: FLOOR_ELEVATION.floor2 + 1.5, z: 3.6, w: 1.9, h: 1.5, rotY: 0, threshold: 0.36 },
+        { x: -0.8, y: FLOOR_ELEVATION.floor1 + 1.55, z: 8.17, w: 2.0, h: 1.6, rotY: Math.PI, threshold: 0.46 },
       ],
       41,
     );
@@ -2468,6 +2455,12 @@ export default function GameScene({
       rebuildBuildingDynamicEvents(activeRunLayout.seed);
       office.applyTaskLayout(activeRunLayout.buildingTasks);
       floor4.applyTaskLayout(activeRunLayout.buildingTasks);
+      buildingArcs.setSourcePosition(
+        'f4_breaker_arc',
+        floor4.breakerPos.x,
+        FLOOR_ELEVATION.floor4 + 1.45,
+        floor4.breakerPos.z,
+      );
       floor3.applyTaskLayout(activeRunLayout.buildingTasks);
       floor2.applyTaskLayout(activeRunLayout.buildingTasks);
       floor1.applyTaskLayout(activeRunLayout.buildingTasks);

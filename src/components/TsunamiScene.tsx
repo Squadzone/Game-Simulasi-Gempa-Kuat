@@ -18,23 +18,31 @@ import {
   ALL_TSUNAMI_NPCS,
   TSUNAMI_COASTAL_BREAKER,
   TSUNAMI_MEDKITS,
+  TSUNAMI_MITIGATION_TASKS,
   TSUNAMI_OBSTACLES,
   TSUNAMI_PROTOCOL_STATIONS,
   TSUNAMI_QUIZ_BANK,
+  TSUNAMI_VERTICAL_SHELTER,
   TSUNAMI_WORLD,
   buildTsunamiCompassMarkers,
   buildTsunamiObjectives,
   computeTsunamiScore,
   computeTsunamiPathWaypoints,
   evaluateTsunamiState,
+  getActiveTsunamiMitigationTasks,
   getActiveTsunamiProtocolStations,
   getEvacRoadCenterX,
   getTsunamiHouseColliders,
+  getTsunamiMitigationProfile,
   getTsunamiPreset,
   getTsunamiSolidObstacleColliders,
   getTsunamiTerrainHeight,
+  getTsunamiVerticalShelterColliders,
+  getTsunamiWalkableSurfaceY,
   getTsunamiWaterSurfaceY,
   getTsunamiZoneLesson,
+  isInsideVerticalShelterFootprint,
+  isOnVerticalShelterRoof,
   isTsunamiBreakerRequired,
   pickTsunamiQuiz,
   resolveTsunamiCollision,
@@ -660,7 +668,7 @@ export default function TsunamiScene({
           z: cz,
           w: 3.6,
           h: 2.8,
-          rotX: -Math.PI / 2 - slopePitch,
+          rotX: -Math.PI / 2 + slopePitch,
           rotZ: (i % 3 - 1) * 0.25,
           threshold: 0.1 + i * 0.06,
         };
@@ -1226,6 +1234,7 @@ export default function TsunamiScene({
     let breakerCut = false;
     const usedMedkitIds = new Set<string>();
     const completedProtocolIds = new Set<string>();
+    const completedMitigationIds = new Set<string>();
     let medkitHealedAt = 0;
     let actionPulseTimer = 0;
     let actionPulseDur = 1.0;
@@ -1309,6 +1318,7 @@ export default function TsunamiScene({
       breakerCut = false;
       usedMedkitIds.clear();
       completedProtocolIds.clear();
+      completedMitigationIds.clear();
       medkitHealedAt = 0;
       actionPulseTimer = 0;
       actionPulseDur = 1.0;
@@ -1794,16 +1804,20 @@ export default function TsunamiScene({
         });
       }
 
+      const shelterColliders = isInsideVerticalShelterFootprint(px, pz, 1.4)
+        ? getTsunamiVerticalShelterColliders(py)
+        : [];
       const playerColliders = obstaclesActive
         ? [
             ...colliders,
+            ...shelterColliders,
             ...getTsunamiSolidObstacleColliders(
               activePreset.magnitude,
-              jumpY >= 0.28,
+              jumpY >= 0.28 || py >= TSUNAMI_VERTICAL_SHELTER.groundDeckY + 1.0,
               activeDynBoxes,
             ),
           ]
-        : colliders;
+        : [...colliders, ...shelterColliders];
       const npcColliders = obstaclesActive
         ? [
             ...colliders,
@@ -1829,13 +1843,15 @@ export default function TsunamiScene({
         splitTimes = recordSplitPoint(splitTimes, distanceTraveled, nextDist, simTimeSec, 20);
         distanceTraveled = nextDist;
       }
-      py = getTsunamiTerrainHeight(px, pz);
+      py = getTsunamiWalkableSurfaceY(px, pz, py);
       if (py > maxElevationM) maxElevationM = py;
       if (playing) {
         if (tsState.phase === 'quake_alert' || tsState.phase === 'receding') {
           triggerZoneLesson('pantai_rawan');
         }
-        if (pz >= TSUNAMI_WORLD.coastalRoadStartZ && pz < TSUNAMI_WORLD.hillStartZ) {
+        if (isInsideVerticalShelterFootprint(px, pz, 0.5) && py >= TSUNAMI_VERTICAL_SHELTER.groundDeckY + 0.5) {
+          triggerZoneLesson('evakuasi_vertikal');
+        } else if (pz >= TSUNAMI_WORLD.coastalRoadStartZ && pz < TSUNAMI_WORLD.hillStartZ) {
           triggerZoneLesson('jalan_evakuasi');
         } else if (pz >= TSUNAMI_WORLD.hillStartZ && py < activePreset.safeElevationM) {
           triggerZoneLesson('lereng_menanjak');
@@ -1845,12 +1861,15 @@ export default function TsunamiScene({
       }
 
       const activeProtocolStations = getActiveTsunamiProtocolStations(activePreset.magnitude);
+      const activeMitigationTasks = getActiveTsunamiMitigationTasks(activePreset.magnitude);
+      const activeMitProfile = getTsunamiMitigationProfile(activePreset.magnitude);
       world.updateObstacles({
         timeSec: visualTimeSec,
         active: obstaclesActive,
         breakerCut: breakerCut || !breakerRequired,
         usedMedkitIds,
         completedProtocolIds,
+        completedMitigationIds,
         stormMood: tsState.stormMood,
         activeMagnitude: activePreset.magnitude,
       });
@@ -2407,8 +2426,20 @@ export default function TsunamiScene({
           }
         }
       }
+      let nearMitigation: (typeof TSUNAMI_MITIGATION_TASKS)[number] | null = null;
+      if (tsState.phase !== 'normal_waves') {
+        for (const mt of activeMitigationTasks) {
+          if (completedMitigationIds.has(mt.id)) continue;
+          const elevOk =
+            mt.elevationY === undefined || Math.abs(py - mt.elevationY) <= 2.2;
+          if (elevOk && Math.hypot(px - mt.x, pz - mt.z) <= 2.95) {
+            nearMitigation = mt;
+            break;
+          }
+        }
+      }
 
-      if (interactKeyEdgeRef.current && (nearBreaker || nearProtocol || nearMedkit || nearestTask)) {
+      if (interactKeyEdgeRef.current && (nearBreaker || nearProtocol || nearMitigation || nearMedkit || nearestTask)) {
         interactTriggerRef.current = true;
       }
       interactKeyEdgeRef.current = false;
@@ -2458,6 +2489,28 @@ export default function TsunamiScene({
           }
           radio.broadcast(
             nearProtocol.radioDoneMessage,
+            'safe',
+            'chime',
+            5200,
+          );
+        } else if (nearMitigation) {
+          completedMitigationIds.add(nearMitigation.id);
+          focus = Math.min(100, focus + nearMitigation.focusBonus);
+          if (nearMitigation.healthBonus > 0) {
+            health = Math.min(100, health + nearMitigation.healthBonus);
+            medkitHealedAt = Date.now();
+          }
+          actionPulsePose =
+            nearMitigation.visualType === 'life_jacket'
+              ? 'use_medkit'
+              : nearMitigation.visualType === 'neighbor_door'
+                ? 'help_npc'
+                : 'flip_switch';
+          actionPulseDur = 0.85;
+          actionPulseTimer = 0.85;
+          audio.playChime(nearMitigation.healthBonus > 0 ? 'medkit' : 'quiz_ok');
+          radio.broadcast(
+            nearMitigation.radioDoneMessage,
             'safe',
             'chime',
             5200,
@@ -2638,7 +2691,8 @@ export default function TsunamiScene({
       const camZ = pz - Math.cos(camYaw) * effHoriz;
       const hMid = getTsunamiTerrainHeight((px + camX) * 0.5, (pz + camZ) * 0.5);
       const hEnd = getTsunamiTerrainHeight(camX, camZ);
-      const safeGroundY = Math.max(hMid + 1.15, hEnd + 1.35);
+      const onTes = isInsideVerticalShelterFootprint(px, pz, 0.8) && py >= TSUNAMI_VERTICAL_SHELTER.groundDeckY + 0.5;
+      const safeGroundY = onTes ? py + 0.35 : Math.max(hMid + 1.15, hEnd + 1.35);
       const baseLookH = lookAtSeaRef.current ? 1.85 : 1.65;
       _camTarget.set(px, py + THREE.MathUtils.lerp(baseLookH, 1.05, tsCrouchCamBlend), pz);
       _camDesired.set(
@@ -2688,15 +2742,20 @@ export default function TsunamiScene({
         damageVignetteRef.current.style.opacity = finalVig > 0.01 ? String(finalVig) : '0';
       }
 
+      const onTesRoof = isOnVerticalShelterRoof(px, pz, py);
       if (playing && !finishHandledRef.current) {
         const atSafeHill =
           Math.hypot(
             px - TSUNAMI_WORLD.safeZoneCenter.x,
             pz - TSUNAMI_WORLD.safeZoneCenter.z,
           ) <= TSUNAMI_WORLD.safeZoneRadius && py >= activePreset.safeElevationM;
+        const atVerticalRoof = onTesRoof && py >= activePreset.safeElevationM;
 
-        if (atSafeHill) {
+        if (atSafeHill || atVerticalRoof) {
           finishHandledRef.current = true;
+          const evacuationRoute: 'hilltop' | 'vertical_shelter' = atVerticalRoof
+            ? 'vertical_shelter'
+            : 'hilltop';
           const totalTaskSaved = npcs.filter((n) => n.def.isTaskNpc && n.recruited).length;
           const scored = computeTsunamiScore({
             completed: true,
@@ -2708,10 +2767,15 @@ export default function TsunamiScene({
             elapsedSimSec: simTimeSec,
             protocolDone: completedProtocolIds.size,
             protocolTotal: activeProtocolStations.length,
+            mitigationDone: completedMitigationIds.size,
+            mitigationTotal: activeMitigationTasks.length,
+            evacuationRoute,
           });
           audio.playChime('victory');
           radio.broadcast(
-            `Titik Kumpul Bukit Aman tercapai (≥ ${activePreset.safeElevationM} m)!`,
+            evacuationRoute === 'vertical_shelter'
+              ? `Evakuasi vertikal berhasil! Tiba di Dek Atap TES (${Math.round(py)} m).`
+              : `Titik Kumpul Bukit Aman tercapai (≥ ${activePreset.safeElevationM} m)!`,
             'safe',
             'chime',
             6000,
@@ -2738,6 +2802,10 @@ export default function TsunamiScene({
             protocolDone: completedProtocolIds.size,
             protocolTotal: activeProtocolStations.length,
             completedProtocolIds: Array.from(completedProtocolIds),
+            mitigationDone: completedMitigationIds.size,
+            mitigationTotal: activeMitigationTasks.length,
+            completedMitigationIds: Array.from(completedMitigationIds),
+            evacuationRoute,
             protectedDuringQuake,
             distanceTraveled: Math.round(distanceTraveled),
             splitTimes,
@@ -2787,6 +2855,8 @@ export default function TsunamiScene({
             elapsedSimSec: simTimeSec,
             protocolDone: completedProtocolIds.size,
             protocolTotal: activeProtocolStations.length,
+            mitigationDone: completedMitigationIds.size,
+            mitigationTotal: activeMitigationTasks.length,
           });
           onFinishRunRef.current({
             completed: false,
@@ -2809,6 +2879,9 @@ export default function TsunamiScene({
             protocolDone: completedProtocolIds.size,
             protocolTotal: activeProtocolStations.length,
             completedProtocolIds: Array.from(completedProtocolIds),
+            mitigationDone: completedMitigationIds.size,
+            mitigationTotal: activeMitigationTasks.length,
+            completedMitigationIds: Array.from(completedMitigationIds),
             protectedDuringQuake,
             distanceTraveled: Math.round(distanceTraveled),
             splitTimes,
@@ -2876,15 +2949,32 @@ export default function TsunamiScene({
           }
         }
       }
+      const pendingMitigationList =
+        tsState.phase === 'normal_waves'
+          ? []
+          : activeMitigationTasks.filter((mt) => !completedMitigationIds.has(mt.id));
+      let closestMitigation: (typeof TSUNAMI_MITIGATION_TASKS)[number] | null = nearMitigation;
+      if (!closestMitigation && pendingMitigationList.length > 0) {
+        let bestMitDist = 14;
+        for (const mt of pendingMitigationList) {
+          if (mt.elevationY !== undefined && Math.abs(py - mt.elevationY) > 4.5) continue;
+          const d = Math.hypot(mt.x - px, mt.z - pz);
+          if (d < bestMitDist) {
+            bestMitDist = d;
+            closestMitigation = mt;
+          }
+        }
+      }
       const distToBreaker = Math.hypot(TSUNAMI_COASTAL_BREAKER.x - px, TSUNAMI_COASTAL_BREAKER.z - pz);
       const guideToBreaker =
         breakerRequired &&
         !breakerCut &&
         (nearBreaker || (distToBreaker < 16 && tsState.phase !== 'normal_waves'));
       const guideToProtocol = Boolean(closestProtocol && !guideToBreaker);
+      const guideToMitigation = Boolean(closestMitigation && !guideToBreaker && !guideToProtocol);
 
       const wpKind: WaypointScreenIndicator['kind'] =
-        guideToBreaker || guideToProtocol
+        guideToBreaker || guideToProtocol || guideToMitigation
           ? 'action'
           : closestNpc
             ? 'npc'
@@ -2893,30 +2983,38 @@ export default function TsunamiScene({
         ? TSUNAMI_COASTAL_BREAKER.x
         : guideToProtocol && closestProtocol
           ? closestProtocol.x
-          : closestNpc
-            ? closestNpc.x
-            : TSUNAMI_WORLD.safeZoneCenter.x;
+          : guideToMitigation && closestMitigation
+            ? closestMitigation.x
+            : closestNpc
+              ? closestNpc.x
+              : TSUNAMI_WORLD.safeZoneCenter.x;
       const wpWorldZ = guideToBreaker
         ? TSUNAMI_COASTAL_BREAKER.z
         : guideToProtocol && closestProtocol
           ? closestProtocol.z
-          : closestNpc
-            ? closestNpc.z
-            : TSUNAMI_WORLD.safeZoneCenter.z;
+          : guideToMitigation && closestMitigation
+            ? closestMitigation.z
+            : closestNpc
+              ? closestNpc.z
+              : TSUNAMI_WORLD.safeZoneCenter.z;
       const wpLabel = guideToBreaker
         ? TSUNAMI_COASTAL_BREAKER.label
         : guideToProtocol && closestProtocol
           ? closestProtocol.shortLabel
-          : closestNpc
-            ? `Ajak ${closestNpc.def.name}`
-            : 'Bukit Aman';
+          : guideToMitigation && closestMitigation
+            ? closestMitigation.shortLabel
+            : closestNpc
+              ? `Ajak ${closestNpc.def.name}`
+              : 'Bukit Aman / TES';
       const wpTargetId = guideToBreaker
         ? TSUNAMI_COASTAL_BREAKER.id
         : guideToProtocol && closestProtocol
           ? closestProtocol.id
-          : closestNpc
-            ? closestNpc.def.id
-            : 'safe_hill';
+          : guideToMitigation && closestMitigation
+            ? closestMitigation.id
+            : closestNpc
+              ? closestNpc.def.id
+              : 'safe_hill';
 
       const navColors = resolveNavTargetColors(wpKind, colorblindModeRef.current);
       const showNavGuides = playing && tsState.phase !== 'resolved';
@@ -3081,6 +3179,8 @@ export default function TsunamiScene({
           camYaw,
           pendingTaskNpcs: pendingNpcs,
           pendingProtocolStations: pendingProtocolList,
+          pendingMitigationTasks: pendingMitigationList,
+          includeVerticalShelter: tsState.phase !== 'normal_waves',
         });
 
         const objectives = buildTsunamiObjectives({
@@ -3092,6 +3192,9 @@ export default function TsunamiScene({
           distToHillM: distToHill,
           protocolDone: completedProtocolIds.size,
           protocolTotal: activeProtocolStations.length,
+          mitigationDone: completedMitigationIds.size,
+          mitigationTotal: activeMitigationTasks.length,
+          onVerticalRoof: onTesRoof,
         });
 
         // Project active 3D waypoint for HUD badge (synchronized 1:1 with floor chevrons)
@@ -3293,32 +3396,46 @@ export default function TsunamiScene({
                       ? ('help_npc' as const)
                       : ('flip_switch' as const),
               }
-            : nearMedkit
+            : nearMitigation
               ? {
-                  id: nearMedkit.id,
-                  label: isTouchNow ? `Pakai ${nearMedkit.label} (+25 HP)` : `Pakai ${nearMedkit.label} (+25 HP) [E]`,
+                  id: nearMitigation.id,
+                  label: isTouchNow ? nearMitigation.label : `${nearMitigation.label} [E]`,
                   progress: 0,
                   eligible: true,
                   blockedMessage: null,
-                  actionPose: 'use_medkit' as const,
+                  actionPose:
+                    nearMitigation.visualType === 'life_jacket'
+                      ? ('use_medkit' as const)
+                      : nearMitigation.visualType === 'neighbor_door'
+                        ? ('help_npc' as const)
+                        : ('flip_switch' as const),
                 }
-              : nearestTask
+              : nearMedkit
                 ? {
-                    id: nearestTask.def.id,
-                    label: isTouchNow ? `Ajak ${nearestTask.def.name}` : `Ajak ${nearestTask.def.name} [E]`,
+                    id: nearMedkit.id,
+                    label: isTouchNow ? `Pakai ${nearMedkit.label} (+25 HP)` : `Pakai ${nearMedkit.label} (+25 HP) [E]`,
                     progress: 0,
                     eligible: true,
                     blockedMessage: null,
-                    actionPose: 'help_npc' as const,
+                    actionPose: 'use_medkit' as const,
                   }
-                : null;
+                : nearestTask
+                  ? {
+                      id: nearestTask.def.id,
+                      label: isTouchNow ? `Ajak ${nearestTask.def.name}` : `Ajak ${nearestTask.def.name} [E]`,
+                      progress: 0,
+                      eligible: true,
+                      blockedMessage: null,
+                      actionPose: 'help_npc' as const,
+                    }
+                  : null;
 
         const snapshot: HudSnapshot = {
           phase: mapTsunamiPhaseToHudPhase(tsState.phase),
           phaseLabel: tsState.phaseLabel,
           hint:
             tsState.phase === 'normal_waves'
-              ? 'Waspadai getaran gempa & surut air laut — ajak 6 warga tugas'
+              ? `${activeMitProfile.title} — waspadai gempa & surut air laut`
               : nearBreaker
                 ? isTouchNow
                   ? 'Ketuk tombol Aksi untuk memutus panel listrik pantai agar kabel aman!'
@@ -3327,17 +3444,21 @@ export default function TsunamiScene({
                   ? isTouchNow
                     ? `Ketuk tombol Aksi: ${nearProtocol.description}`
                     : `Tekan [E/F]: ${nearProtocol.description}`
-                  : nearMedkit
+                  : nearMitigation
                     ? isTouchNow
-                      ? `Ketuk tombol Aksi untuk memakai ${nearMedkit.label} (+25 HP)`
-                      : `Tekan [E/F] untuk memakai ${nearMedkit.label} (+25 HP)`
-                    : nearestTask
+                      ? `Ketuk tombol Aksi: ${nearMitigation.description}`
+                      : `Tekan [E/F]: ${nearMitigation.description}`
+                    : nearMedkit
                       ? isTouchNow
-                        ? `Dekat ${nearestTask.def.name} — ketuk tombol Ajak`
-                        : `Dekat ${nearestTask.def.name} — tekan [E/F]`
-                      : isTouchNow
-                        ? `Jalankan prosedur darurat (${completedProtocolIds.size}/${activeProtocolStations.length}) & naik ke Bukit Aman (≥ ${activePreset.safeElevationM}m)`
-                        : `Jalankan prosedur [E] (${completedProtocolIds.size}/${activeProtocolStations.length}), lompati [Space] / merunduk [C], ke Bukit Aman (≥ ${activePreset.safeElevationM}m)`,
+                        ? `Ketuk tombol Aksi untuk memakai ${nearMedkit.label} (+25 HP)`
+                        : `Tekan [E/F] untuk memakai ${nearMedkit.label} (+25 HP)`
+                      : nearestTask
+                        ? isTouchNow
+                          ? `Dekat ${nearestTask.def.name} — ketuk tombol Ajak`
+                          : `Dekat ${nearestTask.def.name} — tekan [E/F]`
+                        : isTouchNow
+                          ? `SOP (${completedProtocolIds.size}/${activeProtocolStations.length}) · Mitigasi (${completedMitigationIds.size}/${activeMitigationTasks.length}) · ${activeMitProfile.tesSafeFloorLabel}`
+                          : `SOP (${completedProtocolIds.size}/${activeProtocolStations.length}) · Mitigasi [E] (${completedMitigationIds.size}/${activeMitigationTasks.length}) · ${activeMitProfile.tesSafeFloorLabel}`,
           activeFloor: 'floor1',
           objectiveSummary: objectives.find((o) => o.status === 'active')?.label ?? 'Evakuasi Bukit Aman',
           objectiveSteps: objectives,

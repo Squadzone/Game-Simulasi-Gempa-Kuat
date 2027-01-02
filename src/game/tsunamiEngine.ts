@@ -999,6 +999,360 @@ export function getActiveTsunamiProtocolStations(magnitude: number): TsunamiProt
   return TSUNAMI_PROTOCOL_STATIONS.filter((s) => magnitude >= s.minMagnitude);
 }
 
+// ---------------------------------------------------------------------------
+// Vertical Evacuation Shelter (TES — Tempat Evakuasi Sementara)
+// Authentic Indonesian elevated stilt building with 4-flight switchback ramp
+// rising smoothly from ground (~2.95m) -> Floor 2 Transit (12.0m) -> Rooftop (21.0m).
+// Usable as an alternate safe refuge across ALL tsunami magnitudes (7.4 / 8.2 / 9.1).
+// ---------------------------------------------------------------------------
+
+export const TSUNAMI_VERTICAL_SHELTER = {
+  id: 'ts_tes_shelter',
+  name: 'Gedung TES Pesisir',
+  centerX: -24,
+  centerZ: 29,
+  minX: -32.0,
+  maxX: -16.0,
+  minZ: 24.4,
+  maxZ: 33.6,
+  apronEndX: -13.2,
+  southLaneMaxZ: 27.2,
+  northLaneMinZ: 30.8,
+  westLandingMaxX: -29.2,
+  eastLandingMinX: -18.8,
+  groundDeckY: 2.95,
+  midDeckY: 12.0,
+  upperTurnY: 16.5,
+  roofDeckY: 21.0,
+  flight1TopY: 7.45,
+  entryCenter: { x: -13.0, z: 25.8 },
+  roofCenter: { x: -24.0, z: 27.6 },
+} as const;
+
+export function isInsideVerticalShelterFootprint(
+  x: number,
+  z: number,
+  pad = 0,
+): boolean {
+  const s = TSUNAMI_VERTICAL_SHELTER;
+  return (
+    x >= s.minX - pad &&
+    x <= s.maxX + pad &&
+    z >= s.minZ - pad &&
+    z <= s.maxZ + pad
+  );
+}
+
+/**
+ * Returns the highest walkable slab/ramp elevation of the TES vertical shelter
+ * reachable from `currentY` (max step-up 1.45m to prevent snapping up through ceilings).
+ * Returns null if (x, z) is outside the shelter structure or no surface is reachable.
+ */
+export function getTsunamiVerticalShelterHeight(
+  x: number,
+  z: number,
+  currentY: number,
+): number | null {
+  const s = TSUNAMI_VERTICAL_SHELTER;
+  if (z < s.minZ - 0.15 || z > s.maxZ + 0.15) return null;
+  if (x < s.minX - 0.15 || x > s.apronEndX + 0.15) return null;
+
+  const candidates: number[] = [];
+  const inSouth = z >= s.minZ - 0.15 && z <= s.southLaneMaxZ + 0.12;
+  const inNorth = z >= s.northLaneMinZ - 0.12 && z <= s.maxZ + 0.15;
+  const inWest = x >= s.minX - 0.15 && x <= s.westLandingMaxX + 0.12;
+  const inEast = x >= s.eastLandingMinX - 0.12 && x <= s.maxX + 0.15;
+  const inMidCore =
+    x >= -26.2 && x <= s.eastLandingMinX + 0.15 && z >= s.southLaneMaxZ - 0.1 && z <= s.northLaneMinZ + 0.1;
+
+  // Ground entry apron sloping smoothly from coastal road into East Ground Landing
+  if (x >= s.maxX - 0.12 && x <= s.apronEndX + 0.15 && inSouth) {
+    const startH = getTsunamiTerrainHeight(s.apronEndX, Math.max(s.minZ, Math.min(s.southLaneMaxZ, z)));
+    const t = Math.max(0, Math.min(1, (s.apronEndX - x) / (s.apronEndX - s.maxX)));
+    candidates.push(startH + (s.groundDeckY - startH) * t);
+  }
+
+  // Ground East Landing (y = 2.95)
+  if (inEast && inSouth) {
+    candidates.push(s.groundDeckY);
+  }
+
+  // Flight 1 (South lane, heading West -X): 2.95 -> 7.45
+  if (inSouth && x >= s.westLandingMaxX - 0.12 && x <= s.eastLandingMinX + 0.12) {
+    const t = Math.max(0, Math.min(1, (s.eastLandingMinX - x) / (s.eastLandingMinX - s.westLandingMaxX)));
+    candidates.push(s.groundDeckY + (s.flight1TopY - s.groundDeckY) * t);
+  }
+
+  // West Landing 1 (y = 7.45, full Z span)
+  if (inWest) {
+    candidates.push(s.flight1TopY);
+  }
+
+  // Flight 2 (North lane, heading East +X): 7.45 -> 12.0
+  if (inNorth && x >= s.westLandingMaxX - 0.12 && x <= s.eastLandingMinX + 0.12) {
+    const t = Math.max(0, Math.min(1, (x - s.westLandingMaxX) / (s.eastLandingMinX - s.westLandingMaxX)));
+    candidates.push(s.flight1TopY + (s.midDeckY - s.flight1TopY) * t);
+  }
+
+  // Floor 2 Transit Deck (y = 12.0): East landing full Z span + central inspection balcony
+  if (inEast || inMidCore) {
+    candidates.push(s.midDeckY);
+  }
+
+  // Flight 3 (South lane, heading West -X): 12.0 -> 16.5
+  if (inSouth && x >= s.westLandingMaxX - 0.12 && x <= s.eastLandingMinX + 0.12) {
+    const t = Math.max(0, Math.min(1, (s.eastLandingMinX - x) / (s.eastLandingMinX - s.westLandingMaxX)));
+    candidates.push(s.midDeckY + (s.upperTurnY - s.midDeckY) * t);
+  }
+
+  // West Landing 2 (y = 16.5, full Z span)
+  if (inWest) {
+    candidates.push(s.upperTurnY);
+  }
+
+  // Flight 4 (North lane, heading East +X): 16.5 -> 21.0
+  if (inNorth && x >= s.westLandingMaxX - 0.12 && x <= s.eastLandingMinX + 0.12) {
+    const t = Math.max(0, Math.min(1, (x - s.westLandingMaxX) / (s.eastLandingMinX - s.westLandingMaxX)));
+    candidates.push(s.upperTurnY + (s.roofDeckY - s.upperTurnY) * t);
+  }
+
+  // Rooftop Safe Deck (y = 21.0): East terrace (full Z) + main South/Central deck (clear of Flight 4 opening)
+  if (inEast || (x >= s.westLandingMaxX - 0.12 && x <= s.eastLandingMinX + 0.12 && z >= s.minZ - 0.15 && z <= s.northLaneMinZ + 0.12)) {
+    candidates.push(s.roofDeckY);
+  }
+
+  if (candidates.length === 0) return null;
+  const maxStepUp = 1.45;
+  let best: number | null = null;
+  for (const h of candidates) {
+    if (h <= currentY + maxStepUp) {
+      if (best === null || h > best) best = h;
+    }
+  }
+  return best;
+}
+
+export function getTsunamiWalkableSurfaceY(
+  x: number,
+  z: number,
+  currentY: number,
+): number {
+  const groundY = getTsunamiTerrainHeight(x, z);
+  const shelterY = getTsunamiVerticalShelterHeight(x, z, currentY);
+  if (shelterY === null) return groundY;
+  return Math.max(groundY, shelterY);
+}
+
+export function isOnVerticalShelterRoof(x: number, z: number, y: number): boolean {
+  const s = TSUNAMI_VERTICAL_SHELTER;
+  if (y < s.roofDeckY - 0.7) return false;
+  const inEast = x >= s.eastLandingMinX - 0.1 && x <= s.maxX && z >= s.minZ && z <= s.maxZ;
+  const inMain = x >= s.westLandingMaxX && x <= s.eastLandingMinX && z >= s.minZ && z <= s.northLaneMinZ;
+  return inEast || inMain;
+}
+
+/**
+ * Guardrail colliders keeping players safely on elevated TES ramps and decks
+ * while leaving the ground floor open pilotis columns for free approach.
+ */
+export function getTsunamiVerticalShelterColliders(currentY: number): TsunamiColliderRect[] {
+  const s = TSUNAMI_VERTICAL_SHELTER;
+  if (currentY < s.groundDeckY - 0.35) return [];
+  const t = 0.22;
+  const out: TsunamiColliderRect[] = [];
+
+  // Only enforce perimeter guardrails once player is actually inside/on the elevated shelter zone
+  const onElevated = currentY >= s.groundDeckY + 0.25;
+  if (onElevated) {
+    // North, South, West outer walls
+    out.push({ minX: s.minX - t, maxX: s.maxX + t, minZ: s.minZ - t, maxZ: s.minZ });
+    out.push({ minX: s.minX - t, maxX: s.maxX + t, minZ: s.maxZ, maxZ: s.maxZ + t });
+    out.push({ minX: s.minX - t, maxX: s.minX, minZ: s.minZ - t, maxZ: s.maxZ + t });
+    // East outer wall (leaves South entry lane open only on ground deck)
+    if (currentY >= 4.2) {
+      out.push({ minX: s.maxX, maxX: s.maxX + t, minZ: s.minZ - t, maxZ: s.maxZ + t });
+    } else {
+      out.push({ minX: s.maxX, maxX: s.maxX + t, minZ: s.southLaneMaxZ, maxZ: s.maxZ + t });
+    }
+  }
+
+  // Interior lane handrails on ramps (keep turning landings and Rooftop main deck open!)
+  if (currentY >= s.groundDeckY + 0.15 && currentY < s.roofDeckY - 0.85) {
+    // Guardrail separating South ramp from central atrium
+    if (currentY < s.midDeckY - 0.9 || currentY > s.midDeckY + 0.85) {
+      out.push({
+        minX: s.westLandingMaxX + 0.05,
+        maxX: s.eastLandingMinX - 0.05,
+        minZ: s.southLaneMaxZ - t * 0.5,
+        maxZ: s.southLaneMaxZ + t * 0.5,
+      });
+    }
+    // Guardrail separating North ramp from central atrium (except Floor 2 transit bridge x > -26.0)
+    const northBlockMaxX = currentY >= s.midDeckY - 0.9 && currentY <= s.midDeckY + 0.85 ? -26.3 : s.eastLandingMinX - 0.05;
+    if (northBlockMaxX > s.westLandingMaxX + 0.2) {
+      out.push({
+        minX: s.westLandingMaxX + 0.05,
+        maxX: northBlockMaxX,
+        minZ: s.northLaneMinZ - t * 0.5,
+        maxZ: s.northLaneMinZ + t * 0.5,
+      });
+    }
+  } else if (currentY >= s.roofDeckY - 0.85) {
+    // Rooftop parapet along the Flight 4 stairwell opening so players don't drop backwards into the shaft
+    out.push({
+      minX: s.westLandingMaxX + 0.05,
+      maxX: s.eastLandingMinX - 0.05,
+      minZ: s.northLaneMinZ - t * 0.5,
+      maxZ: s.northLaneMinZ + t * 0.5,
+    });
+  }
+
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Varied Independent Self-Mitigation Challenges (all 3 tsunami magnitudes)
+// ---------------------------------------------------------------------------
+
+export type TsunamiMitigationId =
+  | 'ts_mit_radio_check'
+  | 'ts_mit_life_jacket'
+  | 'ts_mit_neighbor_door'
+  | 'ts_mit_sewer_drain'
+  | 'ts_mit_tes_checklist';
+
+export interface TsunamiMitigationTaskDef {
+  id: TsunamiMitigationId;
+  visualType: 'radio_check' | 'life_jacket' | 'neighbor_door' | 'sewer_drain' | 'tes_checklist';
+  label: string;
+  shortLabel: string;
+  zoneLabel: string;
+  description: string;
+  radioDoneMessage: string;
+  x: number;
+  z: number;
+  /** Optional elevated floor height (e.g., TES Floor 2 = 12.0m). Undefined = ground terrain. */
+  elevationY?: number;
+  focusBonus: number;
+  healthBonus: number;
+  minMagnitude: TsunamiMagnitude;
+}
+
+export const TSUNAMI_MITIGATION_TASKS: readonly TsunamiMitigationTaskDef[] = [
+  {
+    id: 'ts_mit_radio_check',
+    visualType: 'radio_check',
+    label: 'Verifikasi Radio Resmi BMKG',
+    shortLabel: 'Radio BMKG',
+    zoneLabel: 'Akses TES',
+    description: 'Cek peringatan resmi BMKG/BPBD agar tidak termakan hoaks sebelum memilih rute.',
+    radioDoneMessage: 'Info resmi BMKG terverifikasi! Pilih jalur Bukit Aman atau Gedung TES.',
+    x: -11.4,
+    z: 24.2,
+    focusBonus: 10,
+    healthBonus: 0,
+    minMagnitude: 7.4,
+  },
+  {
+    id: 'ts_mit_life_jacket',
+    visualType: 'life_jacket',
+    label: 'Siapkan Pelampung & Peluit',
+    shortLabel: 'Pelampung',
+    zoneLabel: 'Pantai Timur',
+    description: 'Ambil pelampung & peluit darurat mandiri sebagai antisipasi arus banjir mendadak.',
+    radioDoneMessage: 'Pelampung & peluit darurat siap! Keselamatan mandiri meningkat.',
+    x: 11.8,
+    z: 26.2,
+    focusBonus: 8,
+    healthBonus: 5,
+    minMagnitude: 7.4,
+  },
+  {
+    id: 'ts_mit_neighbor_door',
+    visualType: 'neighbor_door',
+    label: 'Tandai Rumah Kosong (Pita SAR)',
+    shortLabel: 'Tanda SAR',
+    zoneLabel: 'Desa Barat',
+    description: 'Pasang pita hijau di depan rumah yang sudah kosong agar tim SAR fokus ke rumah lain.',
+    radioDoneMessage: 'Rumah ditandai pita hijau SAR — proses penyisiran tim penyelamat makin cepat!',
+    x: -11.8,
+    z: 42.0,
+    focusBonus: 8,
+    healthBonus: 0,
+    minMagnitude: 7.4,
+  },
+  {
+    id: 'ts_mit_sewer_drain',
+    visualType: 'sewer_drain',
+    label: 'Buka Sumbatan Drainase Desa',
+    shortLabel: 'Drainase',
+    zoneLabel: 'Desa Tengah',
+    description: 'Singkirkan puing dari selokan agar genangan cepat surut dan tidak menjebak warga.',
+    radioDoneMessage: 'Saluran air bersih dari puing! Risiko genangan di jalur desa berkurang.',
+    x: getEvacRoadCenterX(64.0) - 4.8,
+    z: 64.0,
+    focusBonus: 8,
+    healthBonus: 5,
+    minMagnitude: 7.4,
+  },
+  {
+    id: 'ts_mit_tes_checklist',
+    visualType: 'tes_checklist',
+    label: 'Cek Jalur Vertikal Lt.2 TES',
+    shortLabel: 'Cek TES Lt.2',
+    zoneLabel: 'Gedung TES',
+    description: 'Periksa penunjuk kapasitas & rute naik dek atap gedung TES saat simulasi vertikal.',
+    radioDoneMessage: 'Inspeksi Lantai 2 TES selesai! Lanjutkan naik ke Dek Atap Aman (≥ 21 m).',
+    x: -21.2,
+    z: 29.0,
+    elevationY: TSUNAMI_VERTICAL_SHELTER.midDeckY,
+    focusBonus: 14,
+    healthBonus: 10,
+    minMagnitude: 7.4,
+  },
+];
+
+export function getActiveTsunamiMitigationTasks(magnitude: number): TsunamiMitigationTaskDef[] {
+  return TSUNAMI_MITIGATION_TASKS.filter((t) => magnitude >= t.minMagnitude);
+}
+
+export interface TsunamiMitigationProfile {
+  magnitude: TsunamiMagnitude;
+  title: string;
+  targetMitigations: number;
+  evacuationHint: string;
+  tesSafeFloorLabel: string;
+}
+
+export const TSUNAMI_MITIGATION_PROFILES: Record<TsunamiMagnitude, TsunamiMitigationProfile> = {
+  7.4: {
+    magnitude: 7.4,
+    title: 'Mitigasi Mandiri · Bukit / TES',
+    targetMitigations: 3,
+    evacuationHint: 'Gelombang maks 7.2 m — Bukit Aman atau Dek Atap TES (21 m) siap digunakan.',
+    tesSafeFloorLabel: 'Dek Atap TES (21 m) atau Bukit Aman (≥ 12 m)',
+  },
+  8.2: {
+    magnitude: 8.2,
+    title: 'Megathrust · Mitigasi & Vertikal',
+    targetMitigations: 4,
+    evacuationHint: 'Gelombang maks 11.0 m — Wajib naik ke Bukit Aman atau Dek Atap TES (21 m).',
+    tesSafeFloorLabel: 'Dek Atap TES (21 m) atau Bukit Aman (≥ 16 m)',
+  },
+  9.1: {
+    magnitude: 9.1,
+    title: 'Ekstrem · Mitigasi Penuh 5 Menit',
+    targetMitigations: 5,
+    evacuationHint: 'Gelombang maks 15.6 m — Jangan berhenti di lantai bawah; ke Dek Atap TES / Bukit!',
+    tesSafeFloorLabel: 'Dek Atap TES (21 m) atau Bukit Aman (≥ 20 m)',
+  },
+};
+
+export function getTsunamiMitigationProfile(magnitude: number): TsunamiMitigationProfile {
+  const preset = getTsunamiPreset(magnitude);
+  return TSUNAMI_MITIGATION_PROFILES[preset.magnitude];
+}
+
 export function getTsunamiSolidObstacleColliders(
   magnitude: number,
   allowJumpOver = false,
@@ -1342,6 +1696,10 @@ export interface TsunamiRunResult {
   protocolDone?: number;
   protocolTotal?: number;
   completedProtocolIds?: string[];
+  mitigationDone?: number;
+  mitigationTotal?: number;
+  completedMitigationIds?: string[];
+  evacuationRoute?: 'hilltop' | 'vertical_shelter';
   protectedDuringQuake?: boolean;
   distanceTraveled?: number;
   splitTimes?: Array<{ distanceM: number; elapsedSec: number }>;
@@ -1358,6 +1716,9 @@ export function computeTsunamiScore(params: {
   elapsedSimSec: number;
   protocolDone?: number;
   protocolTotal?: number;
+  mitigationDone?: number;
+  mitigationTotal?: number;
+  evacuationRoute?: 'hilltop' | 'vertical_shelter';
 }): { score: number; safetyRank: 'S' | 'A' | 'B' | 'C' } {
   const preset = getTsunamiPreset(params.magnitude);
   let score = 0;
@@ -1375,7 +1736,14 @@ export function computeTsunamiScore(params: {
   }
   if (params.protocolTotal && params.protocolTotal > 0) {
     const pRatio = Math.max(0, Math.min(1, (params.protocolDone ?? 0) / params.protocolTotal));
-    score += Math.round(pRatio * 10);
+    score += Math.round(pRatio * 8);
+  }
+  if (params.mitigationTotal && params.mitigationTotal > 0) {
+    const mRatio = Math.max(0, Math.min(1, (params.mitigationDone ?? 0) / params.mitigationTotal));
+    score += Math.round(mRatio * 8);
+  }
+  if (params.completed && params.evacuationRoute === 'vertical_shelter') {
+    score += 4;
   }
 
   const safetyScore = Math.max(0, Math.min(100, score));
@@ -1394,11 +1762,15 @@ export function buildTsunamiObjectives(params: {
   distToHillM: number;
   protocolDone?: number;
   protocolTotal?: number;
+  mitigationDone?: number;
+  mitigationTotal?: number;
+  onVerticalRoof?: boolean;
 }): ObjectiveStep[] {
   const quakeDone = params.phase !== 'normal_waves';
   const npcsDone = params.taskSaved >= params.taskTotal;
   const hillDone =
-    params.distToHillM <= 8 && params.elevationM >= params.safeElevationM;
+    (params.distToHillM <= 8 && params.elevationM >= params.safeElevationM) ||
+    Boolean(params.onVerticalRoof);
 
   const list: ObjectiveStep[] = [
     {
@@ -1422,9 +1794,17 @@ export function buildTsunamiObjectives(params: {
       status: pDone >= params.protocolTotal ? 'done' : quakeDone ? 'active' : 'pending',
     });
   }
+  if (params.mitigationTotal && params.mitigationTotal > 0) {
+    const mDone = Math.max(0, Math.min(params.mitigationTotal, params.mitigationDone ?? 0));
+    list.push({
+      id: 'ts_obj_mitigation',
+      label: `Mitigasi mandiri & cek TES (${mDone}/${params.mitigationTotal})`,
+      status: mDone >= params.mitigationTotal ? 'done' : quakeDone ? 'active' : 'pending',
+    });
+  }
   list.push({
     id: 'ts_obj_hill',
-    label: `Capai Titik Kumpul Bukit Aman (≥ ${params.safeElevationM} m)`,
+    label: `Bukit Aman atau Dek Atap TES (≥ ${params.safeElevationM} m)`,
     status: hillDone ? 'done' : quakeDone ? 'active' : 'pending',
   });
   return list;
@@ -1436,6 +1816,8 @@ export function buildTsunamiCompassMarkers(params: {
   camYaw: number;
   pendingTaskNpcs: ReadonlyArray<{ id: string; name: string; x: number; z: number }>;
   pendingProtocolStations?: ReadonlyArray<{ id: string; shortLabel: string; x: number; z: number }>;
+  pendingMitigationTasks?: ReadonlyArray<{ id: string; shortLabel: string; x: number; z: number }>;
+  includeVerticalShelter?: boolean;
 }): { headingDeg: number; markers: CompassMarker[] } {
   // Tsunami camYaw=0 looks toward +Z (inland/hill), whereas computeCompassHeadingDeg
   // assumes forward = -Z at yaw=0. Shifting by Math.PI aligns world bearings identically.
@@ -1454,6 +1836,22 @@ export function buildTsunamiCompassMarkers(params: {
     TSUNAMI_WORLD.safeZoneCenter.z,
   );
 
+  const tesMarkers: CompassMarker[] = params.includeVerticalShelter
+    ? [
+        computeCompassMarker(
+          TSUNAMI_VERTICAL_SHELTER.id,
+          'Gedung TES',
+          'exit',
+          false,
+          params.playerX,
+          params.playerZ,
+          viewYaw,
+          TSUNAMI_VERTICAL_SHELTER.entryCenter.x,
+          TSUNAMI_VERTICAL_SHELTER.entryCenter.z,
+        ),
+      ]
+    : [];
+
   const protocolMarkers = (params.pendingProtocolStations ?? [])
     .map((st) =>
       computeCompassMarker(
@@ -1466,6 +1864,23 @@ export function buildTsunamiCompassMarkers(params: {
         viewYaw,
         st.x,
         st.z,
+      ),
+    )
+    .sort((a, b) => a.distanceM - b.distanceM)
+    .slice(0, 1);
+
+  const mitigationMarkers = (params.pendingMitigationTasks ?? [])
+    .map((mt) =>
+      computeCompassMarker(
+        mt.id,
+        mt.shortLabel,
+        'task',
+        false,
+        params.playerX,
+        params.playerZ,
+        viewYaw,
+        mt.x,
+        mt.z,
       ),
     )
     .sort((a, b) => a.distanceM - b.distanceM)
@@ -1490,11 +1905,16 @@ export function buildTsunamiCompassMarkers(params: {
 
   return {
     headingDeg,
-    markers: [hillMarker, ...protocolMarkers, ...npcMarkers],
+    markers: [hillMarker, ...protocolMarkers, ...mitigationMarkers, ...tesMarkers, ...npcMarkers],
   };
 }
 
-export type TsunamiZoneLessonKey = 'pantai_rawan' | 'jalan_evakuasi' | 'lereng_menanjak' | 'bukit_aman';
+export type TsunamiZoneLessonKey =
+  | 'pantai_rawan'
+  | 'jalan_evakuasi'
+  | 'lereng_menanjak'
+  | 'bukit_aman'
+  | 'evakuasi_vertikal';
 
 export function getTsunamiZoneLesson(
   key: TsunamiZoneLessonKey,
@@ -1510,13 +1930,19 @@ export function getTsunamiZoneLesson(
     case 'jalan_evakuasi':
       return {
         title: 'Jalur Evakuasi Pesisir',
-        body: 'Ikuti rambu hijau menuju dataran tinggi dengan berjalan kaki; hindari kendaraan yang berpotensi macet.',
+        body: 'Ikuti rambu hijau menuju Bukit Aman atau Gedung TES (evakuasi vertikal) di sisi barat jalan pantai.',
         tone: 'info',
       };
     case 'lereng_menanjak':
       return {
         title: 'Lereng Menuju Zona Aman',
         body: `Terus mendaki hingga melampaui ketinggian aman sekitar ${safeElevationM} meter dan waspadai kabel listrik atau puing.`,
+        tone: 'info',
+      };
+    case 'evakuasi_vertikal':
+      return {
+        title: 'Simulasi Evakuasi Vertikal (TES)',
+        body: 'Gedung TES didesain berpilar terbuka agar air lewat di bawah; terus naik hingga Dek Atap Aman (21 m) melewati gelombang.',
         tone: 'info',
       };
     case 'bukit_aman':

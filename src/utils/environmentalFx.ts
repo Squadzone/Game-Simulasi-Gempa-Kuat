@@ -782,6 +782,7 @@ export interface ShortCircuitArcSource {
 export interface ShortCircuitArcSystem {
   group: THREE.Group;
   update: (activeIds: ReadonlySet<string>, timeSec: number) => void;
+  setSourcePosition: (id: string, x: number, y: number, z: number) => void;
   dispose: () => void;
 }
 
@@ -852,6 +853,10 @@ export function createShortCircuitArcSystem(
 
   return {
     group,
+    setSourcePosition(id: string, x: number, y: number, z: number) {
+      const entry = entries.find((e) => e.src.id === id);
+      if (entry) entry.holder.position.set(x, y, z);
+    },
     update(activeIds: ReadonlySet<string>, timeSec: number) {
       for (let i = 0; i < entries.length; i++) {
         const e = entries[i];

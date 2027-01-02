@@ -1054,11 +1054,13 @@ export default function App() {
         hazardsCleared:
           res.quizCorrect +
           (isTsunamiBreakerRequired(res.magnitude) && res.breakerCut ? 1 : 0) +
-          (res.protocolDone ?? 0),
+          (res.protocolDone ?? 0) +
+          (res.mitigationDone ?? 0),
         hazardsTotal:
           TSUNAMI_QUIZ_BANK.length +
           (isTsunamiBreakerRequired(res.magnitude) ? 1 : 0) +
-          (res.protocolTotal ?? getActiveTsunamiProtocolStations(res.magnitude).length),
+          (res.protocolTotal ?? getActiveTsunamiProtocolStations(res.magnitude).length) +
+          (res.mitigationTotal ?? 5),
         workTasksCompleted: 0,
         reachedFloor: 'floor1',
         checklist: {
@@ -1067,7 +1069,10 @@ export default function App() {
           protectedDuringAftershock: res.completed,
           avoidedElevator: true,
           neutralizedHazards:
-            Boolean(res.breakerCut) || res.quizCorrect > 0 || (res.protocolDone ?? 0) > 0,
+            Boolean(res.breakerCut) ||
+            res.quizCorrect > 0 ||
+            (res.protocolDone ?? 0) > 0 ||
+            (res.mitigationDone ?? 0) > 0,
           rescuedSurvivors: res.taskNpcsSaved >= res.taskNpcsTotal,
           reachedAssemblyPoint: res.completed,
         },
@@ -1097,15 +1102,29 @@ export default function App() {
             lesson: 'Setiap prosedur pesisir menekan risiko kebakaran, salah arah, dan korban susulan.',
           },
           {
+            id: 'tsunami_mitigation_self',
+            floor: 'floor1',
+            title: 'Mitigasi Mandiri & TES',
+            choiceLabel: `${res.mitigationDone ?? 0}/${res.mitigationTotal ?? 5} tantangan mitigasi`,
+            isSafe: (res.mitigationDone ?? 0) >= 3,
+            impactText: 'Radio BMKG · Pelampung · Pita SAR · Drainase · Inspeksi TES Lt.2',
+            lesson: 'Mitigasi mandiri mempercepat evakuasi dan membantu tim SAR bekerja efektif.',
+          },
+          {
             id: 'tsunami_outcome',
             floor: 'floor1',
-            title: 'Evakuasi Bukit',
+            title:
+              res.evacuationRoute === 'vertical_shelter'
+                ? 'Evakuasi Vertikal (TES)'
+                : 'Evakuasi Bukit',
             choiceLabel: res.completed
-              ? `Tiba di Titik Kumpul Bukit (${res.maxElevationM} m)`
+              ? res.evacuationRoute === 'vertical_shelter'
+                ? `Tiba di Dek Atap TES (${res.maxElevationM} m)`
+                : `Tiba di Titik Kumpul Bukit (${res.maxElevationM} m)`
               : `Tertahan di elevasi ${res.maxElevationM} m`,
             isSafe: res.completed,
             impactText: `Warga: ${res.taskNpcsSaved}/${res.taskNpcsTotal} · P3K: ${res.medkitsUsed ?? 0}`,
-            lesson: `Menuju elevasi aman ≥ ${getTsunamiPreset(res.magnitude).safeElevationM} m.`,
+            lesson: `Menuju elevasi aman ≥ ${getTsunamiPreset(res.magnitude).safeElevationM} m (Bukit Aman atau Dek Atap TES).`,
           },
           ...(res.quizTotal > 0
             ? [
@@ -1135,6 +1154,8 @@ export default function App() {
           breakerCut: Boolean(res.breakerCut),
           completed: res.completed,
           completedProtocolIds: res.completedProtocolIds,
+          completedMitigationIds: res.completedMitigationIds,
+          evacuationRoute: res.evacuationRoute,
         }),
         routeReplay: res.routeReplay,
       };

@@ -33,9 +33,11 @@ const H = 3.35;
 let cachedFloorCrackMats: THREE.MeshBasicMaterial[] | null = null;
 function getSharedFloorCrackMats(): THREE.MeshBasicMaterial[] {
   if (cachedFloorCrackMats) return cachedFloorCrackMats;
-  const makeMat = (kind: 'hairline' | 'diagonal' | 'x_crack' | 'breach', seed: number, opacity: number) =>
-    new THREE.MeshBasicMaterial({
-      map: createWallCrackTexture(kind, seed),
+  const makeMat = (kind: 'hairline' | 'diagonal' | 'x_crack' | 'breach', seed: number, opacity: number) => {
+    const tex = createWallCrackTexture(kind, seed);
+    tex.userData.__sharedCache = true;
+    const mat = new THREE.MeshBasicMaterial({
+      map: tex,
       transparent: true,
       opacity,
       depthWrite: false,
@@ -43,6 +45,9 @@ function getSharedFloorCrackMats(): THREE.MeshBasicMaterial[] {
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -2,
     });
+    mat.userData.__sharedCache = true;
+    return mat;
+  };
   cachedFloorCrackMats = [
     makeMat('hairline', 411, 0.78),
     makeMat('diagonal', 421, 0.9),
@@ -691,10 +696,10 @@ export function buildFloor4Scene(
   g.add(alarmHandle);
 
   const damageLayer = attachFloorDamageLayer(g, mats.rubble, [
-    { minTier: 1, x: -2.0, y: 1.6, z: 8.12, w: 2.0, h: 2.1, rotY: Math.PI },
-    { minTier: 2, x: 4.5, y: 1.6, z: 0.4, w: 2.2, h: 2.2, rotY: -Math.PI / 2 },
-    { minTier: 3, x: 0.2, y: 1.55, z: -3.2, w: 2.5, h: 2.4, rotY: 0 },
-    { minTier: 4, x: -4.2, y: 1.48, z: 0.6, w: 2.35, h: 2.15, rotY: Math.PI / 2, rubbleAt: { rx: -3.75, rz: 0.6, seed: 1401 } },
+    { minTier: 1, x: -2.0, y: 1.6, z: 8.17, w: 2.0, h: 2.1, rotY: Math.PI },
+    { minTier: 2, x: 4.77, y: 1.6, z: 0.4, w: 2.2, h: 2.2, rotY: -Math.PI / 2 },
+    { minTier: 3, x: 4.77, y: 1.55, z: -3.4, w: 2.5, h: 2.4, rotY: -Math.PI / 2 },
+    { minTier: 4, x: -4.47, y: 1.48, z: -2.8, w: 2.35, h: 2.15, rotY: Math.PI / 2, rubbleAt: { rx: -4.02, rz: -2.8, seed: 1401 } },
   ]);
 
   const ceilingTiles = buildCeilingTileSet(
@@ -1171,10 +1176,10 @@ export function buildFloor3Scene(
   g.add(spillMarkGroup);
 
   const damageLayer = attachFloorDamageLayer(g, mats.rubble, [
-    { minTier: 1, x: 1.2, y: 1.6, z: 8.12, w: 2.0, h: 2.1, rotY: Math.PI },
-    { minTier: 2, x: -4.4, y: 1.6, z: 0.4, w: 2.2, h: 2.2, rotY: Math.PI / 2 },
-    { minTier: 3, x: 1.5, y: 1.55, z: -3.1, w: 2.4, h: 2.35, rotY: 0 },
-    { minTier: 4, x: 4.55, y: 1.48, z: 1.2, w: 2.35, h: 2.15, rotY: -Math.PI / 2, rubbleAt: { rx: 4.1, rz: 1.2, seed: 1301 } },
+    { minTier: 1, x: 1.2, y: 1.6, z: 8.17, w: 2.0, h: 2.1, rotY: Math.PI },
+    { minTier: 2, x: -4.47, y: 1.6, z: 0.4, w: 2.2, h: 2.2, rotY: Math.PI / 2 },
+    { minTier: 3, x: -4.47, y: 1.55, z: -4.0, w: 2.4, h: 2.35, rotY: Math.PI / 2 },
+    { minTier: 4, x: 4.77, y: 1.48, z: 1.2, w: 2.35, h: 2.15, rotY: -Math.PI / 2, rubbleAt: { rx: 4.32, rz: 1.2, seed: 1301 } },
   ]);
 
   const ceilingTiles = buildCeilingTileSet(
@@ -1738,10 +1743,10 @@ export function buildFloor2Scene(
   ];
 
   const damageLayer = attachFloorDamageLayer(g, mats.rubble, [
-    { minTier: 1, x: -3.2, y: 1.6, z: 8.14, w: 2.0, h: 2.1, rotY: Math.PI },
-    { minTier: 2, x: 0.4, y: 1.6, z: 3.63, w: 2.2, h: 2.2, rotY: 0 },
-    { minTier: 3, x: 4.74, y: 1.55, z: -1.2, w: 2.4, h: 2.35, rotY: -Math.PI / 2 },
-    { minTier: 4, x: 1.5, y: 1.48, z: 8.14, w: 2.35, h: 2.15, rotY: Math.PI, rubbleAt: { rx: 1.5, rz: 7.65, seed: 1201 } },
+    { minTier: 1, x: -3.2, y: 1.6, z: 8.17, w: 2.0, h: 2.1, rotY: Math.PI },
+    { minTier: 2, x: 0.4, y: 1.6, z: 3.6, w: 2.2, h: 2.2, rotY: 0 },
+    { minTier: 3, x: 4.77, y: 1.55, z: -1.2, w: 2.4, h: 2.35, rotY: -Math.PI / 2 },
+    { minTier: 4, x: 1.5, y: 1.48, z: 8.17, w: 2.35, h: 2.15, rotY: Math.PI, rubbleAt: { rx: 1.5, rz: 7.65, seed: 1201 } },
   ]);
 
   const ceilingTiles = buildCeilingTileSet(
@@ -2404,10 +2409,10 @@ export function buildFloor1Scene(
   g.add(lobbyGlassFan);
 
   const damageLayer = attachFloorDamageLayer(g, mats.rubble, [
-    { minTier: 1, x: 1.5, y: 1.6, z: 8.1, w: 2.0, h: 2.1, rotY: Math.PI },
-    { minTier: 2, x: -2.2, y: 1.6, z: 3.55, w: 2.2, h: 2.2, rotY: 0 },
-    { minTier: 3, x: 3.8, y: 1.55, z: -0.4, w: 2.4, h: 2.35, rotY: -Math.PI / 2 },
-    { minTier: 4, x: -0.8, y: 1.48, z: 8.1, w: 2.4, h: 2.15, rotY: Math.PI, rubbleAt: { rx: -0.8, rz: 7.6, seed: 1121 } },
+    { minTier: 1, x: 1.5, y: 1.6, z: 8.17, w: 2.0, h: 2.1, rotY: Math.PI },
+    { minTier: 2, x: -2.2, y: 1.6, z: -5.37, w: 2.2, h: 2.2, rotY: 0 },
+    { minTier: 3, x: -4.95, y: 1.55, z: -2.4, w: 2.4, h: 2.35, rotY: Math.PI / 2 },
+    { minTier: 4, x: -0.8, y: 1.48, z: 8.17, w: 2.4, h: 2.15, rotY: Math.PI, rubbleAt: { rx: -0.8, rz: 7.6, seed: 1121 } },
   ]);
 
   // Exterior Courtyard Damage Overlays (scaled by magnitude via damageLayer!)

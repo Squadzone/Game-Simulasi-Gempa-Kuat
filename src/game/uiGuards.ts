@@ -128,6 +128,9 @@ export function buildTsunamiResultTimeline(res: {
   breakerCut?: boolean;
   protocolDone?: number;
   protocolTotal?: number;
+  mitigationDone?: number;
+  mitigationTotal?: number;
+  evacuationRoute?: 'hilltop' | 'vertical_shelter';
   protectedDuringQuake?: boolean;
 }): TimelineEventEntry[] {
   const dur = Math.max(1, Math.round(res.elapsedSimSec));
@@ -164,7 +167,7 @@ export function buildTsunamiResultTimeline(res: {
     const pDone = Math.max(0, Math.min(res.protocolTotal, res.protocolDone ?? 0));
     events.push({
       id: 'ts_protocol_sop',
-      timeSec: Math.min(dur, Math.max(12, Math.round(dur * 0.48))),
+      timeSec: Math.min(dur, Math.max(12, Math.round(dur * 0.44))),
       floor: 'floor1',
       kind: pDone >= res.protocolTotal ? 'prep' : pDone > 0 ? 'milestone' : 'mistake',
       title: `Prosedur darurat tsunami (${pDone}/${res.protocolTotal})`,
@@ -172,6 +175,21 @@ export function buildTsunamiResultTimeline(res: {
         pDone >= res.protocolTotal
           ? 'Seluruh prosedur pantai hingga bukit (sirine, tas siaga, gas, rambu, radio posko) selesai.'
           : `${pDone} dari ${res.protocolTotal} prosedur darurat berhasil dijalankan sepanjang rute 5 menit.`,
+    });
+  }
+
+  if (res.mitigationTotal && res.mitigationTotal > 0) {
+    const mDone = Math.max(0, Math.min(res.mitigationTotal, res.mitigationDone ?? 0));
+    events.push({
+      id: 'ts_mitigation_self',
+      timeSec: Math.min(dur, Math.max(13, Math.round(dur * 0.54))),
+      floor: 'floor1',
+      kind: mDone >= res.mitigationTotal ? 'prep' : mDone > 0 ? 'milestone' : 'mistake',
+      title: `Mitigasi mandiri & TES (${mDone}/${res.mitigationTotal})`,
+      detail:
+        res.evacuationRoute === 'vertical_shelter'
+          ? `Simulasi evakuasi vertikal ke Dek Atap TES berhasil (${mDone}/${res.mitigationTotal} tantangan mitigasi).`
+          : `${mDone} dari ${res.mitigationTotal} tantangan mitigasi mandiri (radio BMKG, pelampung, pita SAR, drainase, TES) diselesaikan.`,
     });
   }
 

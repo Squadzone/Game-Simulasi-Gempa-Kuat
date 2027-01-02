@@ -1239,7 +1239,7 @@ export function buildSchoolScene(
     if (variant.schoolGlassSide === 'south') {
       glassZone.minZ = -0.1;
       glassZone.maxZ = 1.75;
-      corridorGlassFan.position.set(0, 0, 1.75);
+      corridorGlassFan.position.set(0, 0, 0);
       corridorGlassFan.scale.z = -1;
     } else {
       glassZone.minZ = -1.75;
@@ -1345,9 +1345,9 @@ export function buildSchoolScene(
   // Visible right inside Kelas 1 (spawn view) & along the whole evacuation route!
   addWallDamage(1, 15.63, 1.5, -7.2, 2.0, 2.1, Math.PI / 2);
   addWallDamage(1, 17.5, 1.6, -1.93, 2.1, 2.2, Math.PI);
-  addWallDamage(1, 12.6, 1.6, -1.66, 2.0, 2.2, 0);
+  addWallDamage(1, 13.8, 1.6, -1.66, 2.0, 2.2, 0);
   addWallDamage(1, 6.4, 1.5, 1.66, 2.1, 2.1, Math.PI);
-  addWallDamage(1, -2.5, 1.7, -1.66, 2.0, 2.1, 0);
+  addWallDamage(1, -3.9, 1.7, -1.66, 2.0, 2.1, 0);
 
   addWallDamage(2, 22.42, 1.55, -3.4, 2.4, 2.3, -Math.PI / 2);
   addWallDamage(2, 15.63, 1.65, -2.9, 2.3, 2.4, Math.PI / 2);
@@ -1357,17 +1357,17 @@ export function buildSchoolScene(
 
   addWallDamage(3, 22.42, 1.55, -8.1, 2.5, 2.5, -Math.PI / 2);
   addWallDamage(3, 15.63, 1.55, -6.1, 2.7, 2.6, Math.PI / 2);
-  addWallDamage(3, 20.6, 1.65, -1.93, 2.5, 2.5, Math.PI);
-  addWallDamage(3, 10.6, 1.6, -1.66, 2.7, 2.5, 0);
-  addWallDamage(3, 3.8, 1.6, 1.66, 2.6, 2.5, Math.PI);
-  addWallDamage(3, -3.2, 1.6, 1.66, 2.6, 2.5, Math.PI);
+  addWallDamage(3, 21.0, 1.65, -1.93, 2.5, 2.5, Math.PI);
+  addWallDamage(3, 10.0, 1.6, -1.66, 2.7, 2.5, 0);
+  addWallDamage(3, 3.0, 1.6, 1.66, 2.6, 2.5, Math.PI);
+  addWallDamage(3, -4.05, 1.6, 1.66, 2.6, 2.5, Math.PI);
 
   // MMI IX (M 9.1) severe wall breaches (tembok jebol + exposed rebar + floor rubble mounds)
   addWallDamage(4, 22.42, 1.5, -3.55, 2.35, 2.15, -Math.PI / 2, { rx: 21.95, rz: -3.55, seed: 547 });
   addWallDamage(4, 15.63, 1.48, -4.6, 2.55, 2.3, Math.PI / 2, { rx: 16.0, rz: -4.6, seed: 501 });
-  addWallDamage(4, 13.8, 1.45, -1.66, 2.5, 2.25, 0, { rx: 13.8, rz: -1.35, seed: 509 });
+  addWallDamage(4, 14.0, 1.45, -1.66, 2.5, 2.25, 0, { rx: 14.0, rz: -1.35, seed: 509 });
   addWallDamage(4, 6.2, 1.45, 1.66, 2.5, 2.25, Math.PI, { rx: 6.2, rz: 1.35, seed: 521 });
-  addWallDamage(4, -3.5, 1.48, -1.66, 2.2, 2.15, 0, { rx: -3.5, rz: -1.35, seed: 533 });
+  addWallDamage(4, -3.9, 1.48, -1.66, 2.2, 2.15, 0, { rx: -3.9, rz: -1.35, seed: 533 });
 
   // Window cracks & shattered interior glass shard fans along every classroom's North/South window band
   for (let ri = 0; ri < SCHOOL_CLASSROOMS.length; ri++) {

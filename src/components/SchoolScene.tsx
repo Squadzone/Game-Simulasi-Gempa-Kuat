@@ -717,9 +717,9 @@ export default function SchoolScene({
 
     const schoolCracks = createStructuralCrackSystem(
       [
-        { x: 18.0, y: 1.55, z: -5.45, w: 2.0, h: 1.6, rotY: 0, threshold: 0.14 },
-        { x: 12.2, y: 1.5, z: 1.85, w: 2.1, h: 1.6, rotY: Math.PI, threshold: 0.24 },
-        { x: 6.2, y: 1.5, z: -1.85, w: 2.0, h: 1.6, rotY: 0, threshold: 0.34 },
+        { x: 22.41, y: 1.55, z: -5.6, w: 2.0, h: 1.6, rotY: -Math.PI / 2, threshold: 0.14 },
+        { x: 13.8, y: 1.5, z: 1.67, w: 2.1, h: 1.6, rotY: Math.PI, threshold: 0.24 },
+        { x: 7.0, y: 1.5, z: -1.67, w: 2.0, h: 1.6, rotY: 0, threshold: 0.34 },
         { x: 9.5, y: 0.025, z: 0.0, w: 2.5, h: 2.1, rotX: -Math.PI / 2, threshold: 0.26 },
         { x: 2.1, y: 0.025, z: 0.0, w: 2.3, h: 1.9, rotX: -Math.PI / 2, threshold: 0.42 },
       ],
@@ -1517,6 +1517,12 @@ export default function SchoolScene({
         activeRunLayout.microEvents.schoolBarricadeX,
       );
       school.applyTaskLayout(activeRunLayout.schoolTasks);
+      schoolArcs.setSourcePosition(
+        'sch_power_arc',
+        school.powerPanelPos.x,
+        1.45,
+        school.powerPanelPos.z,
+      );
       schoolObjectivePositions.uksBagLabel = activeRunLayout.schoolTasks.uksBag.label;
 
       flags = {

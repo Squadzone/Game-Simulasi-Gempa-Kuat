@@ -3,8 +3,10 @@ import {
   TSUNAMI_COASTAL_BREAKER,
   TSUNAMI_HOUSES,
   TSUNAMI_MEDKITS,
+  TSUNAMI_MITIGATION_TASKS,
   TSUNAMI_OBSTACLES,
   TSUNAMI_PROTOCOL_STATIONS,
+  TSUNAMI_VERTICAL_SHELTER,
   TSUNAMI_WORLD,
   getEvacRoadCenterX,
   getTsunamiTerrainHeight,
@@ -43,6 +45,7 @@ export interface TsunamiWorldHandle {
     breakerCut: boolean;
     usedMedkitIds: ReadonlySet<string>;
     completedProtocolIds?: ReadonlySet<string>;
+    completedMitigationIds?: ReadonlySet<string>;
     stormMood?: number;
     activeMagnitude?: number;
   }) => void;
@@ -1402,12 +1405,429 @@ export function buildTsunamiWorld(
     });
   }
 
+  // 11. Authentic Indonesian Vertical Evacuation Shelter (TES — Tempat Evakuasi Sementara)
+  const tesGroup = new THREE.Group();
+  const tes = TSUNAMI_VERTICAL_SHELTER;
+  const tesConcreteMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0xc8d0d6, roughness: 0.84, metalness: 0.04 }),
+  );
+  const tesSlabTopMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0x9aa6b0, roughness: 0.78, metalness: 0.08 }),
+  );
+  const tesRailMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0xe69f00, roughness: 0.45, metalness: 0.42 }),
+  );
+  const tesDarkSteelMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0x26323d, roughness: 0.42, metalness: 0.58 }),
+  );
+  const tesSafeDeckMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.68, metalness: 0.06 }),
+  );
+  const tesBeaconMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x22c55e,
+      emissive: 0x16a34a,
+      emissiveIntensity: 1.8,
+    }),
+  );
+  const tesSignTexMain = createSignTexture(
+    'GEDUNG TES PESISIR',
+    'EVAKUASI VERTIKAL ≥ 21 m',
+    '#0f766e',
+    '#f0fdfa',
+    'up',
+  );
+  const tesSignTexMainMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: tesSignTexMain,
+      roughness: 0.38,
+      emissive: 0x115e59,
+      emissiveIntensity: 0.45,
+    }),
+  );
+  const tesSignTexEntry = createSignTexture(
+    'MASUK TES',
+    'NAIK KE DEK ATAP AMAN',
+    '#b45309',
+    '#fefce8',
+  );
+  const tesSignTexEntryMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: tesSignTexEntry,
+      roughness: 0.38,
+      emissive: 0x78350f,
+      emissiveIntensity: 0.42,
+    }),
+  );
+  const tesScaleCanvas = document.createElement('canvas');
+  tesScaleCanvas.width = 128;
+  tesScaleCanvas.height = 512;
+  const sCtx = tesScaleCanvas.getContext('2d')!;
+  sCtx.fillStyle = '#0f172a';
+  sCtx.fillRect(0, 0, 128, 512);
+  const marks = [
+    { y: 460, label: '3m', color: '#22c55e' },
+    { y: 365, label: '7m', color: '#eab308' },
+    { y: 260, label: '12m', color: '#f97316' },
+    { y: 155, label: '16m', color: '#ef4444' },
+    { y: 58, label: '21m', color: '#10b981' },
+  ];
+  for (const m of marks) {
+    sCtx.fillStyle = m.color;
+    sCtx.fillRect(10, m.y - 6, 108, 12);
+    sCtx.fillStyle = '#ffffff';
+    sCtx.font = 'bold 28px "Barlow Condensed", sans-serif';
+    sCtx.textAlign = 'center';
+    sCtx.fillText(m.label, 64, m.y - 16);
+  }
+  const tesScaleTex = new THREE.CanvasTexture(tesScaleCanvas);
+  tesScaleTex.colorSpace = THREE.SRGBColorSpace;
+  const tesScaleMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: tesScaleTex,
+      roughness: 0.42,
+      emissive: 0x0f172a,
+      emissiveIntensity: 0.25,
+    }),
+  );
+
+  // Structural pilotis columns (deep anchored below ground into terrain)
+  const colXs = [tes.minX + 0.35, tes.westLandingMaxX, -24.0, tes.eastLandingMinX, tes.maxX - 0.35];
+  const colZs = [tes.minZ + 0.35, tes.southLaneMaxZ, tes.northLaneMinZ, tes.maxZ - 0.35];
+  const colGeo = trackGeo(new THREE.BoxGeometry(0.56, tes.roofDeckY + 1.0, 0.56));
+  for (const cx of colXs) {
+    for (const cz of colZs) {
+      // Keep interior atrium mostly open except outer ring + transition corners
+      const isOuter = cx === colXs[0] || cx === colXs[4] || cz === colZs[0] || cz === colZs[3];
+      if (!isOuter && cx === -24.0) continue;
+      const topY = cz === tes.maxZ - 0.35 && cx > tes.westLandingMaxX && cx < tes.eastLandingMinX ? tes.roofDeckY : tes.roofDeckY;
+      const col = new THREE.Mesh(colGeo, tesConcreteMat);
+      col.position.set(cx, topY * 0.5 - 0.5, cz);
+      tesGroup.add(col);
+    }
+  }
+
+  // Painted wave-height gauge mounted on front-east pillar visible from coastal road
+  const gaugeBoard = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.95, 18.0, 0.14)),
+    [tesDarkSteelMat, tesDarkSteelMat, tesDarkSteelMat, tesDarkSteelMat, tesScaleMat, tesScaleMat],
+  );
+  gaugeBoard.position.set(tes.maxX - 0.35, 11.9, tes.minZ - 0.1);
+  tesGroup.add(gaugeBoard);
+
+  // Helper to place exact sloped concrete ramp flight + curbs + outer handrail
+  const addTesRamp = (
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    zMin: number,
+    zMax: number,
+    railSouth: boolean,
+    railNorth: boolean,
+  ) => {
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    const horizLen = Math.abs(dx);
+    const segLen = Math.hypot(horizLen, dy);
+    const width = zMax - zMin;
+    const midX = (x0 + x1) * 0.5;
+    const midY = (y0 + y1) * 0.5;
+    const midZ = (zMin + zMax) * 0.5;
+    // Use atan2(dy, Math.abs(dx)) with sign based on direction along X
+    const rotZ = dx >= 0 ? Math.atan2(dy, horizLen) : -Math.atan2(dy, horizLen);
+    const rg = new THREE.Group();
+    rg.position.set(midX, midY - 0.16, midZ);
+    rg.rotation.z = rotZ;
+    const deck = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(segLen, 0.32, width)), tesSlabTopMat);
+    rg.add(deck);
+    const railH = 0.96;
+    if (railSouth) {
+      const r = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(segLen, 0.12, 0.12)), tesRailMat);
+      r.position.set(0, railH, -width * 0.5 + 0.08);
+      const curb = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(segLen, 0.28, 0.16)), tesConcreteMat);
+      curb.position.set(0, 0.22, -width * 0.5 + 0.08);
+      rg.add(r, curb);
+    }
+    if (railNorth) {
+      const r = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(segLen, 0.12, 0.12)), tesRailMat);
+      r.position.set(0, railH, width * 0.5 - 0.08);
+      const curb = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(segLen, 0.28, 0.16)), tesConcreteMat);
+      curb.position.set(0, 0.22, width * 0.5 - 0.08);
+      rg.add(r, curb);
+    }
+    tesGroup.add(rg);
+  };
+
+  // Helper to place exact horizontal landing/deck slab + safety rails
+  const addTesDeck = (
+    xMin: number,
+    xMax: number,
+    zMin: number,
+    zMax: number,
+    topY: number,
+    mat: THREE.Material,
+    rails: { n?: boolean; s?: boolean; e?: boolean; w?: boolean },
+  ) => {
+    const w = xMax - xMin;
+    const d = zMax - zMin;
+    const cx = (xMin + xMax) * 0.5;
+    const cz = (zMin + zMax) * 0.5;
+    const slab = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(w, 0.34, d)), mat);
+    slab.position.set(cx, topY - 0.17, cz);
+    tesGroup.add(slab);
+    const railH = 1.05;
+    if (rails.s) {
+      const r = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(w, 0.12, 0.14)), tesRailMat);
+      r.position.set(cx, topY + railH, zMin + 0.08);
+      const b = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(w, 0.34, 0.18)), tesConcreteMat);
+      b.position.set(cx, topY + 0.17, zMin + 0.08);
+      tesGroup.add(r, b);
+    }
+    if (rails.n) {
+      const r = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(w, 0.12, 0.14)), tesRailMat);
+      r.position.set(cx, topY + railH, zMax - 0.08);
+      const b = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(w, 0.34, 0.18)), tesConcreteMat);
+      b.position.set(cx, topY + 0.17, zMax - 0.08);
+      tesGroup.add(r, b);
+    }
+    if (rails.w) {
+      const r = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.14, 0.12, d)), tesRailMat);
+      r.position.set(xMin + 0.08, topY + railH, cz);
+      const b = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.18, 0.34, d)), tesConcreteMat);
+      b.position.set(xMin + 0.08, topY + 0.17, cz);
+      tesGroup.add(r, b);
+    }
+    if (rails.e) {
+      const r = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.14, 0.12, d)), tesRailMat);
+      r.position.set(xMax - 0.08, topY + railH, cz);
+      const b = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.18, 0.34, d)), tesConcreteMat);
+      b.position.set(xMax - 0.08, topY + 0.17, cz);
+      tesGroup.add(r, b);
+    }
+  };
+
+  // Ground entry apron sloping smoothly from coastal road into East Ground Landing
+  const apronStartH = getTsunamiTerrainHeight(tes.apronEndX, (tes.minZ + tes.southLaneMaxZ) * 0.5);
+  addTesRamp(tes.apronEndX, apronStartH, tes.maxX, tes.groundDeckY, tes.minZ, tes.southLaneMaxZ, true, true);
+  // East Ground Landing (y = 2.95)
+  addTesDeck(tes.eastLandingMinX, tes.maxX, tes.minZ, tes.southLaneMaxZ, tes.groundDeckY, tesSlabTopMat, { s: true, n: true });
+  // Flight 1 (South, East -> West)
+  addTesRamp(tes.eastLandingMinX, tes.groundDeckY, tes.westLandingMaxX, tes.flight1TopY, tes.minZ, tes.southLaneMaxZ, true, true);
+  // West Landing 1 (y = 7.45)
+  addTesDeck(tes.minX, tes.westLandingMaxX, tes.minZ, tes.maxZ, tes.flight1TopY, tesSlabTopMat, { w: true, s: true, n: true });
+  // Flight 2 (North, West -> East)
+  addTesRamp(tes.westLandingMaxX, tes.flight1TopY, tes.eastLandingMinX, tes.midDeckY, tes.northLaneMinZ, tes.maxZ, true, true);
+  // Floor 2 Transit Deck (East landing + central balcony bridge)
+  addTesDeck(tes.eastLandingMinX, tes.maxX, tes.minZ, tes.maxZ, tes.midDeckY, tesConcreteMat, { e: true, s: true, n: true });
+  addTesDeck(-26.2, tes.eastLandingMinX, tes.southLaneMaxZ, tes.northLaneMinZ, tes.midDeckY, tesConcreteMat, { s: true, w: true });
+  // Flight 3 (South, East -> West)
+  addTesRamp(tes.eastLandingMinX, tes.midDeckY, tes.westLandingMaxX, tes.upperTurnY, tes.minZ, tes.southLaneMaxZ, true, true);
+  // West Landing 2 (y = 16.5)
+  addTesDeck(tes.minX, tes.westLandingMaxX, tes.minZ, tes.maxZ, tes.upperTurnY, tesSlabTopMat, { w: true, s: true, n: true });
+  // Flight 4 (North, West -> East, open to sky)
+  addTesRamp(tes.westLandingMaxX, tes.upperTurnY, tes.eastLandingMinX, tes.roofDeckY, tes.northLaneMinZ, tes.maxZ, true, true);
+  // Rooftop Safe Deck (y = 21.0 — East terrace + Main South/Central deck, clear of Flight 4 opening)
+  addTesDeck(tes.eastLandingMinX, tes.maxX, tes.minZ, tes.maxZ, tes.roofDeckY, tesSafeDeckMat, { e: true, s: true, n: true });
+  addTesDeck(tes.westLandingMaxX, tes.eastLandingMinX, tes.minZ, tes.northLaneMinZ, tes.roofDeckY, tesSafeDeckMat, { w: true, s: true, n: true });
+
+  // Rooftop Safe Assembly Circle, Canopy, Water Tank, and Blinking Rescue Beacon
+  const roofRing = new THREE.Mesh(
+    trackGeo(new THREE.RingGeometry(1.9, 2.35, 32)),
+    trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xfef08a,
+        emissive: 0xfacc15,
+        emissiveIntensity: 0.6,
+        side: THREE.DoubleSide,
+      }),
+    ),
+  );
+  roofRing.rotation.x = -Math.PI / 2;
+  roofRing.position.set(-24.0, tes.roofDeckY + 0.04, 27.6);
+  tesGroup.add(roofRing);
+
+  // Protective shade canopy on rooftop rear-east corner
+  const canopyRoof = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(4.2, 0.18, 4.6)),
+    trackMat(new THREE.MeshStandardMaterial({ color: 0x0f766e, roughness: 0.55 })),
+  );
+  canopyRoof.position.set(-18.6, tes.roofDeckY + 2.8, 27.6);
+  tesGroup.add(canopyRoof);
+  for (const [px, pz] of [[-20.5, 25.5], [-16.7, 25.5], [-20.5, 29.7], [-16.7, 29.7]]) {
+    const p = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.08, 0.08, 2.8, 8)), tesDarkSteelMat);
+    p.position.set(px, tes.roofDeckY + 1.4, pz);
+    tesGroup.add(p);
+  }
+  // Emergency blue water tank on west corner of rooftop deck
+  const waterTank = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.68, 0.68, 1.55, 16)),
+    trackMat(new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.42 })),
+  );
+  waterTank.position.set(-28.0, tes.roofDeckY + 0.8, 29.5);
+  tesGroup.add(waterTank);
+  // Rooftop mast + green vertical beacon sphere
+  const mast = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.07, 0.1, 4.4, 8)), tesDarkSteelMat);
+  mast.position.set(-24.0, tes.roofDeckY + 2.2, 24.9);
+  const tesBeaconSphere = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.32, 14, 12)), tesBeaconMat);
+  tesBeaconSphere.position.set(-24.0, tes.roofDeckY + 4.5, 24.9);
+  tesGroup.add(mast, tesBeaconSphere);
+
+  // Main elevated facade banner facing ocean/beach AND entry arch sign facing coastal road
+  const mainBanner = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(9.6, 2.2, 0.24)),
+    [tesDarkSteelMat, tesDarkSteelMat, tesDarkSteelMat, tesDarkSteelMat, tesSignTexMainMat, tesSignTexMainMat],
+  );
+  mainBanner.position.set(tes.centerX, tes.roofDeckY + 1.25, tes.minZ - 0.14);
+  tesGroup.add(mainBanner);
+  const entryArch = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.24, 1.35, 3.0)),
+    [tesSignTexEntryMat, tesSignTexEntryMat, tesDarkSteelMat, tesDarkSteelMat, tesDarkSteelMat, tesDarkSteelMat],
+  );
+  entryArch.position.set(tes.maxX + 0.05, tes.groundDeckY + 3.25, (tes.minZ + tes.southLaneMaxZ) * 0.5);
+  tesGroup.add(entryArch);
+  const entryPostL = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.08, 0.09, 3.4, 8)), tesDarkSteelMat);
+  entryPostL.position.set(tes.maxX + 0.05, tes.groundDeckY + 1.7, tes.minZ + 0.2);
+  const entryPostR = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.08, 0.09, 3.4, 8)), tesDarkSteelMat);
+  entryPostR.position.set(tes.maxX + 0.05, tes.groundDeckY + 1.7, tes.southLaneMaxZ - 0.2);
+  tesGroup.add(entryPostL, entryPostR);
+  group.add(tesGroup);
+
+  // 12. 5 Varied Independent Self-Mitigation Stations (active at M 7.4 / M 8.2 / M 9.1)
+  interface MitigationStationVisual {
+    id: string;
+    visualType: (typeof TSUNAMI_MITIGATION_TASKS)[number]['visualType'];
+    group: THREE.Group;
+    ringMat: THREE.MeshStandardMaterial;
+    ringMesh: THREE.Mesh;
+    ledMat: THREE.MeshStandardMaterial;
+    actionPart?: THREE.Object3D;
+  }
+  const mitigationVisuals: MitigationStationVisual[] = [];
+  const mitRingGeo = trackGeo(new THREE.RingGeometry(0.62, 0.9, 24));
+  const mitVestMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.52 }));
+  const mitBlueMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.42, metalness: 0.35 }));
+  const mitGreenRibbonMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x10b981, emissive: 0x059669, emissiveIntensity: 0.35, roughness: 0.5 }));
+  const mitGrateMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.65, metalness: 0.55 }));
+
+  for (const mt of TSUNAMI_MITIGATION_TASKS) {
+    const mg = new THREE.Group();
+    const my = mt.elevationY !== undefined ? mt.elevationY : getTsunamiTerrainHeight(mt.x, mt.z);
+    mg.position.set(mt.x, my, mt.z);
+
+    const ringMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x38bdf8,
+        emissive: 0x0284c7,
+        emissiveIntensity: 0.9,
+        transparent: true,
+        opacity: 0.85,
+        side: THREE.DoubleSide,
+      }),
+    );
+    const ringMesh = new THREE.Mesh(mitRingGeo, ringMat);
+    ringMesh.rotation.x = -Math.PI / 2;
+    ringMesh.position.y = 0.08;
+    mg.add(ringMesh);
+
+    const ledMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x38bdf8,
+        emissive: 0x38bdf8,
+        emissiveIntensity: 1.5,
+      }),
+    );
+
+    let actionPart: THREE.Object3D | undefined;
+    if (mt.visualType === 'radio_check') {
+      const stand = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.055, 0.075, 1.15, 8)), obsPoleMat);
+      stand.position.y = 0.58;
+      const body = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.58, 0.36, 0.3)), mitBlueMat);
+      body.position.y = 1.24;
+      const whip = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.015, 0.025, 0.85, 6)), obsPoleMat);
+      whip.position.set(0.2, 1.82, 0);
+      const led = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.095, 10, 10)), ledMat);
+      led.position.set(-0.18, 1.5, 0);
+      mg.add(stand, body, whip, led);
+      actionPart = whip;
+    } else if (mt.visualType === 'life_jacket') {
+      const chest = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.95, 0.45, 0.65)), protoCrateMat);
+      chest.position.y = 0.22;
+      const floatGroup = new THREE.Group();
+      floatGroup.position.y = 0.5;
+      const buoy = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.32, 0.09, 10, 18)), mitVestMat);
+      buoy.rotation.x = Math.PI / 2;
+      buoy.position.y = 0.14;
+      const stripe = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.4, 0.42, 0.16)), mitVestMat);
+      stripe.position.y = 0.36;
+      const led = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.085, 10, 10)), ledMat);
+      led.position.y = 0.72;
+      floatGroup.add(buoy, stripe, led);
+      mg.add(chest, floatGroup);
+      actionPart = floatGroup;
+    } else if (mt.visualType === 'neighbor_door') {
+      const post = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.14, 2.05, 0.14)), protoCrateMat);
+      post.position.y = 1.02;
+      const flag = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.82, 0.42, 0.06)), mitGreenRibbonMat);
+      flag.position.set(0.46, 0.95, 0);
+      const led = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.095, 10, 10)), ledMat);
+      led.position.y = 2.18;
+      mg.add(post, flag, led);
+      actionPart = flag;
+    } else if (mt.visualType === 'sewer_drain') {
+      const grate = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.5, 0.09, 1.0)), mitGrateMat);
+      grate.position.y = 0.05;
+      const debris = new THREE.Group();
+      const plank1 = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.15, 0.14, 0.24)), protoCrateMat);
+      plank1.position.set(0, 0.16, 0.1);
+      plank1.rotation.y = 0.25;
+      const plank2 = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.82, 0.16, 0.22)), obsConcreteMat);
+      plank2.position.set(-0.1, 0.24, -0.15);
+      plank2.rotation.y = -0.4;
+      debris.add(plank1, plank2);
+      const cone = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(0.18, 0.56, 10)), mitVestMat);
+      cone.position.set(0.82, 0.28, 0);
+      const led = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.095, 10, 10)), ledMat);
+      led.position.set(0.82, 0.72, 0);
+      mg.add(grate, debris, cone, led);
+      actionPart = debris;
+    } else {
+      // Floor 2 TES inspection lectern + vertical evacuation checklist beacon
+      const lectern = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.1, 1.05, 0.65)), tesDarkSteelMat);
+      lectern.position.y = 0.52;
+      const panel = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.95, 0.08, 0.55)), mitVestMat);
+      panel.position.set(0, 1.08, 0);
+      panel.rotation.x = 0.35;
+      const beaconPole = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.04, 0.05, 1.5, 8)), tesDarkSteelMat);
+      beaconPole.position.set(0, 1.65, -0.2);
+      const beacon = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.16, 12, 10)), ledMat);
+      beacon.position.set(0, 2.48, -0.2);
+      mg.add(lectern, panel, beaconPole, beacon);
+      actionPart = beacon;
+    }
+
+    group.add(mg);
+    mitigationVisuals.push({
+      id: mt.id,
+      visualType: mt.visualType,
+      group: mg,
+      ringMat,
+      ringMesh,
+      ledMat,
+      actionPart,
+    });
+  }
+
   const updateObstacles: TsunamiWorldHandle['updateObstacles'] = ({
     timeSec,
     active,
     breakerCut,
     usedMedkitIds,
     completedProtocolIds,
+    completedMitigationIds,
     stormMood = 0,
     activeMagnitude = 9.1,
   }) => {
@@ -1481,6 +1901,33 @@ export function buildTsunamiWorld(
         pv.signPivot.rotation.z += (targetZ - pv.signPivot.rotation.z) * 0.16;
       }
     }
+    // Pulse TES rooftop rescue beacon
+    tesBeaconMat.emissiveIntensity = 1.1 + (0.5 + 0.5 * Math.sin(timeSec * 3.8)) * 1.4;
+    // Animate 5 independent mitigation station props
+    for (let i = 0; i < mitigationVisuals.length; i++) {
+      const mv = mitigationVisuals[i];
+      const done = Boolean(completedMitigationIds?.has(mv.id));
+      const pulse = 0.5 + 0.5 * Math.sin(timeSec * 4.8 + i * 1.15);
+      const colorHex = done ? 0x10b981 : 0x38bdf8;
+      mv.ringMat.color.setHex(colorHex);
+      mv.ringMat.emissive.setHex(colorHex);
+      mv.ringMat.opacity = done ? 0.3 : 0.54 + pulse * 0.38;
+      mv.ringMesh.scale.setScalar(done ? 0.94 : 0.96 + pulse * 0.14);
+      mv.ledMat.color.setHex(colorHex);
+      mv.ledMat.emissive.setHex(colorHex);
+      mv.ledMat.emissiveIntensity = done ? 1.0 : 1.0 + pulse * 1.4;
+      if (mv.visualType === 'life_jacket' && mv.actionPart) {
+        mv.actionPart.visible = !done;
+        if (!done) mv.actionPart.position.y = 0.5 + Math.sin(timeSec * 2.8 + i) * 0.05;
+      } else if (mv.visualType === 'neighbor_door' && mv.actionPart) {
+        const targetY = done ? 1.72 : 0.85;
+        mv.actionPart.position.y += (targetY - mv.actionPart.position.y) * 0.16;
+      } else if (mv.visualType === 'sewer_drain' && mv.actionPart) {
+        mv.actionPart.visible = !done;
+      } else if (mv.visualType === 'radio_check' && mv.actionPart) {
+        mv.actionPart.rotation.z = done ? 0 : Math.sin(timeSec * 4.2) * 0.08;
+      }
+    }
     // Natural coastal breeze & storm-wind sway on cached coconut palm crowns (zero scene traversal per frame)
     const windAmp = 0.032 + stormMood * 0.055;
     const windFreq = 1.45 + stormMood * 1.15;
@@ -1498,6 +1945,7 @@ export function buildTsunamiWorld(
     hilltopSafeZone,
     obstacleRoot,
     breakerGroup,
+    tesGroup,
     ...medkitGroups.values(),
   ];
   const createdInstancedMeshes: THREE.InstancedMesh[] = [];
@@ -1646,7 +2094,7 @@ export function buildTsunamiWorld(
       fernSpots.push([x, z, rng2() * Math.PI * 2, 0.8 + rng2() * 0.45]);
     }
     const lampSpots: Array<[number, number, number, number]> = [
-      [-18, 22.8, 0, 1], [-6.5, 22.8, 0, 1], [10.5, 22.8, 0, 1], [24, 22.8, 0, 1],
+      [-34.5, 22.8, 0, 1], [-6.5, 22.8, 0, 1], [10.5, 22.8, 0, 1], [24, 22.8, 0, 1],
       [-12, 35.2, Math.PI, 1], [12, 35.2, Math.PI, 1],
     ];
     const cliffSpots: Array<[number, number, number, number]> = [
@@ -1755,6 +2203,9 @@ export function buildTsunamiWorld(
     dashMat.dispose();
     coastalMcbTex.dispose();
     protoSignTex.dispose();
+    tesSignTexMain.dispose();
+    tesSignTexEntry.dispose();
+    tesScaleTex.dispose();
     for (const g of ownGeos) g.dispose();
     for (const m of ownMats) m.dispose();
     for (const inst of createdInstancedMeshes) {

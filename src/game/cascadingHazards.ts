@@ -1,6 +1,14 @@
 import type { ChallengeMode, FloorId, PuzzleFlags, RunStats } from './earthquakeEngine';
 import { HOUSE_TASKS, HOUSE_WORLD, getActiveHouseObstacles, isHouseStoveFireActive } from './houseEngine';
-import { TSUNAMI_COASTAL_BREAKER, TSUNAMI_PROTOCOL_STATIONS, TSUNAMI_WORLD, getActiveTsunamiObstacles, isTsunamiBreakerRequired } from './tsunamiEngine';
+import {
+  TSUNAMI_COASTAL_BREAKER,
+  TSUNAMI_MITIGATION_TASKS,
+  TSUNAMI_PROTOCOL_STATIONS,
+  TSUNAMI_VERTICAL_SHELTER,
+  TSUNAMI_WORLD,
+  getActiveTsunamiObstacles,
+  isTsunamiBreakerRequired,
+} from './tsunamiEngine';
 
 export interface CameraOccluderBox2D {
   minX: number;
@@ -303,6 +311,8 @@ export function buildTsunamiHazardMap(params: {
   breakerCut: boolean;
   completed: boolean;
   completedProtocolIds?: readonly string[];
+  completedMitigationIds?: readonly string[];
+  evacuationRoute?: 'hilltop' | 'vertical_shelter';
 }): HazardMapPoint[] {
   const minX = -32;
   const maxX = 32;
@@ -314,6 +324,7 @@ export function buildTsunamiHazardMap(params: {
 
   const breakerReq = isTsunamiBreakerRequired(params.magnitude);
   const doneProtoSet = new Set(params.completedProtocolIds ?? []);
+  const doneMitSet = new Set(params.completedMitigationIds ?? []);
   const pts: HazardMapPoint[] = [];
   if (breakerReq) {
     pts.push({
@@ -338,6 +349,18 @@ export function buildTsunamiHazardMap(params: {
       cleared: doneProtoSet.has(st.id),
     });
   }
+  for (const mt of TSUNAMI_MITIGATION_TASKS) {
+    if (params.magnitude < mt.minMagnitude) continue;
+    pts.push({
+      id: mt.id,
+      label: mt.shortLabel,
+      kind: 'safe',
+      floorLabel: mt.zoneLabel,
+      normX: toNormX(mt.x),
+      normY: toNormY(mt.z),
+      cleared: doneMitSet.has(mt.id),
+    });
+  }
   for (const obs of getActiveTsunamiObstacles(params.magnitude)) {
     pts.push({
       id: obs.id,
@@ -350,13 +373,22 @@ export function buildTsunamiHazardMap(params: {
     });
   }
   pts.push({
+    id: TSUNAMI_VERTICAL_SHELTER.id,
+    label: 'Gedung TES (21 m)',
+    kind: 'safe',
+    floorLabel: 'Vertikal',
+    normX: toNormX(TSUNAMI_VERTICAL_SHELTER.centerX),
+    normY: toNormY(TSUNAMI_VERTICAL_SHELTER.centerZ),
+    cleared: params.completed && params.evacuationRoute === 'vertical_shelter',
+  });
+  pts.push({
     id: 'ts_safe',
     label: 'Bukit Aman',
     kind: 'safe',
     floorLabel: 'Puncak',
     normX: toNormX(0),
     normY: toNormY(TSUNAMI_WORLD.hillTopStartZ + 12),
-    cleared: params.completed,
+    cleared: params.completed && params.evacuationRoute !== 'vertical_shelter',
   });
   return pts;
 }
