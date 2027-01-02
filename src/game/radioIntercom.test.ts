@@ -202,3 +202,190 @@ test('resolveRadioManifestKey never misroutes M 6.0 or M 9.1 dynamic text to M 7
   );
 });
 
+test('RadioAlertSystem never poisons triggerOnce while inactive and flushes deferred voice once AudioContext unlocks', async () => {
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  const prevFetch = (globalThis as { fetch?: unknown }).fetch;
+
+  let startedCount = 0;
+  let stoppedCount = 0;
+  let ctxState: 'suspended' | 'running' = 'suspended';
+  const listeners = new Map<string, Set<() => void>>();
+
+  class FakeAudioContext {
+    public currentTime = 0;
+    public sampleRate = 44100;
+    public destination = {};
+    public get state() {
+      return ctxState;
+    }
+    public async resume() {
+      if (ctxState === 'suspended') {
+        // Stay suspended until explicit user gesture flips ctxState to running
+        return;
+      }
+    }
+    public async suspend() {
+      ctxState = 'suspended';
+    }
+    public async close() {}
+    public createGain() {
+      return {
+        gain: {
+          value: 1,
+          setValueAtTime() {},
+          linearRampToValueAtTime() {},
+          exponentialRampToValueAtTime() {},
+          setTargetAtTime() {},
+          cancelScheduledValues() {},
+        },
+        connect() {},
+      };
+    }
+    public createBiquadFilter() {
+      return {
+        type: 'lowpass',
+        frequency: { value: 1000, setValueAtTime() {}, exponentialRampToValueAtTime() {} },
+        Q: { value: 1 },
+        gain: { value: 0 },
+        connect() {},
+      };
+    }
+    public createDynamicsCompressor() {
+      return {
+        threshold: { value: 0 },
+        knee: { value: 0 },
+        ratio: { value: 1 },
+        attack: { value: 0 },
+        release: { value: 0 },
+        connect() {},
+      };
+    }
+    public createConvolver() {
+      return { buffer: null, connect() {} };
+    }
+    public createOscillator() {
+      return {
+        type: 'sine',
+        frequency: { value: 440, setValueAtTime() {}, exponentialRampToValueAtTime() {} },
+        connect() {},
+        start() {},
+        stop() {},
+        disconnect() {},
+      };
+    }
+    public createBuffer(_ch: number, len: number) {
+      const arr = new Float32Array(len);
+      return {
+        duration: len / 44100,
+        getChannelData: () => arr,
+      };
+    }
+    public async decodeAudioData(arr: ArrayBuffer) {
+      return { duration: arr.byteLength === 32 ? 2.75 : 0.4 };
+    }
+    public createBufferSource() {
+      return {
+        buffer: null as { duration?: number } | null,
+        loop: false,
+        onended: null as (() => void) | null,
+        connect() {},
+        start() {
+          if (this.buffer && (this.buffer as { duration?: number }).duration === 2.75) {
+            startedCount += 1;
+          }
+        },
+        stop() {
+          if (this.buffer && (this.buffer as { duration?: number }).duration === 2.75) {
+            stoppedCount += 1;
+          }
+        },
+        disconnect() {},
+      };
+    }
+  }
+
+  (globalThis as { window?: unknown }).window = {
+    AudioContext: FakeAudioContext,
+    setTimeout: globalThis.setTimeout.bind(globalThis),
+    clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    addEventListener(type: string, fn: () => void) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type)!.add(fn);
+    },
+    removeEventListener(type: string, fn: () => void) {
+      listeners.get(type)?.delete(fn);
+    },
+  };
+  (globalThis as { fetch?: unknown }).fetch = async (url: string) => {
+    if (url === '/audio/manifest.json') {
+      return { ok: true, json: async () => ({ workStart: '/audio/workStart.mp3' }) };
+    }
+    return {
+      ok: true,
+      arrayBuffer: async () => new ArrayBuffer(url.includes('workStart') ? 32 : 16),
+    };
+  };
+
+  try {
+    const subs: RadioSubtitle[] = [];
+    const radio = new RadioAlertSystem((sub) => subs.push(sub));
+    // Inactive triggerOnce must NOT poison spokenIds
+    radio.setActive(false);
+    radio.triggerOnce('work_start', 'Cek kesiapan di terminal meja sebelum mulai.', 'info', 'chime', 7000, 'workStart');
+    assert.equal(subs.some((s) => s.active), false);
+
+    // Activating and re-calling triggerOnce succeeds and defers while AudioContext is suspended
+    radio.setActive(true);
+    radio.triggerOnce('work_start', 'Cek kesiapan di terminal meja sebelum mulai.', 'info', 'chime', 7000, 'workStart');
+    await new Promise((r) => globalThis.setTimeout(r, 180));
+    assert.equal(subs.some((s) => s.active && s.text.includes('Cek kesiapan')), true);
+    assert.equal(startedCount, 0, 'Must not start voice on a suspended AudioContext');
+
+    // Simulate user gesture unlocking AudioContext -> deferred opening voice plays immediately
+    ctxState = 'running';
+    for (const fn of listeners.get('pointerdown') ?? []) fn();
+    assert.equal(startedCount, 1, 'Deferred opening voice must play immediately once gesture unlocks AudioContext');
+
+    radio.dispose();
+    assert.equal(stoppedCount, 1);
+    assert.equal(listeners.get('pointerdown')?.size ?? 0, 0);
+  } finally {
+    if (prevWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = prevWindow;
+    }
+    if (prevFetch === undefined) {
+      delete (globalThis as { fetch?: unknown }).fetch;
+    } else {
+      (globalThis as { fetch?: unknown }).fetch = prevFetch;
+    }
+  }
+});
+
+test('Tsunami protocol and mitigation broadcasts route to walkie channel and never misroute to housePrep', () => {
+  const texts = [
+    'Sirine pantai aktif! Warga pesisir mulai siaga menuju bukit.',
+    'Tas Siaga darurat diamankan (+10 HP, +12 Fokus).',
+    'Rambu jalur evakuasi ditegakkan dan terlihat jelas menuju bukit.',
+    'Info resmi BMKG terverifikasi! Pilih jalur Bukit Aman atau Gedung TES.',
+    'Pelampung & peluit darurat siap! Keselamatan mandiri meningkat.',
+    'Rumah ditandai pita hijau SAR — proses penyisiran tim penyelamat makin cepat!',
+    'Inspeksi Lantai 2 TES selesai! Lanjutkan naik ke Dek Atap Aman (≥ 21 m).',
+  ];
+  for (const text of texts) {
+    const key = resolveFallbackManifestKey(text);
+    assert.ok(key, `Expected manifest key for Tsunami text: ${text}`);
+    assert.notEqual(key, 'housePrep', `Tsunami message must not misroute to housePrep: ${text}`);
+  }
+  assert.equal(
+    resolveRadioChannelMode(undefined, 'Sirine pantai aktif! Warga pesisir mulai siaga menuju bukit.'),
+    'walkie',
+  );
+  assert.equal(
+    resolveRadioChannelMode(undefined, 'Info resmi BMKG terverifikasi! Pilih jalur Bukit Aman atau Gedung TES.'),
+    'walkie',
+  );
+});
+
+

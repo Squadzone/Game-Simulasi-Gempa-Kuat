@@ -125,7 +125,7 @@ import {
 import { ROCKETBOX_PLAYER_URL } from '../game/rocketboxLoader';
 import { disposeSceneResources } from '../game/renderPerf';
 import { EarthquakeAudioEngine } from '../utils/audioEngine';
-import { playNpcDialogCueMp3, preloadNpcDialogCueMp3s } from '../utils/npcCueAudio';
+import { playNpcDialogCueMp3, preloadNpcDialogCueMp3s, unlockNpcCueAudio } from '../utils/npcCueAudio';
 import { createProceduralPBR, disposePBRSet } from '../utils/polyHavenLoader';
 import {
   createAdaptiveDprController,
@@ -456,7 +456,7 @@ export default function HouseScene({
     });
     radio.setMuted(mutedRef.current);
     radio.setMagnitudeSeverity(snapAudioMagnitudeTier(targetMagnitudeRef.current));
-    radio.setActive(modeRef.current === 'playing' && isPlayingRef.current);
+    radio.setActive(modeRef.current === 'playing' || modeRef.current === 'paused');
     radio.setPaused(modeRef.current !== 'playing' || !isPlayingRef.current);
     radioRef.current = radio;
 
@@ -464,6 +464,15 @@ export default function HouseScene({
     audio.setMuted(mutedRef.current);
     audio.setPaused(modeRef.current !== 'playing' || !isPlayingRef.current);
     audioRef.current = audio;
+
+    const onGestureUnlockAudio = () => {
+      audio.init();
+      radio.unlock();
+      unlockNpcCueAudio();
+    };
+    window.addEventListener('pointerdown', onGestureUnlockAudio, { capture: true, passive: true });
+    window.addEventListener('touchstart', onGestureUnlockAudio, { capture: true, passive: true });
+    window.addEventListener('keydown', onGestureUnlockAudio, { capture: true, passive: true });
 
     const isSoftwareGl = detectSoftwareWebGL();
     const { profile: qualityProfile, isMobileOrTablet: isMobile } =
@@ -3671,6 +3680,9 @@ export default function HouseScene({
       window.removeEventListener('touchcancel', onTouchEndPinch);
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
+      window.removeEventListener('pointerdown', onGestureUnlockAudio, true);
+      window.removeEventListener('touchstart', onGestureUnlockAudio, true);
+      window.removeEventListener('keydown', onGestureUnlockAudio, true);
       radio.dispose();
       audio.dispose();
       audioRef.current = null;

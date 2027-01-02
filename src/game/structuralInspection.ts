@@ -177,9 +177,12 @@ export function evaluateStructuralInspection(
   if (completedAll) {
     if (accuracyPct === 100) {
       verdict = hasUnsafeFinding ? 'terlarang' : 'layak';
-      verdictTitle = 'Gedung Dilarang Dimasuki — Pasang Garis Aman';
-      verdictSummary =
-        'Seluruh 5 titik berhasil dinilai tepat! Karena ada retak miring di kolom teras dan plafon kendur, siswa tetap di lapangan terbuka sampai tim teknis menyatakan aman.';
+      verdictTitle = hasUnsafeFinding
+        ? 'Gedung Dilarang Dimasuki — Pasang Garis Aman'
+        : 'Struktur Terverifikasi Layak — Tetap Pantau Berkala';
+      verdictSummary = hasUnsafeFinding
+        ? 'Seluruh 5 titik berhasil dinilai tepat! Karena ada retak miring di kolom teras dan plafon kendur, siswa tetap di lapangan terbuka sampai tim teknis menyatakan aman.'
+        : 'Seluruh titik berhasil dinilai tepat dan tidak ditemukan kerusakan struktural berbahaya. Tetap ikuti arahan guru dan petugas sebelum masuk kembali.';
     } else if (accuracyPct >= 60) {
       verdict = 'waspada';
       verdictTitle = 'Waspada — Tetap di Titik Kumpul Sekolah';

@@ -738,3 +738,99 @@ test('all 4 3D scenes, playerCharacter retries, and SplashScreen enforce 100% GL
   assert.match(splashSrc, /isSplashReadyToComplete\([\s\S]*?curLoad,[\s\S]*?\)/);
   assert.match(splashSrc, /data-safety-verified=/);
 });
+
+test('all 4 3D scenes keep radio active from start, unlock audio on capture gestures, and register webglcontextrestored', () => {
+  const gameScene = fs.readFileSync('src/components/GameScene.tsx', 'utf8');
+  const schoolScene = fs.readFileSync('src/components/SchoolScene.tsx', 'utf8');
+  const houseScene = fs.readFileSync('src/components/HouseScene.tsx', 'utf8');
+  const tsunamiScene = fs.readFileSync('src/components/TsunamiScene.tsx', 'utf8');
+
+  for (const [name, src] of [
+    ['GameScene', gameScene],
+    ['SchoolScene', schoolScene],
+    ['HouseScene', houseScene],
+    ['TsunamiScene', tsunamiScene],
+  ] as const) {
+    assert.match(
+      src,
+      /radio\.setActive\(modeRef\.current === 'playing' \|\| modeRef\.current === 'paused'\)/,
+      `${name} must keep radio active on mount during briefing/pause`,
+    );
+    assert.match(
+      src,
+      /addEventListener\('pointerdown',[\s\S]*?capture:\s*true/,
+      `${name} must unlock audio on capture-phase pointerdown`,
+    );
+    assert.match(
+      src,
+      /addEventListener\('webglcontextrestored',/,
+      `${name} must register webglcontextrestored listener`,
+    );
+  }
+  // SchoolScene triggers schoolStart during calm phase after briefing dismiss
+  assert.match(schoolScene, /radio\.triggerOnce\('sch_start',\s*RADIO_MESSAGES\.schoolStart/);
+  // GameScene & SchoolScene ensure radio.setActive(true) when briefingPaused clears
+  assert.match(gameScene, /radioRef\.current\?\.setActive\(true\);\s*radioRef\.current\?\.setPaused\(paused\);/);
+  assert.match(schoolScene, /radioRef\.current\?\.setActive\(true\);\s*radioRef\.current\?\.setPaused\(paused\);/);
+});
+
+test('buildModeComparisonSummary aggregates all runs for unseeded modes and structuralInspection layak copy matches verdict', async () => {
+  const { buildModeComparisonSummary } = await import('./progression');
+  const { evaluateStructuralInspection } = await import('./structuralInspection');
+
+  const summary = buildModeComparisonSummary(
+    {},
+    [
+      {
+        id: 'r1',
+        timestamp: 2000,
+        challengeMode: 'student',
+        magnitude: 7.4,
+        score: 92,
+        rank: 'S',
+        survivedTime: 110,
+        npcsSaved: 6,
+        npcsTotal: 6,
+        completed: true,
+      },
+      {
+        id: 'r2',
+        timestamp: 1000,
+        challengeMode: 'student',
+        magnitude: 7.4,
+        score: 75,
+        rank: 'B',
+        survivedTime: 140,
+        npcsSaved: 4,
+        npcsTotal: 6,
+        completed: false,
+      },
+    ],
+  );
+  const studentRow = summary.modeRows.find((r) => r.modeId === 'student');
+  assert.ok(studentRow);
+  assert.equal(studentRow.runs, 2);
+  assert.equal(studentRow.completions, 1);
+  assert.equal(studentRow.winRatePct, 50);
+  assert.equal(studentRow.bestScore, 92);
+  assert.equal(studentRow.bestTime, 110);
+
+  const safeOnly = evaluateStructuralInspection(
+    { safe_wall: 'safe' },
+    [
+      {
+        id: 'safe_wall',
+        areaLabel: 'Dinding',
+        title: 'Retak Rambut',
+        symptom: 'Retak plester tipis',
+        expectedCondition: 'safe',
+        explanation: 'Aman',
+        visualKind: 'hairline_plaster',
+      },
+    ],
+  );
+  assert.equal(safeOnly.verdict, 'layak');
+  assert.equal(safeOnly.verdictTitle.includes('Dilarang'), false);
+  assert.match(safeOnly.verdictTitle, /Layak/i);
+});
+

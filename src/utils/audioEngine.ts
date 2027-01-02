@@ -602,7 +602,7 @@ export class EarthquakeAudioEngine {
       this.ctx = ctx;
 
       const master = ctx.createGain();
-      master.gain.value = this.muted ? 0 : 0.85;
+      master.gain.value = this.muted || this.paused ? 0 : 0.85;
       if (typeof ctx.createDynamicsCompressor === 'function') {
         const comp = ctx.createDynamicsCompressor();
         comp.threshold.value = -14;
@@ -845,7 +845,7 @@ export class EarthquakeAudioEngine {
       humFilter.Q.value = 3.0;
 
       const humGain = ctx.createGain();
-      humGain.gain.value = 0.018;
+      humGain.gain.value = 0.0;
 
       humOscA.connect(humFilter);
       humOscB.connect(humFilter);

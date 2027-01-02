@@ -222,7 +222,9 @@ export function createSceneMaterialKit(params: {
   } = params;
 
   const pmremGenerator = new THREE.PMREMGenerator(renderer);
-  const envTarget = pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
+  const envScene = new RoomEnvironment();
+  const envTarget = pmremGenerator.fromScene(envScene, 0.04);
+  envScene.dispose();
   scene.environment = envTarget.texture;
   scene.environmentIntensity = 0.44;
   pmremGenerator.dispose();
@@ -379,11 +381,11 @@ export function createSceneMaterialKit(params: {
         })
         .finally(() => {
           envDone += 1;
-          onProgressStep();
+          if (!isDisposed()) onProgressStep();
         });
     });
 
-    void loadPolyHavenHDRI('modern_evening_street', renderer)
+    void loadPolyHavenHDRI('modern_evening_street', renderer, 35000, isDisposed)
       .then((hdrMap) => {
         if (!hdrMap) return;
         if (isDisposed()) {
@@ -398,7 +400,7 @@ export function createSceneMaterialKit(params: {
       })
       .finally(() => {
         envDone += 1;
-        onProgressStep();
+        if (!isDisposed()) onProgressStep();
       });
   };
 

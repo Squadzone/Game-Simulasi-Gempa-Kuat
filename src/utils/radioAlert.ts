@@ -375,7 +375,16 @@ export function resolveRadioChannelMode(
     lower.includes('tsunami') ||
     lower.includes('air laut surut') ||
     lower.includes('puncak bukit') ||
-    lower.includes('panel listrik pantai')
+    lower.includes('bukit aman') ||
+    lower.includes('gedung tes') ||
+    lower.includes('dek atap tes') ||
+    lower.includes('sirine pantai') ||
+    lower.includes('warga pesisir') ||
+    lower.includes('panel listrik pantai') ||
+    lower.includes('info resmi bmkg') ||
+    lower.includes('pita hijau sar') ||
+    lower.includes('pelampung') ||
+    lower.includes('jalur desa')
   ) {
     return 'walkie';
   }
@@ -449,13 +458,31 @@ export function resolveFallbackManifestKey(text: string): string | undefined {
   if (lower.includes('tsunami menghantam')) return 'tsunamiInundation';
   if (lower.includes('arus tsunami')) return 'tsunamiWaterWarn';
   if (lower.includes('panel listrik pantai')) return 'tsunamiBreakerOff';
-  if (lower.includes('puncak bukit') || lower.includes('bukit aman')) return 'tsunamiAssemblyReached';
+  if (
+    lower.includes('puncak bukit') ||
+    lower.includes('bukit aman') ||
+    lower.includes('dek atap tes') ||
+    lower.includes('dek atap aman')
+  ) {
+    return 'tsunamiAssemblyReached';
+  }
+  if (
+    lower.includes('sirine pantai') ||
+    lower.includes('rambu jalur evakuasi') ||
+    lower.includes('info resmi bmkg') ||
+    lower.includes('pelampung') ||
+    lower.includes('pita hijau sar') ||
+    lower.includes('saluran air bersih')
+  ) {
+    return 'tsunamiNpcJoined';
+  }
   if (lower.includes('kabel listrik menjuntai')) {
     return lower.includes('pantai') ? 'tsunamiObsCrouch' : 'houseObsCrouch';
   }
   if (lower.includes('tsunami')) return 'tsunamiObsDanger';
   if (lower.includes('halaman terbuka')) return 'houseAssemblyReached';
   if (lower.includes('tas siaga')) {
+    if (lower.includes('diamankan')) return 'goBagPicked';
     if (lower.includes('penuh')) return 'houseBagFull';
     if (lower.includes('dikeluarkan')) return 'houseBagRemoved';
     if (lower.includes('dikembalikan')) return 'houseBagDropped';
@@ -475,11 +502,15 @@ export function resolveFallbackManifestKey(text: string): string | undefined {
   if (lower.includes('gempa susulan')) return 'aftershock';
   if (lower.includes('pecahan kaca')) return 'schoolGlassHint';
   if (lower.includes('rak buku roboh')) return 'schoolDetourHint';
-  if (lower.includes('balok plafon rendah')) return 'schoolCrawlHint';
+  if (lower.includes('balok plafon rendah') || lower.includes('plafon gypsum rendah')) {
+    return 'schoolCrawlHint';
+  }
   if (lower.includes('titik kumpul')) return 'assemblyReached';
   if (lower.includes('mcb')) return 'mcbOff';
   if (lower.includes('katup gas')) return 'gasShut';
-  if (lower.includes('katup uap')) return 'valveF3Closed';
+  if (lower.includes('katup uap') || lower.includes('katup tekanan darurat')) {
+    return 'valveF3Closed';
+  }
   if (lower.includes('kompor dapur')) return 'stoveF3Off';
   if (lower.includes('bergabung')) return 'npcJoined';
   if (lower.includes('peringatan gempa') || lower.includes('gempa kuat')) return 'pWave';
@@ -574,10 +605,18 @@ interface QueuedBroadcast {
   messageKey?: RadioMessageKey;
 }
 
+interface DeferredVoicePlayback {
+  buf: AudioBuffer;
+  seq: number;
+  profile: IntercomProfile;
+  alarmType: 'chime' | 'danger' | 'squelch';
+  isCleanHome: boolean;
+}
+
 /**
  * Building emergency intercom system:
  * 1) Checks /audio/manifest.json for pre-generated offline MP3/WAV voice recordings in public/audio/.
- * 2) Falls back to Indonesian Web Speech API if an audio file is unavailable.
+ * 2) Unlocks Web Audio cleanly on any user gesture and defers playback if AudioContext is still suspended.
  * 3) Uses a FIFO priority queue so announcements finish cleanly before the next starts.
  */
 export class RadioAlertSystem {
@@ -599,6 +638,9 @@ export class RadioAlertSystem {
   private manifest: AudioManifest | null = null;
   private manifestPromise: Promise<AudioManifest | null> | null = null;
   private audioBufferCache = new Map<string, AudioBuffer>();
+  private inflightAudioLoads = new Map<string, Promise<AudioBuffer | null>>();
+  private pendingDeferredPlayback: DeferredVoicePlayback | null = null;
+  private gestureUnlockHandler: (() => void) | null = null;
 
   private queue: QueuedBroadcast[] = [];
   private activeItem: QueuedBroadcast | null = null;
@@ -609,6 +651,7 @@ export class RadioAlertSystem {
   private muted = false;
   private paused = false;
   private active = true;
+  private disposed = false;
   private magnitudeSeverity = 1;
   private onSubtitle: (sub: RadioSubtitle) => void;
   private spokenIds = new Set<string>();
@@ -616,29 +659,65 @@ export class RadioAlertSystem {
   constructor(onSubtitle: (sub: RadioSubtitle) => void) {
     this.onSubtitle = onSubtitle;
     void this.loadManifestOnce();
+    this.attachGestureUnlockListeners();
+  }
+
+  private attachGestureUnlockListeners(): void {
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
+      return;
+    }
+    const handler = () => {
+      if (this.disposed || !this.active) return;
+      if (this.ctx && this.ctx.state === 'running' && !this.pendingDeferredPlayback) {
+        return;
+      }
+      this.unlock();
+    };
+    this.gestureUnlockHandler = handler;
+    window.addEventListener('pointerdown', handler, { capture: true, passive: true });
+    window.addEventListener('touchstart', handler, { capture: true, passive: true });
+    window.addEventListener('keydown', handler, { capture: true, passive: true });
+    window.addEventListener('click', handler, { capture: true, passive: true });
+  }
+
+  private detachGestureUnlockListeners(): void {
+    if (!this.gestureUnlockHandler || typeof window === 'undefined' || typeof window.removeEventListener !== 'function') {
+      this.gestureUnlockHandler = null;
+      return;
+    }
+    const handler = this.gestureUnlockHandler;
+    window.removeEventListener('pointerdown', handler, true);
+    window.removeEventListener('touchstart', handler, true);
+    window.removeEventListener('keydown', handler, true);
+    window.removeEventListener('click', handler, true);
+    this.gestureUnlockHandler = null;
   }
 
   private loadManifestOnce(): Promise<AudioManifest | null> {
     if (this.manifestPromise) return this.manifestPromise;
     if (typeof fetch !== 'function' || typeof window === 'undefined') {
-      this.manifestPromise = Promise.resolve(null);
-      return this.manifestPromise;
+      return Promise.resolve(null);
     }
-    this.manifestPromise = (async () => {
+    const task = (async () => {
       try {
         const res = await fetch('/audio/manifest.json', { cache: 'no-cache' });
-        if (!res.ok) return null;
+        if (!res.ok) {
+          this.manifestPromise = null;
+          return null;
+        }
         const data = (await res.json()) as AudioManifest;
         if (data && typeof data === 'object') {
           this.manifest = data;
           return data;
         }
       } catch {
-        // Manifest optional; Web Speech + PA chain handles narration cleanly
+        // Retryable on next broadcast if transient network hiccup occurs
       }
+      this.manifestPromise = null;
       return null;
     })();
-    return this.manifestPromise;
+    this.manifestPromise = task;
+    return task;
   }
 
   private resolveManifestKey(text: string, explicitKey?: RadioMessageKey): string | undefined {
@@ -648,6 +727,7 @@ export class RadioAlertSystem {
   public setMuted(muted: boolean): void {
     this.muted = muted;
     if (muted) {
+      this.pendingDeferredPlayback = null;
       this.stopNarrationAndStatic();
     }
   }
@@ -656,6 +736,7 @@ export class RadioAlertSystem {
     const wasPaused = this.paused;
     this.paused = paused;
     if (paused) {
+      this.pendingDeferredPlayback = null;
       this.stopNarrationAndStatic();
       this.clearPlaybackTimers();
       if (this.activeItem || this.queue.length > 0) {
@@ -667,7 +748,12 @@ export class RadioAlertSystem {
       }
     } else if (wasPaused && this.active) {
       if (!this.muted && this.ctx && this.ctx.state === 'suspended') {
-        void this.ctx.resume().catch(() => {});
+        void this.ctx
+          .resume()
+          .then(() => {
+            this.flushDeferredPlayback();
+          })
+          .catch(() => {});
       }
       if (!this.activeItem && !this.gapTimer && this.queue.length > 0) {
         this.playNext();
@@ -681,6 +767,18 @@ export class RadioAlertSystem {
       this.stop();
       if (this.ctx?.state === 'running') {
         void this.ctx.suspend().catch(() => {});
+      }
+    } else if (!this.paused && !this.muted) {
+      if (this.ctx && this.ctx.state === 'suspended') {
+        void this.ctx
+          .resume()
+          .then(() => {
+            this.flushDeferredPlayback();
+          })
+          .catch(() => {});
+      }
+      if (!this.activeItem && !this.gapTimer && this.queue.length > 0) {
+        this.playNext();
       }
     }
   }
@@ -700,7 +798,7 @@ export class RadioAlertSystem {
   }
 
   public unlock(): void {
-    if (!this.active) return;
+    if (this.disposed) return;
     if (!this.ctx && typeof window !== 'undefined') {
       try {
         const AudioCtx =
@@ -813,8 +911,17 @@ export class RadioAlertSystem {
         // fail gracefully
       }
     }
-    if (this.ctx && this.ctx.state !== 'running' && this.ctx.state !== 'closed') {
-      void this.ctx.resume();
+    if (this.ctx && this.ctx.state === 'running') {
+      this.flushDeferredPlayback();
+    } else if (this.ctx && this.ctx.state !== 'running' && this.ctx.state !== 'closed') {
+      void this.ctx
+        .resume()
+        .then(() => {
+          if (this.ctx?.state === 'running') {
+            this.flushDeferredPlayback();
+          }
+        })
+        .catch(() => {});
     }
   }
 
@@ -826,6 +933,7 @@ export class RadioAlertSystem {
     durationMs = 8500,
     messageKey?: RadioMessageKey,
   ): void {
+    if (!this.active) return;
     if (this.spokenIds.has(id)) return;
     this.spokenIds.add(id);
     this.broadcast(text, tone, alarmType, durationMs, messageKey);
@@ -878,6 +986,10 @@ export class RadioAlertSystem {
   private finishActiveItem(seq: number): void {
     if (seq !== this.activeSeq) return;
     this.clearPlaybackTimers();
+    if (this.pendingDeferredPlayback?.seq === seq) {
+      this.pendingDeferredPlayback = null;
+    }
+    this.stopFileSource();
 
     const activeKey = this.resolveManifestKey(
       this.activeItem?.text ?? '',
@@ -890,7 +1002,13 @@ export class RadioAlertSystem {
       this.activeItem?.tone ?? 'info',
     );
 
-    if (!this.muted && !this.paused && this.active && profile.staticEnabled) {
+    if (
+      !this.muted &&
+      !this.paused &&
+      this.active &&
+      profile.staticEnabled &&
+      this.ctx?.state === 'running'
+    ) {
       this.playPttClose(profile, 0);
     }
     this.fadeOutStaticBed();
@@ -915,6 +1033,7 @@ export class RadioAlertSystem {
 
     const seq = ++this.activeSeq;
     this.activeItem = next;
+    this.pendingDeferredPlayback = null;
     this.clearPlaybackTimers();
     const resolvedKey = this.resolveManifestKey(next.text, next.messageKey);
     const channel = resolveRadioChannelMode(resolvedKey, next.text);
@@ -940,16 +1059,20 @@ export class RadioAlertSystem {
 
     const effectiveAlarmDelayMs =
       isCleanHome && next.alarmType === 'squelch' ? 60 : alarmDelayMs;
+    const startedAtMs = Date.now();
+    const cuePlayedImmediately = Boolean(this.ctx && this.ctx.state === 'running');
 
-    if (profile.staticEnabled) {
-      this.playPttOpen(profile, 0);
-      this.startStaticBed(Math.max(2.6, Math.min(18, watchdogMs / 1000)), profile, seq);
-    }
+    if (cuePlayedImmediately) {
+      if (profile.staticEnabled) {
+        this.playPttOpen(profile, 0);
+        this.startStaticBed(Math.max(2.6, Math.min(18, watchdogMs / 1000)), profile, seq);
+      }
 
-    if (next.alarmType === 'chime') {
-      this.playTwoToneChime(isCleanHome, channel);
-    } else if (next.alarmType === 'danger') {
-      this.playElevatorDangerAlarm(isCleanHome, channel);
+      if (next.alarmType === 'chime') {
+        this.playTwoToneChime(isCleanHome, channel);
+      } else if (next.alarmType === 'danger') {
+        this.playElevatorDangerAlarm(isCleanHome, channel);
+      }
     }
 
     void this.playFromManifestOrFallback(
@@ -958,6 +1081,10 @@ export class RadioAlertSystem {
       effectiveAlarmDelayMs,
       seq,
       profile,
+      next.alarmType,
+      isCleanHome,
+      startedAtMs,
+      cuePlayedImmediately,
     );
   }
 
@@ -967,6 +1094,10 @@ export class RadioAlertSystem {
     alarmDelayMs: number,
     seq: number,
     profile: IntercomProfile,
+    alarmType: 'chime' | 'danger' | 'squelch',
+    isCleanHome: boolean,
+    startedAtMs: number,
+    cuePlayedImmediately: boolean,
   ): Promise<void> {
     const manifest = this.manifest ?? (await this.loadManifestOnce());
     if (!this.active || this.muted || this.paused || seq !== this.activeSeq) return;
@@ -993,7 +1124,16 @@ export class RadioAlertSystem {
       null;
 
     if (audioUrl) {
-      const played = await this.playAudioFile(audioUrl, alarmDelayMs, seq, profile);
+      const played = await this.playAudioFile(
+        audioUrl,
+        alarmDelayMs,
+        seq,
+        profile,
+        alarmType,
+        isCleanHome,
+        startedAtMs,
+        cuePlayedImmediately,
+      );
       if (played) return;
     }
     // Never fall back to robotic browser SpeechSynthesis: keep subtitle + intercom cues active
@@ -1005,73 +1145,206 @@ export class RadioAlertSystem {
     return this.paBus;
   }
 
+  private loadAudioBuffer(url: string): Promise<AudioBuffer | null> {
+    const cached = this.audioBufferCache.get(url);
+    if (cached) return Promise.resolve(cached);
+    const inflight = this.inflightAudioLoads.get(url);
+    if (inflight) return inflight;
+    const ctxRef = this.ctx;
+    if (!ctxRef || ctxRef.state === 'closed' || typeof fetch !== 'function') {
+      return Promise.resolve(null);
+    }
+
+    const task = (async () => {
+      try {
+        const res = await fetch(url);
+        if (!res.ok || this.disposed || this.ctx !== ctxRef || ctxRef.state === 'closed') {
+          return null;
+        }
+        const arr = await res.arrayBuffer();
+        if (this.disposed || this.ctx !== ctxRef || ctxRef.state === 'closed') {
+          return null;
+        }
+        const decoded = await ctxRef.decodeAudioData(arr);
+        if (!this.disposed && this.ctx === ctxRef) {
+          this.audioBufferCache.set(url, decoded);
+        }
+        return decoded;
+      } catch {
+        return null;
+      } finally {
+        this.inflightAudioLoads.delete(url);
+      }
+    })();
+
+    this.inflightAudioLoads.set(url, task);
+    return task;
+  }
+
+  private startDecodedBuffer(
+    buf: AudioBuffer,
+    delaySec: number,
+    seq: number,
+    profile: IntercomProfile,
+  ): boolean {
+    if (!this.active || this.muted || this.paused || !this.ctx || seq !== this.activeSeq) {
+      return false;
+    }
+    if (this.ctx.state !== 'running') return false;
+    const bus = this.getBusForChannel(profile.channel);
+    if (!bus) return false;
+    this.stopFileSource();
+
+    const safeDelaySec = Math.max(0.02, delaySec);
+    const totalSec = buf.duration + safeDelaySec + 0.9;
+    // Extend watchdog to match actual audio buffer duration + cushion
+    if (this.watchdogTimer !== null) {
+      globalThis.clearTimeout(this.watchdogTimer);
+    }
+    this.watchdogTimer = globalThis.setTimeout(() => {
+      this.finishActiveItem(seq);
+    }, totalSec * 1000);
+
+    if (profile.staticEnabled) {
+      this.startStaticBed(Math.max(1.8, buf.duration + safeDelaySec + 0.25), profile, seq);
+    }
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(bus);
+    src.onended = () => {
+      this.finishActiveItem(seq);
+    };
+    src.start(this.ctx.currentTime + safeDelaySec);
+    this.activeFileSource = src;
+    return true;
+  }
+
+  private flushDeferredPlayback(): void {
+    const pending = this.pendingDeferredPlayback;
+    if (!pending) return;
+    if (
+      this.disposed ||
+      !this.active ||
+      this.muted ||
+      this.paused ||
+      pending.seq !== this.activeSeq ||
+      !this.ctx ||
+      this.ctx.state !== 'running'
+    ) {
+      return;
+    }
+    this.pendingDeferredPlayback = null;
+    if (pending.profile.staticEnabled) {
+      this.playPttOpen(pending.profile, 0);
+    }
+    if (pending.alarmType === 'chime') {
+      this.playTwoToneChime(pending.isCleanHome, pending.profile.channel);
+    } else if (pending.alarmType === 'danger') {
+      this.playElevatorDangerAlarm(pending.isCleanHome, pending.profile.channel);
+    }
+    const postCueDelaySec =
+      pending.alarmType === 'chime' ? 0.42 : pending.alarmType === 'danger' ? 0.36 : 0.04;
+    this.startDecodedBuffer(pending.buf, postCueDelaySec, pending.seq, pending.profile);
+  }
+
+  private async ensureContextRunningBriefly(): Promise<boolean> {
+    if (!this.ctx || this.ctx.state === 'closed') return false;
+    if (this.ctx.state === 'running') return true;
+    try {
+      let timerId: ReturnType<typeof setTimeout> | null = null;
+      await Promise.race([
+        this.ctx.resume().catch(() => {}),
+        new Promise<void>((resolve) => {
+          timerId = globalThis.setTimeout(resolve, 120);
+        }),
+      ]);
+      if (timerId !== null) globalThis.clearTimeout(timerId);
+    } catch {
+      // ignore
+    }
+    return Boolean(this.ctx && this.ctx.state === 'running');
+  }
+
   private async playAudioFile(
     url: string,
     delayMs: number,
     seq: number,
     profile: IntercomProfile,
+    alarmType: 'chime' | 'danger' | 'squelch',
+    isCleanHome: boolean,
+    startedAtMs: number,
+    cuePlayedImmediately: boolean,
   ): Promise<boolean> {
     const targetBus = this.getBusForChannel(profile.channel);
     if (!this.active || !this.ctx || !targetBus || this.muted || this.paused || seq !== this.activeSeq) {
       return false;
     }
     try {
-      let buf = this.audioBufferCache.get(url);
-      if (!buf) {
-        const res = await fetch(url);
-        if (!res.ok) return false;
-        const arr = await res.arrayBuffer();
-        buf = await this.ctx.decodeAudioData(arr);
-        this.audioBufferCache.set(url, buf);
-      }
+      const buf = await this.loadAudioBuffer(url);
+      if (!buf) return false;
 
       if (!this.active || this.muted || this.paused || !this.ctx || seq !== this.activeSeq) {
         return false;
       }
-      const bus = this.getBusForChannel(profile.channel);
-      if (!bus) return false;
-      this.stopFileSource();
 
-      const totalSec = buf.duration + delayMs / 1000 + 0.9;
-      // Extend watchdog to match actual audio buffer duration + cushion
-      if (this.watchdogTimer !== null) {
-        globalThis.clearTimeout(this.watchdogTimer);
-      }
-      this.watchdogTimer = globalThis.setTimeout(() => {
-        this.finishActiveItem(seq);
-      }, totalSec * 1000);
-
-      if (profile.staticEnabled) {
-        this.startStaticBed(Math.max(1.8, buf.duration + delayMs / 1000 + 0.25), profile, seq);
+      const isRunning = await this.ensureContextRunningBriefly();
+      if (!this.active || this.muted || this.paused || !this.ctx || seq !== this.activeSeq) {
+        return false;
       }
 
-      if (this.ctx.state === 'suspended') {
-        void this.ctx.resume().catch(() => {});
+      if (!isRunning) {
+        // AudioContext is still blocked by browser autoplay policy: defer until next user gesture
+        this.pendingDeferredPlayback = {
+          buf,
+          seq,
+          profile,
+          alarmType,
+          isCleanHome,
+        };
+        return true;
       }
-      const src = this.ctx.createBufferSource();
-      src.buffer = buf;
-      src.connect(bus);
-      src.onended = () => {
-        this.finishActiveItem(seq);
-      };
-      src.start(this.ctx.currentTime + delayMs / 1000);
-      this.activeFileSource = src;
-      return true;
+
+      if (!cuePlayedImmediately) {
+        if (profile.staticEnabled) {
+          this.playPttOpen(profile, 0);
+        }
+        if (alarmType === 'chime') {
+          this.playTwoToneChime(isCleanHome, profile.channel);
+        } else if (alarmType === 'danger') {
+          this.playElevatorDangerAlarm(isCleanHome, profile.channel);
+        }
+        const postCueDelaySec =
+          alarmType === 'chime' ? 0.42 : alarmType === 'danger' ? 0.36 : 0.04;
+        return this.startDecodedBuffer(buf, postCueDelaySec, seq, profile);
+      }
+
+      const elapsedMs = Math.max(0, Date.now() - startedAtMs);
+      const remainingDelaySec = Math.max(0.04, (delayMs - elapsedMs) / 1000);
+      return this.startDecodedBuffer(buf, remainingDelaySec, seq, profile);
     } catch {
       return false;
     }
   }
 
   private async preloadCommonAlerts(): Promise<void> {
-    if (!this.ctx || typeof fetch !== 'function') return;
+    if (!this.ctx || this.disposed || typeof fetch !== 'function') return;
     try {
       const manifest = this.manifest ?? (await this.loadManifestOnce());
-      if (!manifest || !this.ctx || !this.active) return;
+      if (!manifest || !this.ctx || this.disposed) return;
       const keysToPreload = [
+        'workStart',
+        'prolog',
+        'schoolStart',
+        'housePrep',
+        'houseStart',
+        'tsunamiQuake_6_0',
         'tsunamiQuake_7_4',
         'tsunamiQuake_8_2',
         'tsunamiQuake_9_1',
+        'pWave_6_0',
         'pWave_7_4',
+        'pWave_8_2',
         'pWave_9_1',
         'schoolPWave_7_4',
         'houseShaking_7_4',
@@ -1081,18 +1354,10 @@ export class RadioAlertSystem {
         'evacuation',
       ];
       for (const key of keysToPreload) {
+        if (this.disposed || !this.ctx) return;
         const url = manifest[key];
         if (url && !this.audioBufferCache.has(url)) {
-          try {
-            const res = await fetch(url);
-            if (res.ok && this.ctx && this.active) {
-              const arr = await res.arrayBuffer();
-              const decoded = await this.ctx.decodeAudioData(arr);
-              this.audioBufferCache.set(url, decoded);
-            }
-          } catch {
-            // ignore background preload error
-          }
+          await this.loadAudioBuffer(url);
         }
       }
     } catch {
@@ -1119,14 +1384,18 @@ export class RadioAlertSystem {
     this.activeSeq += 1;
     this.queue = [];
     this.activeItem = null;
+    this.pendingDeferredPlayback = null;
     this.clearPlaybackTimers();
     this.stopNarrationAndStatic();
     this.onSubtitle({ active: false, text: '', tone: 'info' });
   }
 
   public dispose(): void {
+    this.disposed = true;
+    this.detachGestureUnlockListeners();
     this.stop();
     this.audioBufferCache.clear();
+    this.inflightAudioLoads.clear();
     this.sfxBank.clear();
     this.spokenIds.clear();
     try {

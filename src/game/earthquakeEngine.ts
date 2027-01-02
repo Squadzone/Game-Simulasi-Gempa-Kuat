@@ -2084,7 +2084,7 @@ export function resolveWalkablePosition3D(
               }
             }
             if (!escaped) {
-              if (firstWalkable && !overlapsAnySolid(sPrevX, sPrevY, sPrevZ)) {
+              if (firstWalkable && !overlapsAnySolid(sPrevX, sPrevZ, sPrevY)) {
                 px = sPrevX;
                 py = sPrevY;
                 pz = sPrevZ;

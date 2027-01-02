@@ -36,7 +36,7 @@ import {
   getPlayfieldPinchTouches,
   isPlayfieldZoomTarget,
 } from '../game/cameraZoom';
-import { playNpcDialogCueMp3, preloadNpcDialogCueMp3s } from '../utils/npcCueAudio';
+import { playNpcDialogCueMp3, preloadNpcDialogCueMp3s, unlockNpcCueAudio } from '../utils/npcCueAudio';
 import { resolveBuildingFootstepSurface } from '../game/footstepSurface';
 import {
   DEFAULT_MAGNITUDE,
@@ -413,6 +413,7 @@ export default function GameScene({
     }
     if (modeRef.current === 'playing') {
       audioRef.current?.setPaused(paused);
+      radioRef.current?.setActive(true);
       radioRef.current?.setPaused(paused);
     }
   }, [briefingPaused, quizPaused]);
@@ -1517,15 +1518,26 @@ export default function GameScene({
 
     const audio = new EarthquakeAudioEngine();
     audio.setMuted(mutedRef.current);
+    audio.setPaused(modeRef.current !== 'playing' || briefingPausedRef.current);
     audioRef.current = audio;
 
     const radio = new RadioAlertSystem((sub) => {
       callbacksRef.current.onSubtitle(sub);
     });
     radio.setMuted(mutedRef.current);
-    radio.setActive(modeRef.current === 'playing' && !briefingPausedRef.current);
+    radio.setMagnitudeSeverity(targetMagnitudeRef.current);
+    radio.setActive(modeRef.current === 'playing' || modeRef.current === 'paused');
     radio.setPaused(modeRef.current !== 'playing' || briefingPausedRef.current);
     radioRef.current = radio;
+
+    const onGestureUnlockAudio = () => {
+      audio.init();
+      radio.unlock();
+      unlockNpcCueAudio();
+    };
+    window.addEventListener('pointerdown', onGestureUnlockAudio, { capture: true, passive: true });
+    window.addEventListener('touchstart', onGestureUnlockAudio, { capture: true, passive: true });
+    window.addEventListener('keydown', onGestureUnlockAudio, { capture: true, passive: true });
 
     // Simulation State
     const keys = new Set<string>();
@@ -2857,10 +2869,14 @@ export default function GameScene({
       if (damageVignetteRef.current) damageVignetteRef.current.style.opacity = '0';
 
       if (modeRef.current === 'playing' && !briefingPausedRef.current) {
-        if (startFloor === 'floor3') {
-          radio.broadcast(RADIO_MESSAGES.floor3Entry, 'info', 'chime', 7000);
+        if (startFloor === 'floor4') {
+          radio.triggerOnce('f4_entry', RADIO_MESSAGES.floor4Entry, 'info', 'chime', 7000);
+        } else if (startFloor === 'floor3') {
+          radio.triggerOnce('f3_entry', RADIO_MESSAGES.floor3Entry, 'info', 'chime', 7000);
+        } else if (startFloor === 'floor2') {
+          radio.triggerOnce('f2_entry', RADIO_MESSAGES.floor2Entry, 'info', 'chime', 7000);
         } else if (startFloor === 'floor1') {
-          radio.broadcast(RADIO_MESSAGES.floor1Entry, 'info', 'chime', 7000);
+          radio.triggerOnce('f1_entry', RADIO_MESSAGES.floor1Entry, 'info', 'chime', 7000);
         }
       }
     };
@@ -3537,6 +3553,7 @@ export default function GameScene({
     document.addEventListener('pointerlockchange', onPointerLockChange);
     renderer.domElement.addEventListener('mousedown', onPointerDown);
     renderer.domElement.addEventListener('webglcontextlost', onContextLost);
+    renderer.domElement.addEventListener('webglcontextrestored', onContextRestored);
     try {
       if (!isSoftwareGl) renderer.compile(scene, camera);
     } catch {
@@ -3764,25 +3781,35 @@ export default function GameScene({
       if (quake.evacuationOpen) flags.evacuationOpen = true;
       if (baseMagnitude > peakMagnitude) peakMagnitude = baseMagnitude;
 
-      if (isPlayingActive && activeFloor === 'floor5' && !workActive) {
-        if (quake.phase === 'calm') {
-          radio.triggerOnce('prolog_f5', RADIO_MESSAGES.prolog, 'info', 'chime', 6500);
-        } else if (quake.phase === 'p_wave') {
-          const magAlert = resolveMagnitudeRadioAlert('building', preset.value);
-          radio.setMagnitudeSeverity(magAlert.tier);
-          radio.triggerOnce('p_wave', magAlert.text, 'warning', 'chime', 8000, magAlert.messageKey);
-          if (!pWaveHapticFired) {
-            pWaveHapticFired = true;
-            triggerHaptic([80, 60, 80]);
+      if (isPlayingActive && !workActive) {
+        if (activeFloor === 'floor5') {
+          if (quake.phase === 'calm') {
+            radio.triggerOnce('prolog_f5', RADIO_MESSAGES.prolog, 'info', 'chime', 6500);
+          } else if (quake.phase === 'p_wave') {
+            const magAlert = resolveMagnitudeRadioAlert('building', preset.value);
+            radio.setMagnitudeSeverity(magAlert.tier);
+            radio.triggerOnce('p_wave', magAlert.text, 'warning', 'chime', 8000, magAlert.messageKey);
+            if (!pWaveHapticFired) {
+              pWaveHapticFired = true;
+              triggerHaptic([80, 60, 80]);
+            }
+          } else if (quake.phase === 's_wave') {
+            radio.triggerOnce('s_wave', RADIO_MESSAGES.sWave, 'danger', 'squelch', 8000);
+            if (!sWaveHapticFired) {
+              sWaveHapticFired = true;
+              triggerHaptic([160, 60, 220, 60, 160]);
+            }
+          } else if (quake.evacuationOpen) {
+            radio.triggerOnce('evac', RADIO_MESSAGES.evacuation, 'safe', 'chime', 10000);
           }
-        } else if (quake.phase === 's_wave') {
-          radio.triggerOnce('s_wave', RADIO_MESSAGES.sWave, 'danger', 'squelch', 8000);
-          if (!sWaveHapticFired) {
-            sWaveHapticFired = true;
-            triggerHaptic([160, 60, 220, 60, 160]);
-          }
-        } else if (quake.evacuationOpen) {
-          radio.triggerOnce('evac', RADIO_MESSAGES.evacuation, 'safe', 'chime', 10000);
+        } else if (activeFloor === 'floor4') {
+          radio.triggerOnce('f4_entry', RADIO_MESSAGES.floor4Entry, 'info', 'chime', 7000);
+        } else if (activeFloor === 'floor3') {
+          radio.triggerOnce('f3_entry', RADIO_MESSAGES.floor3Entry, 'info', 'chime', 7000);
+        } else if (activeFloor === 'floor2') {
+          radio.triggerOnce('f2_entry', RADIO_MESSAGES.floor2Entry, 'info', 'chime', 7000);
+        } else if (activeFloor === 'floor1') {
+          radio.triggerOnce('f1_entry', RADIO_MESSAGES.floor1Entry, 'info', 'chime', 7000);
         }
       }
 
@@ -7397,8 +7424,16 @@ export default function GameScene({
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
       window.removeEventListener('sgk-calm-npc', onCalmNpcEvent);
+      window.removeEventListener('pointerdown', onGestureUnlockAudio, true);
+      window.removeEventListener('touchstart', onGestureUnlockAudio, true);
+      window.removeEventListener('keydown', onGestureUnlockAudio, true);
       audio.dispose();
       radio.dispose();
+      audioRef.current = null;
+      radioRef.current = null;
+      resetFnRef.current = null;
+      workControlRef.current = null;
+      if (quizControlRef) quizControlRef.current = null;
       matKit.dispose();
       character.dispose();
       for (const { rig } of npcRigs.values()) rig.dispose();

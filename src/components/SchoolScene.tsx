@@ -38,7 +38,7 @@ import {
   getPlayfieldPinchTouches,
   isPlayfieldZoomTarget,
 } from '../game/cameraZoom';
-import { playNpcDialogCueMp3, preloadNpcDialogCueMp3s } from '../utils/npcCueAudio';
+import { playNpcDialogCueMp3, preloadNpcDialogCueMp3s, unlockNpcCueAudio } from '../utils/npcCueAudio';
 import { resolveBuildingFootstepSurface } from '../game/footstepSurface';
 import {
   DEFAULT_MAGNITUDE,
@@ -354,6 +354,7 @@ export default function SchoolScene({
     }
     if (modeRef.current === 'playing') {
       audioRef.current?.setPaused(paused);
+      radioRef.current?.setActive(true);
       radioRef.current?.setPaused(paused);
     }
   }, [briefingPaused, quizPaused]);
@@ -814,15 +815,26 @@ export default function SchoolScene({
 
     const audio = new EarthquakeAudioEngine();
     audio.setMuted(mutedRef.current);
+    audio.setPaused(modeRef.current !== 'playing' || briefingPausedRef.current);
     audioRef.current = audio;
 
     const radio = new RadioAlertSystem((sub) => {
       callbacksRef.current.onSubtitle(sub);
     });
     radio.setMuted(mutedRef.current);
-    radio.setActive(modeRef.current === 'playing' && !briefingPausedRef.current);
+    radio.setMagnitudeSeverity(targetMagnitudeRef.current);
+    radio.setActive(modeRef.current === 'playing' || modeRef.current === 'paused');
     radio.setPaused(modeRef.current !== 'playing' || briefingPausedRef.current);
     radioRef.current = radio;
+
+    const onGestureUnlockAudio = () => {
+      audio.init();
+      radio.unlock();
+      unlockNpcCueAudio();
+    };
+    window.addEventListener('pointerdown', onGestureUnlockAudio, { capture: true, passive: true });
+    window.addEventListener('touchstart', onGestureUnlockAudio, { capture: true, passive: true });
+    window.addEventListener('keydown', onGestureUnlockAudio, { capture: true, passive: true });
 
     const camRaycaster = new THREE.Raycaster();
     const triggerHaptic = (pattern: number | number[]) => {
@@ -1771,7 +1783,7 @@ export default function SchoolScene({
       if (damageVignetteRef.current) damageVignetteRef.current.style.opacity = '0';
 
       if (modeRef.current === 'playing' && !briefingPausedRef.current) {
-        radio.broadcast(RADIO_MESSAGES.schoolStart, 'info', 'chime', 7000);
+        radio.triggerOnce('sch_start', RADIO_MESSAGES.schoolStart, 'info', 'chime', 7000, 'schoolStart');
       }
     };
 
@@ -2022,6 +2034,7 @@ export default function SchoolScene({
     document.addEventListener('pointerlockchange', onPointerLockChange);
     renderer.domElement.addEventListener('mousedown', onPointerDown);
     renderer.domElement.addEventListener('webglcontextlost', onContextLost);
+    renderer.domElement.addEventListener('webglcontextrestored', onContextRestored);
     try {
       if (!isSoftwareGl) renderer.compile(scene, camera);
     } catch {
@@ -2157,7 +2170,9 @@ export default function SchoolScene({
       if (baseMagnitude > peakMagnitude) peakMagnitude = baseMagnitude;
 
       if (isPlayingActive) {
-        if (quake.phase === 'p_wave') {
+        if (quake.phase === 'calm') {
+          radio.triggerOnce('sch_start', RADIO_MESSAGES.schoolStart, 'info', 'chime', 7000, 'schoolStart');
+        } else if (quake.phase === 'p_wave') {
           const magAlert = resolveMagnitudeRadioAlert('school', preset.value);
           radio.setMagnitudeSeverity(magAlert.tier);
           radio.triggerOnce('sch_p_wave', magAlert.text, 'warning', 'chime', 7500, magAlert.messageKey);
@@ -4551,8 +4566,15 @@ export default function SchoolScene({
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
       window.removeEventListener('sgk-calm-npc', onCalmNpcEvent);
+      window.removeEventListener('pointerdown', onGestureUnlockAudio, true);
+      window.removeEventListener('touchstart', onGestureUnlockAudio, true);
+      window.removeEventListener('keydown', onGestureUnlockAudio, true);
       audio.dispose();
       radio.dispose();
+      audioRef.current = null;
+      radioRef.current = null;
+      resetFnRef.current = null;
+      if (quizControlRef) quizControlRef.current = null;
       matKit.dispose();
       studentCharacter.dispose();
       for (const { rig } of studentNpcRigs.values()) rig.dispose();

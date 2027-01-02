@@ -666,7 +666,7 @@ async function loadTextureSetFromUrls(
   const loader = new THREE.TextureLoader();
   loader.setCrossOrigin('anonymous');
 
-  const [diffTex, roughTex, norTex, aoTex] = await Promise.all([
+  const settled = await Promise.allSettled([
     loadTextureAsync(loader, diffuseUrl, FETCH_TIMEOUT_MS),
     roughUrl
       ? loadTextureAsync(loader, roughUrl, FETCH_TIMEOUT_MS)
@@ -676,6 +676,20 @@ async function loadTextureSetFromUrls(
       ? loadTextureAsync(loader, aoUrl, FETCH_TIMEOUT_MS)
       : Promise.resolve(null),
   ]);
+
+  const firstRejected = settled.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+  if (firstRejected) {
+    for (const r of settled) {
+      if (r.status === 'fulfilled' && r.value) {
+        r.value.dispose();
+      }
+    }
+    throw firstRejected.reason;
+  }
+
+  const [diffTex, roughTex, norTex, aoTex] = settled.map(
+    (r) => (r as PromiseFulfilledResult<THREE.Texture | null>).value,
+  ) as [THREE.Texture, THREE.Texture | null, THREE.Texture, THREE.Texture | null];
 
   const fallback = !roughTex || !aoTex ? createProceduralPBR(kind, anisotropy) : null;
   if (fallback) {
@@ -778,7 +792,8 @@ async function loadEquirectToEnv(
   url: string,
   renderer: THREE.WebGLRenderer,
   timeoutMs: number,
-): Promise<THREE.Texture> {
+  isDisposed?: () => boolean,
+): Promise<THREE.Texture | null> {
   const hdrLoader = new HDRLoader();
   hdrLoader.setCrossOrigin('anonymous');
 
@@ -813,12 +828,28 @@ async function loadEquirectToEnv(
     );
   });
 
+  if (isDisposed?.()) {
+    equirect.dispose();
+    return null;
+  }
+
   const pmrem = new THREE.PMREMGenerator(renderer);
   pmrem.compileEquirectangularShader();
   const envTarget = pmrem.fromEquirectangular(equirect);
   const envMap = envTarget.texture;
   equirect.dispose();
   pmrem.dispose();
+
+  let targetDisposed = false;
+  const origDispose = envMap.dispose.bind(envMap);
+  envMap.dispose = () => {
+    if (targetDisposed) {
+      origDispose();
+      return;
+    }
+    targetDisposed = true;
+    envTarget.dispose();
+  };
   return envMap;
 }
 
@@ -830,17 +861,21 @@ export async function loadPolyHavenHDRI(
   assetId: string,
   renderer: THREE.WebGLRenderer,
   timeoutMs = 35000,
+  isDisposed?: () => boolean,
 ): Promise<THREE.Texture | null> {
+  if (isDisposed?.()) return null;
   if (await hasLocalPolyHavenBundle()) {
+    if (isDisposed?.()) return null;
     try {
-      return await loadEquirectToEnv(`/assets/polyhaven/hdri/${assetId}_1k.hdr`, renderer, timeoutMs);
+      return await loadEquirectToEnv(`/assets/polyhaven/hdri/${assetId}_1k.hdr`, renderer, timeoutMs, isDisposed);
     } catch {
+      if (isDisposed?.()) return null;
       try {
         const manifest = (await fetchJsonWithTimeout('/assets/polyhaven/hdri/manifest.json', 12000, 2)) as {
           file?: string;
         };
-        if (manifest.file) {
-          return await loadEquirectToEnv(`/assets/polyhaven/hdri/${manifest.file}`, renderer, timeoutMs);
+        if (manifest.file && !isDisposed?.()) {
+          return await loadEquirectToEnv(`/assets/polyhaven/hdri/${manifest.file}`, renderer, timeoutMs, isDisposed);
         }
       } catch {
         // Keep built-in RoomEnvironment fallback without external network calls
@@ -1136,10 +1171,8 @@ export async function loadPolyHavenInstancedParts(
     cached = (async () => {
       const raw = await loadPolyHavenModel(assetId, 20000, priority);
       if (!raw) return null;
-      const prevRotY = raw.rotation.y;
       raw.rotation.y = rotY;
       const fitted = fitModelToBox(raw, targetW, targetH, targetD);
-      raw.rotation.y = prevRotY;
       fitted.updateMatrixWorld(true);
 
       const parts: InstancedPartSpec[] = [];

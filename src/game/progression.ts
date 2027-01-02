@@ -374,11 +374,16 @@ export function buildModeComparisonSummary(
     });
   }
 
+  const seededFromRecords = new Set<ChallengeMode>();
   for (const [key, entry] of Object.entries(records)) {
     const modeId = parseModeFromRecordKey(key);
     if (!modeId || !entry) continue;
     const agg = perMode.get(modeId)!;
-    agg.runs += entry.runs ?? 0;
+    const entryRuns = entry.runs ?? 0;
+    if (entryRuns > 0) {
+      seededFromRecords.add(modeId);
+    }
+    agg.runs += entryRuns;
     agg.completions += entry.completions ?? 0;
     agg.bestScore = Math.max(agg.bestScore, entry.bestScore ?? 0);
     if (entry.bestTime > 0 && (agg.bestTime === 0 || entry.bestTime < agg.bestTime)) {
@@ -393,7 +398,7 @@ export function buildModeComparisonSummary(
     if (agg.latestScore === null) {
       agg.latestScore = run.score;
     }
-    if (agg.runs === 0) {
+    if (!seededFromRecords.has(run.challengeMode)) {
       agg.runs += 1;
       if (run.completed) agg.completions += 1;
       agg.bestScore = Math.max(agg.bestScore, run.score);

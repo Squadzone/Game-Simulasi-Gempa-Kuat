@@ -703,6 +703,7 @@ export default function HUD({
           (typeof window !== 'undefined' && window.innerWidth >= 1024),
       );
       setSelectedHazardId(null);
+      setTimelineOnlyMistakes(false);
       setPostRunQuizAnswers({});
       setStructuralAnswers({});
       setStructuralStepIdx(0);

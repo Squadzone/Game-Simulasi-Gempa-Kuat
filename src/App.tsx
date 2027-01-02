@@ -1060,7 +1060,7 @@ export default function App() {
         checklist: {
           dropCoverHold: Boolean(res.protectedDuringQuake),
           stayedInsideDuringPeak: Boolean(res.protectedDuringQuake),
-          protectedDuringAftershock: res.completed,
+          protectedDuringAftershock: true,
           avoidedElevator: true,
           neutralizedHazards:
             Boolean(res.breakerCut) ||

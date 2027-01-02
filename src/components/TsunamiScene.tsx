@@ -128,7 +128,7 @@ import {
 } from '../game/npcDialogues';
 import { ROCKETBOX_PLAYER_URL } from '../game/rocketboxLoader';
 import { disposeSceneResources } from '../game/renderPerf';
-import { playNpcDialogCueMp3, preloadNpcDialogCueMp3s } from '../utils/npcCueAudio';
+import { playNpcDialogCueMp3, preloadNpcDialogCueMp3s, unlockNpcCueAudio } from '../utils/npcCueAudio';
 import { createProceduralPBR, loadPolyHavenHDRI } from '../utils/polyHavenLoader';
 import {
   createAdaptiveDprController,
@@ -893,7 +893,7 @@ export default function TsunamiScene({
     );
 
 
-    void loadPolyHavenHDRI('durban_north_beach', renderer, 18000)
+    void loadPolyHavenHDRI('durban_north_beach', renderer, 18000, () => disposed)
       .then((envTex) => {
         if (!envTex) return;
         if (disposed) {
@@ -929,16 +929,18 @@ export default function TsunamiScene({
     });
     radio.setMuted(mutedRef.current);
     radio.setMagnitudeSeverity(presetRef.current.magnitude);
-    radio.setActive(modeRef.current === 'playing' && isPlayingRef.current);
+    radio.setActive(modeRef.current === 'playing' || modeRef.current === 'paused');
     radio.setPaused(modeRef.current !== 'playing' || !isPlayingRef.current);
     radioRef.current = radio;
 
-    const unlockOnce = () => {
+    const unlockAudioOnGesture = () => {
       audio.unlock();
       radio.unlock();
+      unlockNpcCueAudio();
     };
-    window.addEventListener('pointerdown', unlockOnce, { once: true });
-    window.addEventListener('keydown', unlockOnce, { once: true });
+    window.addEventListener('pointerdown', unlockAudioOnGesture, { capture: true, passive: true });
+    window.addEventListener('touchstart', unlockAudioOnGesture, { capture: true, passive: true });
+    window.addEventListener('keydown', unlockAudioOnGesture, { capture: true, passive: true });
 
     const keys = new Set<string>();
     let camYaw = 0; // 0 = looking inland (+Z) toward road, village & hill
@@ -3785,8 +3787,9 @@ export default function TsunamiScene({
       renderer.domElement.removeEventListener('lostpointercapture', onPointerUpOrCancel);
       window.removeEventListener('resize', onResize);
       window.removeEventListener('orientationchange', onResize);
-      window.removeEventListener('pointerdown', unlockOnce);
-      window.removeEventListener('keydown', unlockOnce);
+      window.removeEventListener('pointerdown', unlockAudioOnGesture, true);
+      window.removeEventListener('touchstart', unlockAudioOnGesture, true);
+      window.removeEventListener('keydown', unlockAudioOnGesture, true);
       window.removeEventListener('wheel', onWheelZoom);
       window.removeEventListener('touchstart', onTouchStartPinch);
       window.removeEventListener('touchmove', onTouchMovePinch);
@@ -3797,6 +3800,9 @@ export default function TsunamiScene({
 
       audio.dispose();
       radio.dispose();
+      audioRef.current = null;
+      radioRef.current = null;
+      resetSessionRef.current = null;
       playerRig.dispose();
       npcs.forEach((n) => n.rig.dispose());
       markerGeo.dispose();

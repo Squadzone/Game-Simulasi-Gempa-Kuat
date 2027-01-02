@@ -558,6 +558,7 @@ export class TsunamiAudioEngine {
 
   private playCoastalStructureCreak(intensity: number, pitchMul: number): void {
     if (this.muted || !this.ctx || this.ctx.state === 'closed' || !this.noiseBuffer) return;
+    const out = this.masterGain ?? this.ctx.destination;
     const now = this.ctx.currentTime;
     const inten = Math.max(0.25, Math.min(1.2, intensity));
     const pm = Math.max(0.65, Math.min(1.3, pitchMul));
@@ -575,7 +576,7 @@ export class TsunamiAudioEngine {
     g.gain.setValueAtTime(0.001, now);
     g.gain.linearRampToValueAtTime(0.068 * inten, now + 0.06);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.48);
-    groan.connect(bp).connect(g).connect(this.ctx.destination);
+    groan.connect(bp).connect(g).connect(out);
     groan.start(now);
     groan.stop(now + 0.5);
 
@@ -589,12 +590,13 @@ export class TsunamiAudioEngine {
     rg.gain.setValueAtTime(0.001, now + 0.08);
     rg.gain.linearRampToValueAtTime(0.048 * inten, now + 0.1);
     rg.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
-    rattle.connect(rbp).connect(rg).connect(this.ctx.destination);
+    rattle.connect(rbp).connect(rg).connect(out);
     rattle.start(now + 0.08, Math.random() * 1.1, 0.18);
   }
 
   private playHeartbeat(volume: number): void {
     if (this.muted || !this.ctx || this.ctx.state === 'closed') return;
+    const out = this.masterGain ?? this.ctx.destination;
     const now = this.ctx.currentTime;
     const thump = (offset: number, amp: number, freq: number) => {
       if (!this.ctx) return;
@@ -605,7 +607,7 @@ export class TsunamiAudioEngine {
       const gain = this.ctx.createGain();
       gain.gain.setValueAtTime(amp, now + offset);
       gain.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.14);
-      osc.connect(gain).connect(this.ctx.destination);
+      osc.connect(gain).connect(out);
       osc.start(now + offset);
       osc.stop(now + offset + 0.15);
     };
@@ -615,6 +617,7 @@ export class TsunamiAudioEngine {
 
   private playTenseBreath(volume: number, durationSec: number): void {
     if (this.muted || !this.ctx || !this.noiseBuffer || this.ctx.state === 'closed') return;
+    const out = this.masterGain ?? this.ctx.destination;
     const now = this.ctx.currentTime;
     const half = durationSec * 0.48;
     const phase = (offset: number, dur: number, f0: number, f1: number, amp: number) => {
@@ -630,7 +633,7 @@ export class TsunamiAudioEngine {
       g.gain.setValueAtTime(0.0008, now + offset);
       g.gain.linearRampToValueAtTime(amp, now + offset + dur * 0.32);
       g.gain.exponentialRampToValueAtTime(0.0008, now + offset + dur);
-      src.connect(bp).connect(g).connect(this.ctx.destination);
+      src.connect(bp).connect(g).connect(out);
       src.start(now + offset, Math.random() * 1.2, dur + 0.04);
     };
     phase(0, half, 920, 1520, volume * 0.85);
@@ -654,12 +657,13 @@ export class TsunamiAudioEngine {
     const trigger = (buf: AudioBuffer) => {
       if (this.muted || !this.ctx || this.ctx !== ctxRef || ctxRef.state === 'closed') return;
       try {
+        const out = this.masterGain ?? ctxRef.destination;
         const src = ctxRef.createBufferSource();
         src.buffer = buf;
         src.playbackRate.value = rate;
         const g = ctxRef.createGain();
         g.gain.value = volume;
-        src.connect(g).connect(ctxRef.destination);
+        src.connect(g).connect(out);
         src.start();
       } catch {
         // ignore playback race
@@ -678,6 +682,7 @@ export class TsunamiAudioEngine {
 
   public playElectricZap(): void {
     if (this.muted || this.paused || !this.ctx || this.ctx.state === 'closed') return;
+    const out = this.masterGain ?? this.ctx.destination;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const bp = this.ctx.createBiquadFilter();
@@ -691,7 +696,7 @@ export class TsunamiAudioEngine {
     g.gain.setValueAtTime(0.001, now);
     g.gain.linearRampToValueAtTime(0.11, now + 0.01);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
-    osc.connect(bp).connect(g).connect(this.ctx.destination);
+    osc.connect(bp).connect(g).connect(out);
     osc.start(now);
     osc.stop(now + 0.24);
 
@@ -705,7 +710,7 @@ export class TsunamiAudioEngine {
       const ng = this.ctx.createGain();
       ng.gain.setValueAtTime(0.09, now);
       ng.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
-      src.connect(bp).connect(ng).connect(this.ctx.destination);
+      src.connect(bp).connect(ng).connect(out);
       src.start(now);
       src.stop(now + 0.2);
     }
@@ -713,6 +718,7 @@ export class TsunamiAudioEngine {
 
   public playDebrisImpact(strength = 0.85): void {
     if (this.muted || this.paused || !this.ctx || this.ctx.state === 'closed' || !this.noiseBuffer) return;
+    const out = this.masterGain ?? this.ctx.destination;
     const now = this.ctx.currentTime;
     const s = Math.max(0.2, Math.min(1.2, strength));
     const src = this.ctx.createBufferSource();
@@ -724,7 +730,7 @@ export class TsunamiAudioEngine {
     const g = this.ctx.createGain();
     g.gain.setValueAtTime(0.24 * s, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
-    src.connect(lp).connect(g).connect(this.ctx.destination);
+    src.connect(lp).connect(g).connect(out);
     src.start(now);
     src.stop(now + 0.44);
   }

@@ -81,6 +81,14 @@ async function loadCueBuffer(ctx: AudioContext, key: NpcCueKey): Promise<AudioBu
   return task;
 }
 
+export function unlockNpcCueAudio(): void {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  if (ctx.state === 'suspended') {
+    void ctx.resume().catch(() => {});
+  }
+}
+
 /**
  * Plays a warm acoustic MP3 notification cue for an NPC dialog bubble with optional stereo pan.
  * Never synthesizes robotic voice tones.
@@ -96,16 +104,21 @@ export function playNpcDialogCueMp3(
 
   const ctx = getAudioContext();
   if (!ctx) return;
-  if (ctx.state === 'suspended') {
-    void ctx.resume().catch(() => {});
-  }
 
   const key = resolveNpcCueKey(emotion);
   const pan = Math.max(-0.85, Math.min(0.85, options?.pan ?? 0));
   const vol = Math.max(0.05, Math.min(0.85, options?.volume ?? 0.34));
+  const reqEpoch = playbackEpoch;
 
-  const playBuf = (buf: AudioBuffer) => {
-    if (globalCueMuted || options?.muted || ctx.state === 'closed') return;
+  const startBufferNow = (buf: AudioBuffer) => {
+    if (
+      globalCueMuted ||
+      options?.muted ||
+      reqEpoch !== playbackEpoch ||
+      ctx.state !== 'running'
+    ) {
+      return;
+    }
     try {
       const src = ctx.createBufferSource();
       src.buffer = buf;
@@ -126,13 +139,30 @@ export function playNpcDialogCueMp3(
     }
   };
 
+  const playBuf = (buf: AudioBuffer) => {
+    if (globalCueMuted || options?.muted || reqEpoch !== playbackEpoch || ctx.state === 'closed') {
+      return;
+    }
+    if (ctx.state === 'running') {
+      startBufferNow(buf);
+      return;
+    }
+    if (ctx.state === 'suspended') {
+      void ctx
+        .resume()
+        .then(() => {
+          startBufferNow(buf);
+        })
+        .catch(() => {});
+    }
+  };
+
   const cached = bufferCache.get(key);
   if (cached) {
     playBuf(cached);
     return;
   }
 
-  const reqEpoch = playbackEpoch;
   void loadCueBuffer(ctx, key).then((buf) => {
     if (buf && !globalCueMuted && !options?.muted && reqEpoch === playbackEpoch) playBuf(buf);
   });
